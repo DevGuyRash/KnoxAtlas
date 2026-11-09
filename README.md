@@ -2,6 +2,8 @@
 
 KnoxAtlas is a standalone client Lua mod for Project Zomboid 42.21. It adds an atlas workspace to the native map, with catalog search, private waypoints, route planning, navigation, and exploration memory. It has no LuaBuddy dependency, Java agent, companion service, or required feature-mod dependency. Executable code lives only in client Lua. Shared Lua contains translation data.
 
+This compatibility candidate targets Project Zomboid 42.22.2 Stable. Its data and exact-version adapters are updated, while a clean current-build live regression awaits a stable test runtime. See [42.22.2 compatibility work](docs/compatibility-42.22.2.md).
+
 This is a development build with a playable native interface and incomplete release qualification. Linux checks cover singleplayer and an ordinary non-host client on a disposable dedicated server with normal server activation. Multiplayer iteration 14 preserved new visits and a cleared trip across two ordinary reconnects. Iteration 13 exercised inferred-route driving and one stop arrival. These bounded passes do not complete the specification. [Qualification status](docs/qualification.md) records the evidence, historical failures, and remaining checks.
 
 The original specification remains unchanged in [PRD.md](PRD.md). The user's later [approved scope](docs/approved-scope.md) permits normal multiplayer server activation and replaces runtime HTTPS with Workshop snapshot packs.
