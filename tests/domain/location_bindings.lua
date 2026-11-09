@@ -215,4 +215,20 @@ test("long canonical IDs and colliding input relation IDs produce bounded unique
     equal(snapshot.coverage.unresolvedRelations,2)
 end)
 
+test("regional class bindings cannot attach to other or unknown native room regions",function()
+    local p=provider("regional");p.manifest.selectedRegions={"north"}
+    p.records[1].properties.regionId="north"
+    local a,b,c=room("room:north","kitchen"),room("room:south","kitchen"),room("room:unknown","kitchen")
+    a.properties.regionId="north";b.properties.regionId="south"
+    local localPartition=native({a,b,c})
+    local first=finish(LocationBindings.job({p},localPartition,"fixture-map"))
+    equal(first.coverage.relations,1);equal(first.partitions[1].relations[3].to,"room:north")
+    p.manifest.selectedRegions={"south"}
+    local second=finish(LocationBindings.job({p},localPartition,"fixture-map"))
+    assert(first.signature~=second.signature,"Region policy changes must invalidate prior derived bindings")
+    equal(second.coverage.relations,1);equal(second.partitions[1].relations[3].to,"room:south")
+    p.manifest.selectedRegions={}
+    equal(finish(LocationBindings.job({p},localPartition,"fixture-map")).coverage.relations,0)
+end)
+
 print("Location binding contracts. "..passed.." passed")

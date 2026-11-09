@@ -11,6 +11,7 @@ local Risk=require "KnoxAtlas/Risk"
 local Settings=require "KnoxAtlas/Settings"
 local Scheduler=require "KnoxAtlas/Scheduler"
 local Packs=require "KnoxAtlas/Packs"
+local SourcePolicy=require "KnoxAtlas/SourcePolicy"
 local LocationBindings=require "KnoxAtlas/LocationBindings"
 local BuiltinSnapshots=require "KnoxAtlas/BuiltinSnapshots"
 local Json=require "KnoxAtlas/Json"
@@ -2264,13 +2265,37 @@ function App:dispatch(action)
         for _,row in ipairs(self.sources) do if row.id==action.sourceId then source=row end end
         if not source or action.enabled and source.accessStatus~="approved" then return false,"This source has no approved compatible snapshot" end
         local config=copy(self.sourceConfig[action.sourceId] or {})
-        if action.enabled~=nil then config.enabled=action.enabled==true end
+        if action.enabled~=nil then config.enabled=action.enabled end
         if action.allDomains then config.domains=nil
-        elseif action.domains~=nil then config.domains=Json.array(copy(action.domains)) end
-        if action.policy then config.policy=action.policy end
-        if action.intervalHours then config.intervalHours=math.max(1,tonumber(action.intervalHours) or 24) end
-        if action.precedence then config.precedence=action.precedence end
+        elseif action.domains~=nil then config.domains=copy(action.domains) end
+        if action.allRegions then config.regions=nil
+        elseif action.regions~=nil then config.regions=copy(action.regions) end
+        for _,key in ipairs({"policy","intervalHours","precedence","fieldPrecedence"}) do
+            if action[key]~=nil then config[key]=copy(action[key]) end
+        end
+        local normalized,policyError=SourcePolicy.normalize(config,self.settings["providers.precedence"])
+        if not normalized then return false,policyError end
+        config=normalized
         self.sourceConfig[action.sourceId]=config
+        local previous=self.packPartitions[action.sourceId]
+        if previous and #(previous.roads or {})>0 then
+            for _,key in ipairs({"route-graph","route-calculate","route-preview"}) do self.scheduler:cancel(key) end
+            self.roadRequest=(self.roadRequest or 0)+1;self.routeRequests={};self.pendingTrip=nil
+            Routing.releaseGraph(self.graph)
+            self.graph=nil;self.graphBuild=nil;self.graphInput=nil;self.graphRoadIds=nil;self.graphSource=nil;self.graphGeometry=nil
+            self.roads={};self.roadsById={};self.roadSpatial={cellSize=1024,cells={}}
+            self.calculation=nil;self.preview=nil
+            if self.execution then
+                self.execution.status="paused";self.execution.pauseReason="Source road applicability changed";self.dirtyKinds.execution=true
+            end
+        end
+        self.packPartitions[action.sourceId]=nil
+        self.packRoads={}
+        for _,partition in pairs(self.packPartitions) do
+            for _,road in ipairs(partition.roads or {}) do self.packRoads[#self.packRoads+1]=road end
+        end
+        self.bindingsInput=nil;self.boundPackPartitions=nil;self.scheduler:cancel("location-bindings")
+        self:_refreshLocationBindings();self:_mergeRoads()
         if action.enabled and not source.localData then
             self.prefs.world["providers.enabled"]=true; self.settings["providers.enabled"]=true; self.dirtyKinds.settings=true
         end

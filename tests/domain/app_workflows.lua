@@ -2749,6 +2749,34 @@ test("The real replacement UI consumes restored dirty state and keeps Save Disca
     equal(restored.app.library[1].stops[1].note,"Working edit before Quit")
 end)
 
+test("source policy edits refuse invalid configuration without changing active or private data",function()
+    local r=entity("reference:north","Northern source");r.properties.regionId="north"
+    local bridge=bridgeFixture();installSource(bridge,"KnoxAtlas","pz_base_42_21",{r})
+    local state=world({bridge=bridge})
+    action(state.app,{type="addWaypoint",name="Private retained",point=point(6)});settle(state.app)
+    local active=state.app.packPartitions.pz_base_42_21
+    for _,bad in ipairs({{regions="north"},{regions={"north","north"}},{fieldPrecedence={definition="authoritative"}},
+        {fieldPrecedence={invented="preferred"}},{domains={3}},{intervalHours=-1},{policy="daily"},{enabled="yes"}}) do
+        bad.type="setSource";bad.sourceId="pz_base_42_21"
+        rejected(state.app,bad)
+        equal(state.app.packPartitions.pz_base_42_21,active)
+        equal(state.app.sourceConfig.pz_base_42_21,nil)
+    end
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",regions={"north"},fieldPrecedence={labels="preferred"}})
+    equal(state.app.catalog.entitiesById[r.id],nil,"Changed public policy hides old contributions immediately")
+    settle(state.app)
+    equal(source(state.app:view(),"pz_base_42_21").knownRegions[1],"north")
+    assert(state.app.catalog.entitiesById[r.id]);equal(#state.app.waypoints,1)
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",regions={}});settle(state.app)
+    equal(state.app.catalog.entitiesById[r.id],nil);equal(#state.app.packCache.pz_base_42_21.records,1)
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",allRegions=true});settle(state.app)
+    assert(state.app.catalog.entitiesById[r.id]);equal(#state.app.waypoints,1)
+    flush(state)
+    local restored=world({bridge=bridgeFixture(),io=state.io})
+    equal(restored.app.sourceConfig.pz_base_42_21.fieldPrecedence.labels,"preferred")
+    equal(restored.app.sourceConfig.pz_base_42_21.regions,nil);equal(#restored.app.waypoints,1)
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"

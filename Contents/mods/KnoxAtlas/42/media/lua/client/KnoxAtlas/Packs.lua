@@ -1,3 +1,4 @@
+local SourcePolicy=require "KnoxAtlas/SourcePolicy"
 local Json=require "KnoxAtlas/Json"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Scheduler=require "KnoxAtlas/Scheduler"
@@ -232,7 +233,7 @@ local function normalizedRecord(raw,m,index,policy,maps,pulse)
     elseif m.adapter=="wiki_export" then
         v={id=raw.entityId or ("reference:"..m.providerId..":"..tostring(raw.pageid or index)),kind=raw.kind or "reference",name=raw.title or "Wiki reference",
             domain=raw.domain,aliases=raw.aliases or {},claims=raw.claims,properties={description=raw.description,url=raw.url,revision=raw.revid,
-                canonicalId=raw.canonicalId,revisionTimestamp=raw.revisionTimestamp,upstreamBuild=raw.upstreamBuild,license=raw.license,
+                canonicalId=raw.canonicalId,regionId=raw.regionId,revisionTimestamp=raw.revisionTimestamp,upstreamBuild=raw.upstreamBuild,license=raw.license,
                 historyUrl=raw.historyUrl,contentSha256=raw.contentSha256,changes=raw.changes}}
     end
     v.id=v.id or v.entityId; v.name=v.name or object(v.displayNames) and v.displayNames.en
@@ -291,6 +292,7 @@ local function normalizedRoad(raw,m,index,policy,maps,pulse)
     for _,key in ipairs({"secondsPerTile","fuelPerTile","riskPerTile","cost","time","fuel","risk","speed","maxSpeed"}) do
         if p[key]~=nil and (not finite(p[key]) or p[key]<0) then return nil,"Negative or invalid snapshot road cost" end
     end
+    p.regionId=p.regionId or raw.regionId
     p.surface=p.surface or raw.surface or "unknown"; p.class=p.class or p.roadClass or raw.class or "unknown"
     for _,key in ipairs({"surface","class","roadClass"}) do if p[key]~=nil and not text(p[key],128) then return nil,"Invalid snapshot road classification" end end
     for _,key in ipairs({"paved","highway","closed","access"}) do if p[key]~=nil and type(p[key])~="boolean" then return nil,"Invalid snapshot road flag" end end
@@ -346,19 +348,20 @@ local function cacheDescriptor(partition,pulse)
     return out
 end
 local function activePartition(partition,config,policy,pulse,maps,builtin)
-    local domains=config.domains
-    if domains~=nil and not array(domains,64) then return nil,"Invalid selected source domains" end
+    local effective,error=SourcePolicy.effective(config,policy.globalPrecedence)
+    if not effective then return nil,error end
+    config=effective.config
+    local domains,regions=config.domains,config.regions
     local function allowed(domain) return domains==nil or contains(domains,domain) end
     local active={sourceId=partition.sourceId,signature=partition.signature,manifest=copy(partition.manifest,pulse),records=Json.array(),relations=Json.array(),roads=Json.array(),coverage=copy(partition.coverage,pulse)}
-    local precedence=config.precedence or policy.globalPrecedence or "fallback"
-    if precedence=="local_first" then precedence="fallback" end
-    if precedence~="fallback" and precedence~="supplementary" then return nil,"Invalid source precedence" end
+    local precedence=effective.precedence
     active.precedence=precedence; active.manifest.sourceClass="external_snapshot"; active.manifest.localGame=false
     active.manifest.enabled=true
     active.manifest.evidence="annotation"; active.manifest.applicability="unknown"
-    active.manifest.fieldPrecedence={definition=precedence=="fallback" and 500 or 1000,placement=precedence=="fallback" and 500 or 1000,labels=precedence=="fallback" and 500 or 2500}
+    active.manifest.fieldPrecedence=effective.fieldPrecedence
+    active.manifest.selectedRegions=copy(regions,pulse)
     active.manifest.domains=copy(partition.domains,pulse); active.manifest.selectedDomains=copy(domains or partition.domains,pulse)
-    local complete=builtin~=nil
+    local complete=builtin~=nil and regions==nil
     if builtin then active.relationDataSignature=partition.signature end
     if complete then
         for _,domain in ipairs(partition.domains or {}) do if not allowed(domain) then complete=false; break end end
@@ -374,7 +377,7 @@ local function activePartition(partition,config,policy,pulse,maps,builtin)
         local selected={}; for _,domain in ipairs(record.domains or recordDomains(record,partition.manifest)) do if allowed(domain) then selected[domain]=true end end
         local any,full=false,false
         for domain in pairs(selected) do any=true; if domain~="labels" and domain~="classifications" and domain~="locations" then full=true end end
-        if any then
+        if any and SourcePolicy.allowsRegion(regions,record) then
             local v
             if builtin then
                 if full then v=record else v={}; for key,value in pairs(record) do v[key]=value end end
@@ -420,15 +423,15 @@ local function activePartition(partition,config,policy,pulse,maps,builtin)
         local selected={}
         for _,domain in ipairs(domains or partition.domains or {}) do selected[domain]=true end
         active.relationData=builtin.relationData
-        active.relationFilter={owned=ownedIds,selected=ids,domains=selected}
+        active.relationFilter={owned=ownedIds,selected=ids,domains=selected,regionsRestricted=regions~=nil}
     end
     for _,relation in ipairs(partition.relations or {}) do
-        if (ids[relation.from] or not ownedIds[relation.from]) and (ids[relation.to] or not ownedIds[relation.to])
+        if (ids[relation.from] or regions==nil and not ownedIds[relation.from]) and (ids[relation.to] or regions==nil and not ownedIds[relation.to])
             and (not relation.domain or allowed(relation.domain)) then active.relations[#active.relations+1]=builtin and relation or copy(relation,pulse) end
         pulse()
     end
     if allowed("roads") then for _,road in ipairs(partition.roads or {}) do
-        if contains(road.domains,"roads") then
+        if contains(road.domains,"roads") and SourcePolicy.allowsRegion(regions,road) then
             for _,p in ipairs(road.points or {}) do local value,error=point(p,partition.manifest,policy,maps,true); if not value then return nil,error end; pulse() end
             active.roads[#active.roads+1]=copy(road,pulse)
         end
@@ -469,6 +472,7 @@ function Packs.refreshJob(manifests,previous,policy)
         local seen={}
         for mi,m in ipairs(candidates) do
             local id=m.providerId; local config=policy.config and policy.config[id] or {}
+            local effective,policyError=SourcePolicy.effective(config,policy.globalPrecedence)
             local enabled=policy.enabled==true and config.enabled==true or type(policy.enabled)=="table" and policy.enabled[id]==true
             if policy.enabled==nil then enabled=config.enabled==true end
             if config.enabled==false then enabled=false end
@@ -479,14 +483,20 @@ function Packs.refreshJob(manifests,previous,policy)
             if category=="revoked" or contains(policy.revoked,id) then cache[id]=nil; checks[id]=nil end
             local old=cache[id]
             local entry={id=id,name=m.name or id,enabled=enabled,status=enabled and (old and "cached" or "not_loaded") or "disabled",accessStatus=valid and "approved" or "blocked",
+                knownRegions=Json.array(),regionRestrictionReason="Region identifiers are available after a valid snapshot is loaded.",
                 lineageId=m.lineageId,datasetVersion=old and old.manifest.datasetVersion or m.datasetVersion,datasetDate=old and old.manifest.effectiveDate or m.effectiveDate,
                 attribution=m.attribution,license=m.license,manifest=m,availableDomains=copy(m.domains or old and old.domains or {},pulse),domains=copy(config.domains or m.domains or old and old.domains or {},pulse)}
+            entry.fieldKeys=copy(SourcePolicy.fieldKeys,pulse);entry.fieldChoices=copy(SourcePolicy.fieldChoices,pulse)
+            if effective then
+                entry.effectiveFieldPrecedence=effective.fieldModes;entry.fieldRanks=effective.fieldPrecedence;entry.fieldPolicyOrigins=effective.fieldOrigins
+                entry.regionsRestricted=effective.config.regions~=nil;entry.effectiveAllowedRegions=copy(effective.config.regions,pulse)
+            end
             ledger[#ledger+1]=entry
             local shouldRead,state=due(valid and m or {},checks[id] or old,policy,config,id,now)
             if config.domains and array(config.domains,64)==0 then shouldRead=false end
             for key,value in pairs(state) do entry[key]=value end
-            local blocked=not valid or not maps or contains(policy.quarantined,id) or contains(policy.revoked,id)
-            if blocked then entry.status="quarantined"; entry.reason=validationError or mapError or (policy.quarantined or {})[id] or (policy.revoked or {})[id] or "Snapshot is quarantined"
+            local blocked=not valid or not maps or policyError~=nil or contains(policy.quarantined,id) or contains(policy.revoked,id)
+            if blocked then entry.status="quarantined"; entry.reason=validationError or mapError or policyError or (policy.quarantined or {})[id] or (policy.revoked or {})[id] or "Snapshot is quarantined"
             elseif enabled and shouldRead then
                 local records,relations,sourceRoads,hashes,recordIds,roadIds=Json.array(),Json.array(),Json.array(),{},{},{}
                 local failure
@@ -571,6 +581,8 @@ function Packs.refreshJob(manifests,previous,policy)
             elseif enabled and entry.backoff then entry.status="backoff"; entry.reason="Automatic snapshot retry is deferred after a failed check" end
             local retained=cache[id]
             if retained then
+                entry.knownRegions=SourcePolicy.knownRegions(retained,pulse)
+                entry.regionRestrictionReason=#entry.knownRegions==0 and "This source declares no record region identifiers. Restricted policies exclude records with unknown regions." or nil
                 entry.checkedAtMs=retained.checkedAtMs; entry.lastAttemptAtMs=retained.lastAttemptAtMs
                 entry.recordCount=#(retained.records or {}); entry.relationCount=#(retained.relations or {})+(retained.relationData and retained.relationData.count or 0); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
                 local _,retainedError=validate(retained.manifest,policy.build); local retainedMaps,retainedMapError=mapState(retained.manifest,policy)

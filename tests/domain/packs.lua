@@ -405,5 +405,64 @@ test("cross-source relations survive while unselected owned endpoints remain fil
     equal(locations.partitions[1].records[1].properties.roomType,"kitchen")
 end)
 
+test("regional source policy keeps declared regions and removes unknown records and roads",function()
+    local north=record("place:north","North label",5);north.properties.regionId="north"
+    local south=record("place:south","South label",10);south.properties.regionId="south"
+    local unknown=record("place:unknown","Unknown label",15)
+    local northRoad=road("north");northRoad.properties.regionId="north"
+    local southRoad=road("south");southRoad.properties.regionId="south"
+    local h=harness({manifest("regional")},{{records={north,south,unknown},roads={northRoad,southRoad},relations={
+        {id="r:within",from="place:north",to="place:north",kind="near",domain="locations"},
+        {id="r:cross",from="place:north",to="place:south",kind="near",domain="locations"},
+        {id="r:unknown",from="place:north",to="native:unknown",kind="near",domain="locations"}}}})
+    local all=h:run();equal(#all.partitions[1].records,3)
+    h.config.regional.regions={"north"}
+    local restricted=h:run(all.cache,{reason="interval",nowMs=2000})
+    equal(#restricted.partitions[1].records,1);equal(restricted.partitions[1].records[1].id,"place:north")
+    equal(#restricted.roads,1);equal(restricted.roads[1].properties.regionId,"north")
+    equal(#restricted.partitions[1].relations,1)
+    equal(#restricted.cache.regional.records,3,"Filtering cannot remove retained provider content")
+    equal(table.concat(restricted.ledger[1].knownRegions,","),"north,south")
+    equal(restricted.ledger[1].effectiveAllowedRegions[1],"north")
+    h.config.regional.regions={}
+    local none=h:run(restricted.cache,{reason="interval",nowMs=3000})
+    equal(#none.partitions[1].records,0);equal(#none.roads,0)
+    h.config.regional.regions=nil
+    equal(#h:run(none.cache,{reason="interval",nowMs=4000}).partitions[1].records,3)
+end)
+
+test("per-field label preference does not promote evidence or native properties",function()
+    local m=manifest("labels");local r=record(nil,"Preferred label")
+    local h=harness({m},{{records={r}}})
+    h.config.labels.fieldPrecedence={labels="preferred",definition="preferred",placement="preferred"}
+    local active=h:run()
+    local native={sourceId="local_game",manifest={sourceClass="local",lineageId="game"},records={record(nil,"Native label",20)}}
+    native.records[1].properties.weight=1
+    local catalog=finish(Catalog.buildJob({native,active.partitions[1]}))
+    local value=catalog.entitiesById[r.id]
+    equal(value.name,"Preferred label");equal(value.properties.weight,1);equal(value.point.x,20)
+    for _,claim in ipairs(value.claims) do if claim.sourceId=="labels" then equal(claim.evidence,"annotation") end end
+    equal(active.ledger[1].fieldPolicyOrigins.labels,"field")
+    equal(active.ledger[1].effectiveFieldPrecedence.labels,"preferred")
+end)
+
+test("regional builtin views retain packed relations with a restricted endpoint filter",function()
+    local Data=require "KnoxAtlas/CatalogData"
+    local a,b=record("place:a","A"),record("place:b","B")
+    a.properties.regionId="north";b.properties.regionId="south"
+    local builder=Data.builder()
+    builder.add({id="r:cross",from="place:a",to="place:b",kind="near",domain="locations"})
+    local builtin={signature="packed-fixture",records={a,b},roads={},domains={"definitions","labels","locations","classifications"},
+        relationData=builder.store,coverage={state="fixture"}}
+    local m=manifest("packed")
+    local h=harness({m},{{}});h.config.packed.regions={"north"}
+    local refreshed=h:run(nil,{builtinSnapshot=function() return builtin end})
+    local active=refreshed.partitions[1]
+    equal(#active.records,1);equal(active.records[1].id,"place:a")
+    equal(active.recordSignature,nil,"Restricted view cannot reuse an unrestricted record cache")
+    equal(active.relationData,builtin.relationData);equal(active.relationFilter.selected["place:a"],true)
+    equal(active.relationFilter.selected["place:b"],nil);equal(active.relationFilter.regionsRestricted,true)
+end)
+
 print("Snapshot policies and data contracts. "..passed.." passed, "..failed.." failed")
 assert(failed==0,tostring(failed).." snapshot checks failed")
