@@ -158,7 +158,8 @@ def main():
         checks.extend(("domain-" + path.stem, [lua, str(path)], 120)
                       for path in domain_checks)
         checks.append(("regex-oracle", [sys.executable, str(ROOT / "tests/domain/regex_oracle.py")], 180))
-        checks.append(("vanilla-exporter", [sys.executable, str(ROOT / "tests/domain/vanilla_sources.py")], 120))
+        checks.append(("vanilla-exporter", [sys.executable, str(ROOT / "tests/domain/vanilla_sources.py")]
+                       + (["--game", str(game)] if game else []), 120))
         for name, command, timeout in checks:
             report["checks"].append(run_check(name, command, evidence, timeout))
         if game:
