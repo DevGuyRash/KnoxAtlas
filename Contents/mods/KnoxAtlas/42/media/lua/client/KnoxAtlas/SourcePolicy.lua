@@ -74,8 +74,15 @@ function SourcePolicy.effective(config,globalPrecedence)
 end
 function SourcePolicy.region(record)
     local properties=type(record.properties)=="table" and record.properties or {}
-    local id=record.regionId or properties.regionId
-    return identifier(id) and id or nil
+    local found
+    for _,field in ipairs({{record,"regionId"},{properties,"regionId"},{properties,"region"}}) do
+        local value=field[1][field[2]]
+        if value~=nil then
+            if not identifier(value) or found and value~=found then return nil,"ambiguous_or_invalid" end
+            found=value
+        end
+    end
+    return found
 end
 function SourcePolicy.allowsRegion(regions,record)
     if regions==nil then return true end
@@ -89,11 +96,14 @@ function SourcePolicy.knownRegions(partition,pulse)
     for _,values in ipairs({partition.records or {},partition.roads or {}}) do
         for _,record in ipairs(values) do
             local id=SourcePolicy.region(record)
-            if id and not seen[id] then seen[id]=true;out[#out+1]=id end
+            if id and not seen[id] then
+                if #out>=512 then table.sort(out);return out,{partial=true,reason="Only the first 512 distinct declared regions are listed. Other records remain governed by their exact declared region."} end
+                seen[id]=true;out[#out+1]=id
+            end
             if pulse then pulse() end
         end
     end
     table.sort(out)
-    return out
+    return out,{partial=false}
 end
 return SourcePolicy

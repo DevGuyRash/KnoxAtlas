@@ -406,7 +406,7 @@ test("cross-source relations survive while unselected owned endpoints remain fil
 end)
 
 test("regional source policy keeps declared regions and removes unknown records and roads",function()
-    local north=record("place:north","North label",5);north.properties.regionId="north"
+    local north=record("place:north","North label",5);north.properties.region="north"
     local south=record("place:south","South label",10);south.properties.regionId="south"
     local unknown=record("place:unknown","Unknown label",15)
     local northRoad=road("north");northRoad.properties.regionId="north"
@@ -462,6 +462,19 @@ test("regional builtin views retain packed relations with a restricted endpoint 
     equal(active.recordSignature,nil,"Restricted view cannot reuse an unrestricted record cache")
     equal(active.relationData,builtin.relationData);equal(active.relationFilter.selected["place:a"],true)
     equal(active.relationFilter.selected["place:b"],nil);equal(active.relationFilter.regionsRestricted,true)
+end)
+
+test("region aliases agree exactly and region selectors retain at most 512 identifiers",function()
+    local SourcePolicy=require "KnoxAtlas/SourcePolicy"
+    equal(SourcePolicy.region({properties={region="north"}}),"north")
+    equal(SourcePolicy.region({regionId="north",properties={region="north",regionId="north"}}),"north")
+    equal(SourcePolicy.allowsRegion({"north"},{regionId="north",properties={region="south"}}),false)
+    equal(SourcePolicy.allowsRegion({"north"},{properties={region={"north"}}}),false)
+    local records={}
+    for i=1,513 do records[i]={properties={region="region:"..i}} end
+    local known,coverage=SourcePolicy.knownRegions({records=records})
+    equal(#known,512);equal(coverage.partial,true);assert(coverage.reason)
+    equal(SourcePolicy.allowsRegion({"region:513"},records[513]),true,"Selector discovery truncation cannot change explicit policy evaluation")
 end)
 
 print("Snapshot policies and data contracts. "..passed.." passed, "..failed.." failed")

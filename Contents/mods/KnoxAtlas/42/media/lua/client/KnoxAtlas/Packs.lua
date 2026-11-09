@@ -148,7 +148,7 @@ local function recordDomains(record,m)
     if record.point then add("locations") end
     for _,claim in ipairs(record.claims or {}) do if claim.point or claim.locationId or claim.locationRef then add("locations") end end
     local p=record.properties or {}
-    if p.category or p.class or p.tags then add("classifications"); add(p.category) end
+    if p.category or p.class or p.tags or p.classification then add("classifications"); add(p.category) end
     return domains
 end
 local function mapState(m,policy)
@@ -387,7 +387,7 @@ local function activePartition(partition,config,policy,pulse,maps,builtin)
                     local p=v.properties or {}; v.properties={}
                     if selected.classifications then for _,key in ipairs({"category","class","tags","classification"}) do v.properties[key]=p[key] end end
                     if selected.labels then v.properties.displayNames=p.displayNames end
-                    if selected.locations then for _,key in ipairs({"regionId","address","buildingId","roomId"}) do v.properties[key]=p[key] end end
+                    if selected.locations then for _,key in ipairs({"regionId","region","address","buildingId","roomId"}) do v.properties[key]=p[key] end end
                     if selected.locations and v.kind=="location_class" then
                         for _,key in ipairs({"selector","targetKind","roomType"}) do v.properties[key]=p[key] end
                     end
@@ -581,8 +581,11 @@ function Packs.refreshJob(manifests,previous,policy)
             elseif enabled and entry.backoff then entry.status="backoff"; entry.reason="Automatic snapshot retry is deferred after a failed check" end
             local retained=cache[id]
             if retained then
-                entry.knownRegions=SourcePolicy.knownRegions(retained,pulse)
-                entry.regionRestrictionReason=#entry.knownRegions==0 and "This source declares no record region identifiers. Restricted policies exclude records with unknown regions." or nil
+                local regionCoverage
+                entry.knownRegions,regionCoverage=SourcePolicy.knownRegions(retained,pulse)
+                entry.knownRegionsPartial=regionCoverage.partial
+                entry.regionRestrictionReason=regionCoverage.reason or (#entry.knownRegions==0 and "This source declares no unambiguous record region identifiers. Restricted policies exclude unknown regions." or nil)
+                entry.regionIdentityReason="regionId, properties.regionId and properties.region are exact aliases. Conflicting or invalid aliases leave the record region unknown."
                 entry.checkedAtMs=retained.checkedAtMs; entry.lastAttemptAtMs=retained.lastAttemptAtMs
                 entry.recordCount=#(retained.records or {}); entry.relationCount=#(retained.relations or {})+(retained.relationData and retained.relationData.count or 0); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
                 local _,retainedError=validate(retained.manifest,policy.build); local retainedMaps,retainedMapError=mapState(retained.manifest,policy)
