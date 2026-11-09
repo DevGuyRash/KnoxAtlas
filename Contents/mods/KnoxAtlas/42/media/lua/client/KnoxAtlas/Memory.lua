@@ -194,9 +194,10 @@ local function forgetDetails(state, record, reason, preserveEmpty)
 end
 
 local function boundedRules(rules, maximum)
-    if type(rules.hypotheses) ~= "table" then return rules end
     local result = {}
     for name, value in pairs(rules) do result[name] = value end
+    result.hypothesisLimit = maximum
+    if type(rules.hypotheses) ~= "table" then return result end
     result.hypotheses = {}
     for index, candidate in ipairs(rules.hypotheses) do
         if index > maximum then result.hypothesisBoundaryReached = true; break end

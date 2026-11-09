@@ -91,6 +91,57 @@ test("validated snapshots supply directed roads to the actual route graph",funct
     equal(route.expectedSeconds,20,"Independent declared travel time")
 end)
 
+test("exact active lot identities use the current tile frame and preserve their unverified layer",function()
+    local m=manifest("frames");m.coordinateSpec.mapId="Muldraugh, KY"
+    m.compatibility.maps={"Muldraugh, KY","ExactModMap"}
+    local place=record("place:source-frame","Layer landmark",5);place.point.mapId="ExactModMap"
+    place.approach={x=4,y=0,z=0,mapId="ExactModMap"}
+    local way=road("layer",{{x=0,y=0,z=0,mapId="Muldraugh, KY"},{x=10,y=0,z=0,mapId="Muldraugh, KY"}})
+    local h=harness({m},{{records={place},roads={way}}})
+    local accepted=h:run(nil,{activeMaps={"Muldraugh, KY","ExactModMap"},mapId="current-world"})
+    local value=accepted.partitions[1].records[1]
+    equal(value.point.x,5);equal(value.point.y,0);equal(value.point.z,0);equal(value.point.mapId,"current-world")
+    equal(value.approach.mapId,"current-world")
+    for _,claim in ipairs(value.claims) do
+        equal(claim.evidence,"annotation");equal(claim.conditions.sourceMapId,"ExactModMap")
+        equal(claim.conditions.sourceLayerId,"ExactModMap");equal(claim.conditions.layerApplicability,"unverified")
+        equal(claim.conditions.sourceApproach.sourceLayerId,"ExactModMap")
+    end
+    local r=accepted.roads[1]
+    equal(r.points[1].mapId,"current-world");equal(r.provenance.sourceMapId,"Muldraugh, KY")
+    equal(r.provenance.sourceLayerId,"Muldraugh, KY");equal(r.provenance.layerApplicability,"unverified")
+    local graph=finish(Routing.graphJob(accepted.roads,{}))
+    local plan=assert(Routing.newPlan({{id="end",target={x=10,y=0,z=0,mapId="current-world"}}},
+        {mode="fixed",point={x=0,y=0,z=0,mapId="current-world"}},
+        {objective="shortest",maxSnapDistance=1,arrivalRadiusTiles=0.1,alternativeCount=0},{id="frame-contract"}))
+    local route=finish(Routing.calculateJob(graph,plan,{}))
+    equal(route.feasible,true);equal(route.distanceTiles,10)
+    local refreshed=h:run(accepted.cache,{reason="interval",nowMs=2000,activeMaps={"Muldraugh, KY","ExactModMap"},mapId="current-world"})
+    equal(refreshed.partitions[1].records[1].claims[1].conditions.sourceMapId,"ExactModMap")
+end)
+
+test("frame normalization cannot guess aliases, bypass layer bounds, or join different declared layers",function()
+    for _,id in ipairs({"Muldraugh","muldraugh, ky","Exactmodmap","ExactMod","InactiveMap"}) do
+        local m=manifest("bad-frame");m.coordinateSpec.mapId=id;m.compatibility.maps={"Muldraugh, KY"}
+        local h=harness({m},{{roads={road("bad",{{x=0,y=0,z=0},{x=10,y=0,z=0}})}}})
+        local value=h:run(nil,{activeMaps={"Muldraugh, KY","ExactModMap"}})
+        equal(#value.roads,0);equal(value.ledger[1].status,"error")
+    end
+    local m=manifest("bound-frame");m.coordinateSpec.mapId="ExactModMap"
+    local h=harness({m},{{roads={road("outside",{{x=0,y=0,z=0},{x=10,y=0,z=0}})}}})
+    local bounded=h:run(nil,{activeMaps={"FixtureMap","ExactModMap"},mapBounds={ExactModMap={minX=0,minY=-1,maxX=5,maxY=1}}})
+    equal(#bounded.roads,0);equal(bounded.ledger[1].status,"error")
+    local mixed=harness({m},{{roads={road("mixed",{{x=0,y=0,z=0,mapId="FixtureMap"},{x=10,y=0,z=0,mapId="ExactModMap"}})}}})
+    local rejected=mixed:run(nil,{activeMaps={"FixtureMap","ExactModMap"}})
+    equal(#rejected.roads,0);equal(rejected.ledger[1].status,"error")
+    local pixels=manifest("pixels");pixels.coordinateSpec.frame="pixels"
+    local invalid=harness({pixels},{{roads={road("pixels")}}}):run()
+    equal(#invalid.roads,0);equal(invalid.ledger[1].status,"quarantined")
+    local unverified=manifest("unverified-alias");unverified.compatibility.verified=false
+    local alias=harness({unverified},{{roads={road("alias")}}}):run()
+    equal(#alias.roads,0);equal(alias.ledger[1].status,"error")
+end)
+
 test("domain toggles filter fields and roads while preserving the retained generation",function()
     local h=harness({manifest("alpha")},{{records={record(nil,"Hammer",5)},roads={road("main")}}})
     local first=h:run(); equal(#first.cache.alpha.records,1); equal(#first.cache.alpha.roads,1)
@@ -343,7 +394,9 @@ test("cross-source relations survive while unselected owned endpoints remain fil
     local native={sourceId="local_game",manifest={sourceClass="local",lineageId="native"},records={record("item:Base.Hammer","Native hammer")}}
     native.records[1].claims={{evidence="definition",applicability="matched"}}
     local catalog=finish(Catalog.buildJob({native,definitions.partitions[1]}))
-    equal(#catalog.relationsByFrom["item:Base.Hammer"],1); equal(catalog.coverage.unresolvedRelations,1)
+    local outgoing=0
+    for _ in Catalog.relations(catalog,"item:Base.Hammer") do outgoing=outgoing+1 end
+    equal(outgoing,1); equal(catalog.coverage.unresolvedRelations,1)
     h.config.alpha.domains={"locations"}
     local locations=h:run(definitions.cache,{nowMs=2000})
     equal(#locations.partitions[1].records,1); equal(#locations.partitions[1].relations,0)

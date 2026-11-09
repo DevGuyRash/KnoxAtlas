@@ -29,7 +29,8 @@ end
 
 function Composition.job(private,public,options)
     local pair=private.signature.."|"..(public and public.signature or "none")
-    return Scheduler.job("catalog-compose",3,pair,function(pulse)
+    local indexPair=(private.indexSignature or private.signature).."|"..(public and (public.indexSignature or public.signature) or "none")
+    return Scheduler.job("catalog-compose",3,indexPair,function(pulse)
         if not public then
             if not options.budgetLimited then return {catalog=private,compositionBytes=0} end
             local bytes=4096
@@ -56,9 +57,9 @@ function Composition.job(private,public,options)
             for key,item in pairs(value or {}) do out[key]=item; bytes=bytes+80; pulse() end
             return out
         end
-        local out={revision=math.max(private.revision,public.revision)+1,signature="composed:"..pair,
+        local out={revision=math.max(private.revision,public.revision)+1,signature="composed:"..pair,indexSignature="composed-index:"..indexPair,
             entitiesById=clone(public.entitiesById),ids={},sources=clone(public.sources),
-            relationsByFrom=public.relationsByFrom,relationsById=public.relationsById,
+            relationSources=public.relationSources,missingEndpoints=public.missingEndpoints,
             postings={tokens=public.postings.tokens,facets=public.postings.facets,partial=true},
             spatial={cellSize=public.spatial.cellSize,cells=clone(public.spatial.cells),
                 pointsById=clone(public.spatial.pointsById),maps=clone(public.spatial.maps),floors=clone(public.spatial.floors),
@@ -78,8 +79,12 @@ function Composition.job(private,public,options)
             coverage[name]=(coverage[name] or 0)+(private.coverage[name] or 0)
         end
         for id,source in pairs(private.sources) do out.sources[id]=source; bytes=bytes+80; pulse() end
-        local touched={}
-        for _,id in ipairs(private.ids) do touched[id]=true; pulse() end
+        local touched,collisions={},false
+        for _,id in ipairs(private.ids) do
+            touched[id]=true
+            if public.entitiesById[id] then collisions=true end
+            pulse()
+        end
         for _,id in ipairs(public.ids) do out.ids[#out.ids+1]=id; bytes=bytes+64; pulse() end
         for _,id in ipairs(private.ids) do
             if not public.entitiesById[id] then out.ids[#out.ids+1]=id; bytes=bytes+64 end
@@ -90,24 +95,25 @@ function Composition.job(private,public,options)
         for _,catalog in ipairs({private,public}) do
             for _,sourceId in ipairs(sortedKeys(catalog._partitions,pulse)) do
                 local source=catalog._partitions[sourceId]
-                if #source.relations>0 and catalog==private then JobBoundary.fail("private catalog relations require composition support") end
-                for _,record in ipairs(source.records) do
+                if Catalog.sourceRelationCount(source)>0 and catalog==private then JobBoundary.fail("private catalog relations require composition support") end
+                if catalog==private or collisions then for _,record in ipairs(source.records) do
                     if touched[record.id] then
                         local entity=out.entitiesById[record.id]
                         if not entity then entity=Catalog.newEntity(record); out.entitiesById[record.id]=entity; bytes=bytes+80 end
                         Catalog.mergeRecord(entity,record,source,limits,coverage,gap,pulse)
                     end
                     pulse()
-                end
+                end end
             end
         end
         if coverage.truncatedAliases>0 then gap("merged entity alias limit exceeded") end
         local text=public.postings.text
-        out.postings.text={grams=text.grams,chunkSize=text.chunkSize,maxValues=text.maxValues,maxBytes=text.maxBytes,
+        out.postings.text={encoding=text.encoding,blocks=text.blocks,grams=text.grams,chunkSize=text.chunkSize,maxValues=text.maxValues,maxBytes=text.maxBytes,
             complete=text.complete,fallbackIds=clone(text.fallbackIds)}
         local fallbackSeen={}
         for _,id in ipairs(out.postings.text.fallbackIds) do fallbackSeen[id]=true; pulse() end
         local copiedCells={}
+        local pointCount=public.coverage.pointCount or 0
         for _,id in ipairs(private.ids) do
             local entity=out.entitiesById[id]
             if entity.kind=="remembered_item" and type(entity.properties.itemId)=="string" then
@@ -121,12 +127,6 @@ function Composition.job(private,public,options)
                         pulse()
                     end
                 end
-            end
-            for _,relation in ipairs(out.relationsByFrom[id] or {}) do
-                if not entity._relationSet[relation.id] then
-                    entity.relationIds[#entity.relationIds+1]=relation.id; entity._relationSet[relation.id]=true
-                end
-                pulse()
             end
             Catalog.finishEntity(entity)
             bytes=bytes+96
@@ -152,6 +152,7 @@ function Composition.job(private,public,options)
             end
             addPoint(entity.point)
             for _,claim in ipairs(entity.claims) do if claim.applicability~="incompatible" then addPoint(claim.point) end; pulse() end
+            pointCount=pointCount-#(public.spatial.pointsById[id] or {})+#points
             out.spatial.pointsById[id]=#points>0 and points or nil; bytes=bytes+80
             pulse()
         end
@@ -160,14 +161,15 @@ function Composition.job(private,public,options)
         coverage.textFallbackCount=#out.postings.text.fallbackIds
         coverage.textPostingCount=public.coverage.textPostingCount
         coverage.relationCount=public.coverage.relationCount
-        coverage.pointCount=0
-        for _,points in pairs(out.spatial.pointsById) do coverage.pointCount=coverage.pointCount+#points; pulse() end
-        coverage.unresolvedRelations=0
-        for from,relations in pairs(out.relationsByFrom) do
-            for _,relation in ipairs(relations) do
-                if not out.entitiesById[from] or not out.entitiesById[relation.to] then coverage.unresolvedRelations=coverage.unresolvedRelations+1 end
-                pulse()
-            end
+        coverage.pointCount=pointCount
+        coverage.unresolvedRelations=public.coverage.unresolvedRelations
+        local resolved=false
+        for _,id in ipairs(private.ids) do
+            if public.missingEndpoints and public.missingEndpoints[id] then resolved=true end
+            pulse()
+        end
+        if resolved then
+            coverage.relationCount,coverage.unresolvedRelations,out.missingEndpoints=Catalog.relationCoverage(out,pulse)
         end
         if coverage.unresolvedRelations>0 then gap("unresolved relation endpoints") end
         local privateBytes,publicBytes=private.resources.accountedBytes,public.resources.accountedBytes
