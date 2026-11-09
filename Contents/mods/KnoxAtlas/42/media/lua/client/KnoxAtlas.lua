@@ -97,6 +97,13 @@ local function shutdown()
     if Atlas.transferDetach then Atlas.transferDetach(); Atlas.transferDetach=nil end
 end
 
+if type(ISServerDisconnectUI_OnServerDisconnectUI)~="function" then require "ISUI/ISServerDisconnectUI" end
+local disconnectUI=ISServerDisconnectUI_OnServerDisconnectUI
+ISServerDisconnectUI_OnServerDisconnectUI=function(...)
+    shutdown()
+    return disconnectUI(...)
+end
+
 local function tick()
     for playerNum in pairs(Atlas.pending) do
         local ok,failure=pcall(start,playerNum)
@@ -131,7 +138,8 @@ local tickEvent=Events.OnTickEvenPaused or Events.OnTick
 tickEvent.Add(tick)
 Events.OnMainMenuEnter.Add(shutdown)
 if Events.OnSave then Events.OnSave.Add(function() for _,app in pairs(Atlas.apps) do app:flush() end end) end
-if Events.OnGameExit then Events.OnGameExit.Add(shutdown) end
+if Events.OnPostSave then Events.OnPostSave.Add(shutdown) end
+if Events.OnDisconnect then Events.OnDisconnect.Add(shutdown) end
 if type(getPlayer)=="function" and getPlayer() then Atlas.pending[0]=true end
 
 return Atlas

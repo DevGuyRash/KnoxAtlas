@@ -14,7 +14,7 @@ The snapshot's identity is provider `pz_base_42_21`, lineage `theindiestone:proj
 
 The coverage is partial. It reports 332 unresolved item references, 18 unresolved procedural references, 247 unresolved table references, and one unpaired array, totaling 598 unsupported facts. Native weights and rolls are recorded facts, not computed loot probabilities. The tool does not execute dynamic code, callbacks, or runtime merges. Server overrides, conditional eligibility, world placement, and current contents remain unknown. A build declaration of 42.21 identifies the input, while `compatibility.verified=false` preserves unverified runtime applicability.
 
-Current client source enables the bundled base-game snapshot independently of optional external-provider settings. The installed files are its offline copy, so the client does not serialize the 20.6 MB dataset into an 8 MiB public-cache payload. Generic room-class binding can connect compatible claims to matching active native room metadata, preserving provider ownership and provenance. The `all` room fallback remains unlocated. Binding does not establish a physical container, spawn eligibility, or an observed item. Source loading and actual possible-location queries await the next staged gameplay run.
+Current client source enables the bundled base-game snapshot independently of optional external-provider settings. The installed files are its offline copy, so the client does not serialize the 20.6 MB dataset into an 8 MiB public-cache payload. Generic room-class binding can connect compatible claims to matching active native room metadata, preserving provider ownership and provenance. The `all` room fallback remains unlocated. Binding does not establish a physical container, spawn eligibility, or an observed item. Singleplayer iteration 12 displayed an actual AmbulanceDriverOutfit distribution result with this provider's provenance while native indexing remained pending. Source readiness and that searchable result are distinct observations. Complete native item publication, applied source-policy semantics, and conditional possible-location queries remain unqualified in gameplay.
 
 ## Obtainable source families
 
@@ -73,7 +73,7 @@ The [upstream README](https://raw.githubusercontent.com/Arendameth/Location-Iden
 
 ## Release accounting
 
-`SRC-02` remains incomplete. The package has two external publisher families with identified usable grants and a separate game-derived snapshot. There is no verified third independent external dataset. `SRC-03` still requires each enabled pack's applicability, attribution, retention, and schema records. The missing third source requires suitable data and redistribution rights. Another mirror, format, or game extraction does not satisfy it.
+`SRC-02` remains incomplete. The package has two external publisher families with identified usable grants and a separate game-derived snapshot. There is no verified third independent external dataset. `SRC-03` still requires each enabled pack's applicability, attribution, retention, and schema records. The missing third source requires suitable data and redistribution rights. PRD.md explicitly permits retaining this target as blocked when permissions or transport prevent it. Another mirror, format, or game extraction does not satisfy it.
 
 The official base-content grant supplies the stated basis for the local game snapshot. It does not supply another provider's compilation rights or another mod author's content rights. Approval to distribute snapshots does not replace those grants.
 

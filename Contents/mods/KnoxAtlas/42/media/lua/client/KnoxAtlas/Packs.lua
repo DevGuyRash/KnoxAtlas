@@ -295,7 +295,22 @@ local function due(m,history,policy,config,id,now)
     return eligible and now>=nextAllowed,{policy=mode,effectiveIntervalHours=interval/3600000,minimumIntervalSeconds=minimum/1000,
         nextAllowedAtMs=nextAllowed,nextCheckAtMs=nextCheck,stale=stale,cooldown=eligible and now<nextAllowed,clockRollback=clockRollback,backoff=backoff}
 end
-local function activePartition(partition,config,policy,pulse,maps)
+local builtinViews={}
+local function builtinSnapshot(policy,manifest,partition)
+    if type(policy.builtinSnapshot)~="function" then return nil end
+    local builtin=policy.builtinSnapshot(manifest)
+    if not builtin or partition and (partition.records~=builtin.records or partition.relations~=builtin.relations) then return nil end
+    return builtin
+end
+local function cacheDescriptor(partition,pulse)
+    local out={}
+    for key,value in pairs(partition) do
+        if key=="records" or key=="relations" or key=="roads" or key=="domains" then out[key]=value
+        else out[key]=copy(value,pulse) end
+    end
+    return out
+end
+local function activePartition(partition,config,policy,pulse,maps,builtin)
     local domains=config.domains
     if domains~=nil and not array(domains,64) then return nil,"Invalid selected source domains" end
     local function allowed(domain) return domains==nil or contains(domains,domain) end
@@ -308,6 +323,15 @@ local function activePartition(partition,config,policy,pulse,maps)
     active.manifest.evidence="annotation"; active.manifest.applicability="unknown"
     active.manifest.fieldPrecedence={definition=precedence=="fallback" and 500 or 1000,placement=precedence=="fallback" and 500 or 1000,labels=precedence=="fallback" and 500 or 2500}
     active.manifest.domains=copy(partition.domains,pulse); active.manifest.selectedDomains=copy(domains or partition.domains,pulse)
+    local complete=builtin~=nil
+    if complete then
+        for _,domain in ipairs(partition.domains or {}) do if not allowed(domain) then complete=false; break end end
+        local view=builtinViews[builtin]
+        if complete and view then
+            active.records=view; active.relations=builtin.relations; active.roads=builtin.roads
+            return active
+        end
+    end
     local ids,ownedIds={},{}
     for _,record in ipairs(partition.records or {}) do
         ownedIds[record.id]=true
@@ -315,37 +339,49 @@ local function activePartition(partition,config,policy,pulse,maps)
         local any,full=false,false
         for domain in pairs(selected) do any=true; if domain~="labels" and domain~="classifications" and domain~="locations" then full=true end end
         if any then
-            local v=copy(record,pulse)
-            if not full then
-                local p=v.properties or {}; v.properties={}
-                if selected.classifications then for _,key in ipairs({"category","class","tags","classification"}) do v.properties[key]=p[key] end end
-                if selected.labels then v.properties.displayNames=p.displayNames end
-                if selected.locations then for _,key in ipairs({"regionId","address","buildingId","roomId"}) do v.properties[key]=p[key] end end
-                if selected.locations and v.kind=="location_class" then
-                    for _,key in ipairs({"selector","targetKind","roomType"}) do v.properties[key]=p[key] end
+            local v
+            if builtin then
+                if full then v=record else v={}; for key,value in pairs(record) do v[key]=value end end
+            else v=copy(record,pulse) end
+            if v~=record then
+                if not full then
+                    local p=v.properties or {}; v.properties={}
+                    if selected.classifications then for _,key in ipairs({"category","class","tags","classification"}) do v.properties[key]=p[key] end end
+                    if selected.labels then v.properties.displayNames=p.displayNames end
+                    if selected.locations then for _,key in ipairs({"regionId","address","buildingId","roomId"}) do v.properties[key]=p[key] end end
+                    if selected.locations and v.kind=="location_class" then
+                        for _,key in ipairs({"selector","targetKind","roomType"}) do v.properties[key]=p[key] end
+                    end
+                end
+                if not selected.labels and not full then v.name=v.id; v.aliases=Json.array() end
+                if not selected.locations and not selected.roads then
+                    v.point=nil; v.approach=nil
+                    if not builtin then for _,c in ipairs(v.claims or {}) do c.point=nil; c.locationId=nil; c.locationRef=nil end end
+                end
+                if not builtin then
+                    for _,c in ipairs(v.claims or {}) do
+                        c.sourceId=partition.sourceId; c.lineageId=partition.manifest.lineageId; c.evidence="annotation"; c.applicability=maps.applicability
+                        if c.point then local value,error=point(c.point,partition.manifest,policy,maps,false); if not value then return nil,error end; c.point=value end
+                    end
+                    for _,key in ipairs({"point","approach"}) do if v[key] then
+                        local value,error=point(v[key],partition.manifest,policy,maps,false)
+                        if not value then return nil,error end
+                        v[key]=value
+                    end end
                 end
             end
-            if not selected.labels and not full then v.name=v.id; v.aliases=Json.array() end
-            if not selected.locations and not selected.roads then
-                v.point=nil; v.approach=nil
-                for _,c in ipairs(v.claims or {}) do c.point=nil; c.locationId=nil; c.locationRef=nil end
-            end
-            for _,c in ipairs(v.claims or {}) do
-                c.sourceId=partition.sourceId; c.lineageId=partition.manifest.lineageId; c.evidence="annotation"; c.applicability=maps.applicability
-                if c.point then local value,error=point(c.point,partition.manifest,policy,maps,false); if not value then return nil,error end; c.point=value end
-            end
-            for _,key in ipairs({"point","approach"}) do if v[key] then
-                local value,error=point(v[key],partition.manifest,policy,maps,false)
-                if not value then return nil,error end
-                v[key]=value
-            end end
             active.records[#active.records+1]=v; ids[v.id]=true
         end
         pulse()
     end
+    if complete then
+        builtinViews[builtin]=active.records
+        active.relations=builtin.relations; active.roads=builtin.roads
+        return active
+    end
     for _,relation in ipairs(partition.relations or {}) do
         if (ids[relation.from] or not ownedIds[relation.from]) and (ids[relation.to] or not ownedIds[relation.to])
-            and (not relation.domain or allowed(relation.domain)) then active.relations[#active.relations+1]=copy(relation,pulse) end
+            and (not relation.domain or allowed(relation.domain)) then active.relations[#active.relations+1]=builtin and relation or copy(relation,pulse) end
         pulse()
     end
     if allowed("roads") then for _,road in ipairs(partition.roads or {}) do
@@ -382,7 +418,7 @@ function Packs.refreshJob(manifests,previous,policy)
             local m=object(partition) and partition.manifest
             if sourceId(id) and object(m) and m.providerId==id and object(m.cache) and m.cache.retentionAllowed==true
                 and m.accessStatus=="approved" and not contains(policy.revoked,id) then
-                cache[id]=copy(partition,pulse)
+                cache[id]=builtinSnapshot(policy,m,partition) and cacheDescriptor(partition,pulse) or copy(partition,pulse)
                 if not listed[id] and not contains(policy.quarantined,id) then candidates[#candidates+1]=m end
             end
             if contains(policy.revoked,id) then checks[id]=nil end
@@ -411,6 +447,8 @@ function Packs.refreshJob(manifests,previous,policy)
             elseif enabled and shouldRead then
                 local records,relations,sourceRoads,hashes,recordIds,roadIds=Json.array(),Json.array(),Json.array(),{},{},{}
                 local failure
+                local builtin=builtinSnapshot(policy,m)
+                if builtin then records,relations,sourceRoads=builtin.records,builtin.relations,builtin.roads end
                 local function add(inputs,isRoads)
                     if not array(inputs,100000) then failure="Snapshot records must be a bounded array"; return end
                     for _,raw in ipairs(inputs) do
@@ -426,36 +464,38 @@ function Packs.refreshJob(manifests,previous,policy)
                         pulse()
                     end
                 end
-                if m.records then add(m.records) end
-                if m.roads then add(m.roads,true) end
-                for _,segment in ipairs(m.segments or {}) do
-                    if failure then break end
-                    local path=object(segment) and segment.path or segment
-                    if type(path)~="string" or not path:match("^media/knoxatlas/[%w_/%-%.]+%.json$") or path:find("..",1,true) then failure="Unsafe snapshot segment path"; break end
-                    local bytes,error=read(m,path)
-                    if type(bytes)~="string" then failure=error or "Snapshot segment missing"; break end
-                    local sourceMaximum=math.min(maxBytes,m.cache.maxBytes or maxBytes)
-                    local encoded,encodingError=Text.toBytes(bytes,sourceMaximum,pulse)
-                    if not encoded then failure=encodingError; break end
-                    totalBytes=totalBytes+#encoded
-                    if totalBytes>(policy.totalBytes or 33554432) then failure="Snapshot read budget exceeded"; break end
-                    local checksum=Json.checksum(bytes,pulse); hashes[#hashes+1]=checksum
-                    if object(segment) and segment.checksum and checksum~=segment.checksum then failure="Snapshot checksum mismatch"; break end
-                    local data,decodeError=decode(bytes,sourceMaximum,currentBudget)
-                    if not data then failure=decodeError; break end
-                    if object(data) and (data.records or data.features or data.pages or data.roads or data.relations) then
-                        local values=data.records or data.features or data.pages
-                        if values then add(values) end
-                        if data.roads then add(data.roads,true) end
-                        if not array(data.relations or {},100000) then failure="Invalid snapshot relations"; break end
-                        for ri,raw in ipairs(data.relations or {}) do
-                            if not object(raw) or not text(raw.id) or not text(raw.from) or not text(raw.to) or not text(raw.kind,64) then failure="Invalid snapshot relation"; break end
-                            local relation=copy(raw,pulse)
-                            local cs,error=claims(relation.claim and {relation.claim} or {},m,"relation:"..ri,maps,nil,pulse,policy)
-                            if not cs then failure=error; break end
-                            relation.claim=cs[1]; relation.sourceId=id; relation.lineageId=m.lineageId; relations[#relations+1]=relation; pulse()
-                        end
-                    else add(data) end
+                if not builtin then
+                    if m.records then add(m.records) end
+                    if m.roads then add(m.roads,true) end
+                    for _,segment in ipairs(m.segments or {}) do
+                        if failure then break end
+                        local path=object(segment) and segment.path or segment
+                        if type(path)~="string" or not path:match("^media/knoxatlas/[%w_/%-%.]+%.json$") or path:find("..",1,true) then failure="Unsafe snapshot segment path"; break end
+                        local bytes,error=read(m,path)
+                        if type(bytes)~="string" then failure=error or "Snapshot segment missing"; break end
+                        local sourceMaximum=math.min(maxBytes,m.cache.maxBytes or maxBytes)
+                        local encoded,encodingError=Text.toBytes(bytes,sourceMaximum,pulse)
+                        if not encoded then failure=encodingError; break end
+                        totalBytes=totalBytes+#encoded
+                        if totalBytes>(policy.totalBytes or 33554432) then failure="Snapshot read budget exceeded"; break end
+                        local checksum=Json.checksum(bytes,pulse); hashes[#hashes+1]=checksum
+                        if object(segment) and segment.checksum and checksum~=segment.checksum then failure="Snapshot checksum mismatch"; break end
+                        local data,decodeError=decode(bytes,sourceMaximum,currentBudget)
+                        if not data then failure=decodeError; break end
+                        if object(data) and (data.records or data.features or data.pages or data.roads or data.relations) then
+                            local values=data.records or data.features or data.pages
+                            if values then add(values) end
+                            if data.roads then add(data.roads,true) end
+                            if not array(data.relations or {},100000) then failure="Invalid snapshot relations"; break end
+                            for ri,raw in ipairs(data.relations or {}) do
+                                if not object(raw) or not text(raw.id) or not text(raw.from) or not text(raw.to) or not text(raw.kind,64) then failure="Invalid snapshot relation"; break end
+                                local relation=copy(raw,pulse)
+                                local cs,error=claims(relation.claim and {relation.claim} or {},m,"relation:"..ri,maps,nil,pulse,policy)
+                                if not cs then failure=error; break end
+                                relation.claim=cs[1]; relation.sourceId=id; relation.lineageId=m.lineageId; relations[#relations+1]=relation; pulse()
+                            end
+                        else add(data) end
+                    end
                 end
                 if not failure and #records+#sourceRoads==0 then failure="Empty snapshot is not a valid replacement" end
                 if not failure and old and text(old.manifest.effectiveDate,2048) and text(m.effectiveDate,2048) and m.effectiveDate<old.manifest.effectiveDate then failure="Older effective dataset rejected; retained the newer valid snapshot" end
@@ -466,16 +506,18 @@ function Packs.refreshJob(manifests,previous,policy)
                     entry.status="error"; entry.reason=failure; entry.stale=old~=nil
                     if old then old.lastAttemptAtMs=now; old.lastError=failure end
                 else
-                    local domains,known,unclassified=Json.array(),{},0
-                    for _,values in ipairs({records,sourceRoads}) do for _,record in ipairs(values) do
-                        if #record.domains==0 then unclassified=unclassified+1 end
-                        for _,domain in ipairs(record.domains) do
-                        if not known[domain] then domains[#domains+1]=domain; known[domain]=true end
-                    end; pulse() end end
-                    local coverage={state="snapshot",effectiveDate=m.effectiveDate,domains=domains,complete=false,unclassifiedRecords=unclassified}
+                    local domains,known,unclassified=builtin and builtin.domains or Json.array(),{},0
+                    if not builtin then
+                        for _,values in ipairs({records,sourceRoads}) do for _,record in ipairs(values) do
+                            if #record.domains==0 then unclassified=unclassified+1 end
+                            for _,domain in ipairs(record.domains) do
+                            if not known[domain] then domains[#domains+1]=domain; known[domain]=true end
+                        end; pulse() end end
+                    end
+                    local coverage=builtin and copy(builtin.coverage,pulse) or {state="snapshot",effectiveDate=m.effectiveDate,domains=domains,complete=false,unclassifiedRecords=unclassified}
                     if not m.domains then coverage.reason="Manifest domain coverage is undeclared; domains were derived from records" end
                     if unclassified>0 then coverage.domainGap="Records outside declared domain coverage are retained but do not contribute" end
-                    cache[id]={sourceId=id,signature=tostring(m.manifestChecksum or "manifest")..":"..m.datasetVersion..":"..table.concat(hashes,":"),manifest=copy(m,pulse),
+                    cache[id]={sourceId=id,signature=builtin and builtin.signature or tostring(m.manifestChecksum or "manifest")..":"..m.datasetVersion..":"..table.concat(hashes,":"),manifest=copy(m,pulse),
                         records=records,relations=relations,roads=sourceRoads,domains=domains,coverage=coverage,checkedAtMs=now,lastAttemptAtMs=now,validated=true}
                     checks[id].checkedAtMs=now
                     entry.status=old and cache[id].signature==old.signature and "not_modified" or "ready"; entry.stale=false
@@ -490,7 +532,7 @@ function Packs.refreshJob(manifests,previous,policy)
                 entry.recordCount=#(retained.records or {}); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
                 local _,retainedError=validate(retained.manifest,policy.build); local retainedMaps,retainedMapError=mapState(retained.manifest,policy)
                 if enabled and not blocked and not retainedError and retainedMaps then
-                    local active,error=activePartition(retained,config,policy,pulse,retainedMaps)
+                    local active,error=activePartition(retained,config,policy,pulse,retainedMaps,builtinSnapshot(policy,retained.manifest,retained))
                     if active then partitions[#partitions+1]=active; for _,road in ipairs(active.roads) do roads[#roads+1]=road; pulse() end
                     else entry.status="error"; entry.reason=error end
                 elseif enabled and not blocked then entry.status="quarantined"; entry.reason=retainedError or retainedMapError end

@@ -72,9 +72,19 @@ local function check(text, maxBytes)
     return true
 end
 
+local function ascii(text, yield)
+    for first = 1, #text, 8192 do
+        local last = math.min(first + 8191, #text)
+        if text:sub(first, last):find("[^%z\1-\127]") then return false end
+        if yield and last - first + 1 >= 128 then yield(last, #text) end
+    end
+    return true
+end
+
 local function fromBytes(text, maxBytes, yield, convert)
     local valid, failure = check(text, maxBytes)
     if not valid then return nil, failure end
+    if ascii(text, yield) then return text end
     local append, finish
     local at, start, ticks = 1, 1, 0
     while at <= #text do
@@ -105,6 +115,7 @@ function Text.toBytes(text, maxBytes, yield)
     if not Text.nativeUtf16 then return fromBytes(text, maxBytes, yield, false) end
     local valid, failure = check(text, maxBytes)
     if not valid then return nil, failure end
+    if ascii(text, yield) then return text end
     local append, finish
     local at, start, bytes, ticks = 1, 1, 0, 0
     while at <= #text do

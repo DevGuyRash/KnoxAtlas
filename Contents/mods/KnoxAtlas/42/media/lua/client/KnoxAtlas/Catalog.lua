@@ -189,6 +189,8 @@ local function partitionSignature(partition)
     return tostring(version) .. ":" .. #encoded .. ":" .. Json.checksum(encoded)
 end
 
+Catalog.partitionSignature=partitionSignature
+
 local function sortedKeys(value, work)
     local keys = {}
     for key in pairs(value) do keys[#keys + 1] = key; work() end
@@ -273,6 +275,64 @@ function Catalog.postingId(catalog, bucket, position)
     return catalog.ids[a * 65536 + b * 256 + c + 1]
 end
 
+function Catalog.newEntity(record)
+    return {id = record.id, kind = record.kind, name = record.name, aliases = {}, properties = {},
+        claims = {}, relationIds = {}, sourceIds = {}, lineageIds = {},
+        _aliasSet = {}, _claimSet = {}, _relationSet = {}, _ranks = {}, _sourceSet = {}, _lineageSet = {}}
+end
+
+function Catalog.mergeRecord(entity, record, source, limits, coverage, gap, work)
+    local sourceId=source.id
+    if entity.kind ~= record.kind then gap("strong ID has conflicting entity kinds", sourceId); return end
+    if not entity._sourceSet[sourceId] then
+        entity.sourceIds[#entity.sourceIds + 1], entity._sourceSet[sourceId] = sourceId, true
+    end
+    if not entity._lineageSet[source.lineageId] then
+        entity.lineageIds[#entity.lineageIds + 1], entity._lineageSet[source.lineageId] = source.lineageId, true
+    end
+    if not entity._ranks.name or record._labelRank > entity._ranks.name then
+        entity.name, entity._ranks.name = record.name, record._labelRank
+    end
+    if not entity._ranks.definition or record._rank > entity._ranks.definition then
+        entity.definitionSignature, entity._ranks.definition = record.definitionSignature, record._rank
+    end
+    for key, value in pairs(record.properties) do
+        local rankKey = "property:" .. tostring(key)
+        if not entity._ranks[rankKey] or record._rank > entity._ranks[rankKey] then
+            entity.properties[key], entity._ranks[rankKey] = value, record._rank
+        end
+        work()
+    end
+    if record.point and (not entity._ranks.point or record._pointRank > entity._ranks.point) then
+        entity.point, entity.approach, entity._ranks.point = record.point, record.approach, record._pointRank
+    end
+    for _, alias in ipairs(record.aliases) do
+        if not entity._aliasSet[alias] and #entity.aliases < limits.aliases then
+            entity.aliases[#entity.aliases + 1], entity._aliasSet[alias] = alias, true
+        elseif not entity._aliasSet[alias] then
+            coverage.truncatedAliases = coverage.truncatedAliases + 1
+        end
+        work()
+    end
+    for _, claim in ipairs(record.claims) do
+        local claimKey = claim.sourceId .. "\0" .. claim.id
+        if not entity._claimSet[claimKey] and #entity.claims < limits.claims then
+            entity.claims[#entity.claims + 1], entity._claimSet[claimKey] = claim, true
+        elseif not entity._claimSet[claimKey] then gap("entity claim limit exceeded", sourceId) end
+        work()
+    end
+    for _, id in ipairs(record.relationIds) do
+        if not entity._relationSet[id] then entity.relationIds[#entity.relationIds + 1], entity._relationSet[id] = id, true end
+        work()
+    end
+end
+
+function Catalog.finishEntity(entity)
+    entity.independentLineageCount = #entity.lineageIds
+    entity._aliasSet, entity._claimSet, entity._relationSet, entity._ranks = nil, nil, nil, nil
+    entity._sourceSet, entity._lineageSet = nil, nil
+end
+
 function Catalog.buildJob(partitions, previous, options)
     local metadataMiB = 96
     if type(options) == "table" and options.metadataMiB ~= nil then metadataMiB = options.metadataMiB end
@@ -299,9 +359,13 @@ function Catalog.buildJob(partitions, previous, options)
             ticks = ticks + 1
             if ticks >= 32 then ticks = 0; coroutine.yield() end
         end
+        local byteAllowance=options and options.byteAllowance or math.floor(metadataMiB * 1048576)
+        if not finite(byteAllowance) or byteAllowance < 4096 or byteAllowance > math.floor(metadataMiB * 1048576) then
+            JobBoundary.fail("internal catalog byte allowance is outside the metadata budget", 0)
+        end
         local resources = {model="retained-metadata-v1",
             accounting="96 per table, 48 per entry or string header, 2 per string unit, 16 per scalar; staged data charged twice plus merge and index allowances",
-            metadataMiB=metadataMiB, budgetBytes=math.floor(metadataMiB * 1048576),
+            metadataMiB=metadataMiB, budgetBytes=math.floor(byteAllowance),
             accountedBytes=4096, components={structure=4096, sources=0, records=0, relations=0, indexes=0}, exhausted=false,
             excludes="caller-owned input partitions, previous snapshots, transient work, allocator overhead, and JVM heap"}
         resources.indexReserveBytes = math.floor(resources.budgetBytes / 6)
@@ -325,7 +389,7 @@ function Catalog.buildJob(partitions, previous, options)
             return bytes
         end
         local configuration = assert(Json.encode({metadataMiB=metadataMiB, limits=limits,
-            indexReserveBytes=resources.indexReserveBytes, textEncoding="ordinal24-chunks64"}))
+            byteAllowance=resources.budgetBytes, indexReserveBytes=resources.indexReserveBytes, textEncoding="ordinal24-chunks64"}))
         local compatiblePrevious = previous and previous.resources and previous.resources.configuration == configuration
         resources.configuration = configuration
         local coverage = {partial = false, gaps = {}, rejectedSources = {}, changedPartitions = 0,
@@ -454,56 +518,11 @@ function Catalog.buildJob(partitions, previous, options)
             for _, record in ipairs(source.records) do
                 local entity = out.entitiesById[record.id]
                 if not entity and entityCount < limits.entities then
-                    entity = {id = record.id, kind = record.kind, name = record.name, aliases = {}, properties = {},
-                        claims = {}, relationIds = {}, sourceIds = {}, lineageIds = {},
-                        _aliasSet = {}, _claimSet = {}, _relationSet = {}, _ranks = {}, _sourceSet = {}, _lineageSet = {}}
+                    entity = Catalog.newEntity(record)
                     entityCount = entityCount + 1; out.entitiesById[record.id] = entity
                 end
                 if not entity then coverage.droppedEntities = coverage.droppedEntities + 1
-                elseif entity.kind ~= record.kind then gap("strong ID has conflicting entity kinds", sourceId)
-                else
-                    if not entity._sourceSet[sourceId] then
-                        entity.sourceIds[#entity.sourceIds + 1], entity._sourceSet[sourceId] = sourceId, true
-                    end
-                    if not entity._lineageSet[source.lineageId] then
-                        entity.lineageIds[#entity.lineageIds + 1], entity._lineageSet[source.lineageId] = source.lineageId, true
-                    end
-                    if not entity._ranks.name or record._labelRank > entity._ranks.name then
-                        entity.name, entity._ranks.name = record.name, record._labelRank
-                    end
-                    if not entity._ranks.definition or record._rank > entity._ranks.definition then
-                        entity.definitionSignature, entity._ranks.definition = record.definitionSignature, record._rank
-                    end
-                    for key, value in pairs(record.properties) do
-                        local rankKey = "property:" .. tostring(key)
-                        if not entity._ranks[rankKey] or record._rank > entity._ranks[rankKey] then
-                            entity.properties[key], entity._ranks[rankKey] = value, record._rank
-                        end
-                        work()
-                    end
-                    if record.point and (not entity._ranks.point or record._pointRank > entity._ranks.point) then
-                        entity.point, entity.approach, entity._ranks.point = record.point, record.approach, record._pointRank
-                    end
-                    for _, alias in ipairs(record.aliases) do
-                        if not entity._aliasSet[alias] and #entity.aliases < limits.aliases then
-                            entity.aliases[#entity.aliases + 1], entity._aliasSet[alias] = alias, true
-                        elseif not entity._aliasSet[alias] then
-                            coverage.truncatedAliases = coverage.truncatedAliases + 1
-                        end
-                        work()
-                    end
-                    for _, claim in ipairs(record.claims) do
-                        local claimKey = claim.sourceId .. "\0" .. claim.id
-                        if not entity._claimSet[claimKey] and #entity.claims < limits.claims then
-                            entity.claims[#entity.claims + 1], entity._claimSet[claimKey] = claim, true
-                        elseif not entity._claimSet[claimKey] then gap("entity claim limit exceeded", sourceId) end
-                        work()
-                    end
-                    for _, id in ipairs(record.relationIds) do
-                        if not entity._relationSet[id] then entity.relationIds[#entity.relationIds + 1], entity._relationSet[id] = id, true end
-                        work()
-                    end
-                end
+                else Catalog.mergeRecord(entity, record, source, limits, coverage, gap, work) end
                 work()
             end
             for _, relation in ipairs(source.relations) do
@@ -661,9 +680,7 @@ function Catalog.buildJob(partitions, previous, options)
                 work()
             end
             if #points > 0 then out.spatial.pointsById[id] = points end
-            entity.independentLineageCount = #entity.lineageIds
-            entity._aliasSet, entity._claimSet, entity._relationSet, entity._ranks = nil, nil, nil, nil
-            entity._sourceSet, entity._lineageSet = nil, nil
+            Catalog.finishEntity(entity)
             progress = 0.6 + 0.35 * index / math.max(1, #out.ids)
             work()
         end

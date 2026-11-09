@@ -224,6 +224,23 @@ function Bridge:catalogJob(onDefinitions)
         local joins=CatalogRelations.new({call=call,size=size,at=at,hash=hash,pulse=checkpoint,
             items=itemDefinitions,resolveItem=function(value) return call(manager,"FindItem",value) end,
             build=bridge.build,modSignature=bridge.modSignature,mapSignature=bridge.mapSignature},records,relations,coverage,seen)
+        local function publishDefinitions(stage)
+            if not onDefinitions then return end
+            local definitions,definitionRelations={},{}
+            phase("definitions_publication",stage,#records+#relations)
+            for _,record in ipairs(records) do
+                definitions[#definitions+1]=record
+                report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
+            end
+            for _,relation in ipairs(relations) do
+                definitionRelations[#definitionRelations+1]=relation
+                report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
+            end
+            onDefinitions({sourceId="local_game",signature=bridge.build..":"..bridge.modSignature..":definitions:"..stage,
+                manifest={providerId="local_game",lineageId=bridge.build..":"..bridge.modSignature,sourceClass="local",enabled=true},
+                records=definitions,relations=definitionRelations,coverage={state="partial",definitions=stage,
+                    recipes=stage=="complete" and "indexed" or "indexing",locations="indexing"}})
+        end
         for _,domain in ipairs(domains) do
             local list=call(manager,domain.method)
             coverage[domain.method]={state=list and "available" or "unavailable",count=size(list)}
@@ -259,22 +276,9 @@ function Bridge:catalogJob(onDefinitions)
                 report.processed=i+1; report.progress=report.processed/math.max(1,report.total)
                 checkpoint()
             end
+            if domain.method=="getAllVehicleScripts" then publishDefinitions("items_and_vehicles") end
         end
-        if onDefinitions then
-            local definitions,definitionRelations={},{}
-            phase("definitions_publication",nil,#records+#relations)
-            for _,record in ipairs(records) do
-                definitions[#definitions+1]=record
-                report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
-            end
-            for _,relation in ipairs(relations) do
-                definitionRelations[#definitionRelations+1]=relation
-                report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
-            end
-            onDefinitions({sourceId="local_game",signature=bridge.build..":"..bridge.modSignature..":definitions",
-                manifest={providerId="local_game",lineageId=bridge.build..":"..bridge.modSignature,sourceClass="local",enabled=true},
-                records=definitions,relations=definitionRelations,coverage={state="partial",definitions="indexed",locations="indexing"}})
-        end
+        publishDefinitions("complete")
         local world=global("getWorld")
         local grid=call(world,"getMetaGrid")
         local buildings=call(grid,"getBuildings")
@@ -422,7 +426,7 @@ function Bridge:telemetry()
         record.vehicle={id=tostring(call(vehicle,"getId") or "unknown"),definition=tostring(call(vehicle,"getScriptName") or "unknown"),
             mass=call(vehicle,"getMass"),speedKmHour=call(vehicle,"getCurrentSpeedKmHour"),
             engineRunning=call(vehicle,"isEngineRunning"),engineCondition=call(vehicle,"getEngineCondition"),
-            fuel=fuel,fuelCapacity=capacity,tankId=tankId,fuelUnits="native_container_units",
+            fuel=fuel,fuelCapacity=capacity,tankId=tankId,fuelUnits="l",fuelUnitsVerified=true,
             fuelSynchronization=global("isClient")==true and "unverified" or "local",parts=conditions,
             towing=call(vehicle,"getVehicleTowing")~=nil,towed=call(vehicle,"getVehicleTowedBy")~=nil,
             maxSpeed=call(script,"getMaxSpeed"),enginePower=call(script,"getEnginePower")}

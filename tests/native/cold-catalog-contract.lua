@@ -16,8 +16,10 @@ for i=1,3 do
     buildings[i]={getX=value(i*10),getY=value(20),getW=value(10),getH=value(10),getIDString=value("B"..i),
         getRooms=value(list({room("R"..i.."a",i*10+1),room("R"..i.."b",i*10+5)}))}
 end
+local recipeDomainsRead=0
+local function recipeList() calls=calls+1; recipeDomainsRead=recipeDomainsRead+1; return list({}) end
 getScriptManager=function() return {getAllItems=value(list({item})),getAllVehicleScripts=value(list({})),
-    getAllRecipes=value(list({})),getAllCraftRecipes=value(list({})),FindItem=function(_,canonical)
+    getAllRecipes=recipeList,getAllCraftRecipes=recipeList,FindItem=function(_,canonical)
         if canonical=="Book" or canonical=="Base.Book" then return item end
     end} end
 getWorld=function() return {getMetaGrid=value({getBuildings=value(list(buildings))})} end
@@ -26,8 +28,17 @@ getGameVersion=value("42-test")
 SuburbsDistributions={library={shelves={rolls=1,items={"Book",1}}}}
 local bridge=Bridge.new(0)
 local scheduler=Scheduler.new(function() return calls end)
-local source,definitions
-local job=bridge:catalogJob(function(partition) definitions=partition end)
+local source,definitions,earlyDefinitions
+local publications=0
+local job=bridge:catalogJob(function(partition)
+    publications=publications+1
+    if publications==1 then
+        assert(recipeDomainsRead==0,"items and vehicles publish before either recipe domain is read")
+        assert(partition.coverage.definitions=="items_and_vehicles" and partition.coverage.recipes=="indexing")
+        earlyDefinitions=partition
+    end
+    definitions=partition
+end)
 scheduler:submit(job,function(partition,failure) assert(not failure,failure); source=partition end)
 local phases,domains={},{}
 local lastByPhase={}
@@ -54,6 +65,10 @@ for _=1,1000 do
 end
 assert(source and #source.records==12 and #source.relations==14,"one item, three buildings, six rooms, class and distribution retain fourteen joins")
 assert(definitions and #definitions.records==1 and #definitions.relations==0,"early publication contains definitions only")
+assert(publications==2 and earlyDefinitions and earlyDefinitions~=definitions,"each completed acquisition stage publishes one snapshot")
+assert(earlyDefinitions.records~=definitions.records and #earlyDefinitions.records==1 and #earlyDefinitions.relations==0,
+    "later recipe and world acquisition cannot mutate the early snapshot arrays")
+assert(earlyDefinitions.signature~=definitions.signature and definitions.coverage.recipes=="indexed")
 assert(phases.definitions and phases.definitions_publication and phases.buildings and phases.rooms and phases.linking)
 assert(domains.getAllItems and domains.getAllVehicleScripts and domains.getAllRecipes and domains.getAllCraftRecipes)
 assert(source.coverage.buildings.count==3 and not source.coverage.recordLimit)

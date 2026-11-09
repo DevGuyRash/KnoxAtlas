@@ -34,7 +34,11 @@ local function signature(partitions,native,mapSignature,maximum)
         local partition=partitions[index]
         parts[#parts+1]=framed(partition.sourceId)
         parts[#parts+1]=framed(partition.signature)
-        parts[#parts+1]=selected(partition,"locations") and "locations" or "no-locations"
+        local manifest=partition.manifest or {}
+        local policy,error=Json.encode({selectedDomains=manifest.selectedDomains,fieldPrecedence=manifest.fieldPrecedence,
+            sourceClass=manifest.sourceClass,precedence=partition.precedence},{maxBytes=16384,maxNodes=4096,maxString=4096})
+        if not policy then JobBoundary.fail(error) end
+        parts[#parts+1]=framed(policy)
     end
     return table.concat(parts,"|")
 end

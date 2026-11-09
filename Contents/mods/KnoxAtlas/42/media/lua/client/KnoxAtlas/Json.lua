@@ -149,8 +149,35 @@ function Json.decodeJob(text, options)
             at = at + 4
             return tonumber(part, 16)
         end
+        local scanText, scanFirst, scanLast = "", 1, 0
         local function str()
             at = at + 1
+            local start = at
+            while at <= size do
+                if at < scanFirst or at > scanLast then
+                    scanFirst = at
+                    scanLast = math.min(size, at + math.min(8192, limits.maxString + 1) - 1)
+                    scanText = text:sub(scanFirst, scanLast)
+                end
+                local quote = scanText:find('"', at - scanFirst + 1, true)
+                local last = quote and scanFirst + quote - 2 or scanLast
+                local part = text:sub(at, last)
+                if part:find("[^%z\1-\127]") or part:find("[%z\1-\31\\]") then break end
+                if last - start + 1 > limits.maxString then
+                    at = start + limits.maxString + 1
+                    fail("JSON string limit exceeded")
+                end
+                local width = last - at + 1
+                at = last + 1
+                if quote then
+                    local result = text:sub(start, at - 1)
+                    at = at + 1
+                    work(width + 1)
+                    return result
+                end
+                work(width)
+            end
+            at = start
             local append, finish = buffer()
             local count = 0
             while at <= size do
@@ -269,8 +296,8 @@ function Json.encodeJob(value, options)
     return makeJob("json-encode", "json-encode", function(yield)
         local limits, seen, bytes, nodes, ticks = limitsFor(options), {}, 0, 0, 0
         local write, finish = buffer()
-        local function work()
-            ticks = ticks + 1
+        local function work(n)
+            ticks = ticks + (n or 1)
             if ticks >= 128 then ticks = 0; yield() end
         end
         local function append(text)
@@ -288,24 +315,33 @@ function Json.encodeJob(value, options)
             while at <= #text do
                 local b = text:byte(at)
                 local escape = escapes[b]
-                if b < 32 or escape then
-                    if at>start then append(text:sub(start,at-1)) end
-                    append(escape or string.format("\\u%04x", b))
-                    at=at+1; start=at
-                elseif b<128 then at=at+1
+                if b >= 32 and b < 128 and not escape then
+                    local last = math.min(at + 8191, #text)
+                    local part = at == 1 and last == #text and text or text:sub(at, last)
+                    local special = part:find('[%z\1-\31"\\]')
+                    local high = part:find("[^%z\1-\127]")
+                    local width = math.min(special or #part + 1, high or #part + 1) - 1
+                    at = at + width
+                    work(width)
                 else
-                    if at>start then append(text:sub(start,at-1)) end
-                    local width=utf8Length(text,at)
-                    local code=b%(2^(8-width-1))
-                    for i=1,width-1 do code=code*64+text:byte(at+i)%64 end
-                    if code<65536 then append(string.format("\\u%04x",code))
+                    if b < 32 or escape then
+                        if at>start then append(text:sub(start,at-1)) end
+                        append(escape or string.format("\\u%04x", b))
+                        at=at+1; start=at
                     else
-                        code=code-65536
-                        append(string.format("\\u%04x\\u%04x",55296+math.floor(code/1024),56320+code%1024))
+                        if at>start then append(text:sub(start,at-1)) end
+                        local width=utf8Length(text,at)
+                        local code=b%(2^(8-width-1))
+                        for i=1,width-1 do code=code*64+text:byte(at+i)%64 end
+                        if code<65536 then append(string.format("\\u%04x",code))
+                        else
+                            code=code-65536
+                            append(string.format("\\u%04x\\u%04x",55296+math.floor(code/1024),56320+code%1024))
+                        end
+                        at=at+width; start=at
                     end
-                    at=at+width; start=at
+                    work()
                 end
-                work()
             end
             if start<=#text then append(text:sub(start)) end
             append('"')

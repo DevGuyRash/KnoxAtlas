@@ -4,6 +4,7 @@ if package and package.path then
 end
 
 local App = require "KnoxAtlas/App"
+local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Json = require "KnoxAtlas/Json"
 local Storage = require "KnoxAtlas/Storage"
 local passed, failed = 0, 0
@@ -236,6 +237,7 @@ test("Select page and select all matching keep distinct counts and snapshots", f
     local records={}
     for index=1,15 do records[index]=entity("place:site" .. index,"Site " .. index,index,"placement") end
     local state=world({records=records,global={["search.pageSize"]=10}})
+    action(state.app,{type="query",text="kind = place"}); settle(state.app)
     action(state.app,{type="selectPage"}); settle(state.app)
     equal(state.app:view().selection.count,10)
     action(state.app,{type="selectAll"}); settle(state.app)
@@ -565,6 +567,7 @@ end)
 
 test("A pending select all job cannot undo a newer checkbox action", function()
     local state=world()
+    action(state.app,{type="query",text="kind = place OR kind = item"}); settle(state.app)
     action(state.app,{type="selectAll"})
     action(state.app,{type="select",ids={"place:depot"},selected=false}); settle(state.app)
     local view=state.app:view()
@@ -692,6 +695,78 @@ test("Autosave finishes its active generation and coalesces newer snapshots",fun
     equal(cancellations,0,"A newer autosave must not cancel the active write")
     local restored=world({io=state.io})
     equal(#restored.app.waypoints,3)
+end)
+
+for _,clearKind in ipairs({"createPlan","loadPlan","import"}) do
+    for _,pendingSave in ipairs({false,true}) do
+        test(clearKind.." keeps execution cleared after immediate shutdown"..(pendingSave and " with an older save in flight" or ""),function()
+            local state=withRoads(world())
+            createPlan(state)
+            action(state.app,{type="savePlan",name="Reusable route"}); settle(state.app)
+            action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+            action(state.app,{type="pauseTrip"}); flush(state)
+            local oldTrip=state.app.execution.id
+            equal(assert(state.storage:load("execution")).execution.id,oldTrip)
+            if pendingSave then
+                local original=state.storage.saveJob
+                state.storage.saveJob=function(target,kind,value)
+                    local inner=original(target,kind,value)
+                    if kind~="execution" then return inner end
+                    local remaining=100
+                    return {key=inner.key,priority=inner.priority,cancel=inner.cancel,step=function(budget,limit)
+                        remaining=remaining-1
+                        if remaining>0 then return {done=false} end
+                        return inner.step(budget,limit)
+                    end}
+                end
+                action(state.app,{type="pauseTrip"}); state.app:flush(); state.app:tick()
+            end
+            if clearKind=="createPlan" then
+                action(state.app,{type="createPlan",ids={"place:clinic"},origin={mode="current"}})
+            elseif clearKind=="loadPlan" then
+                action(state.app,{type="loadPlan",planId=state.app.library[1].id,settings="saved"})
+                action(state.app,{type="applyPreview",previewId=state.app.preview.id})
+            else
+                action(state.app,{type="export",kind="plan",target="draft"})
+                action(state.app,{type="import",kind="plan",text=state.app:view().exportText})
+                action(state.app,{type="import",kind="plan",apply=true})
+            end
+            equal(state.app:view().execution,nil,"The user action stops navigation before another tick")
+            state.app:shutdown()
+            local restored=world({io=state.io})
+            equal(restored.app:view().execution,nil,"A stopped trip must remain stopped after reconnect")
+            assert(restored.app.plan,"Clearing execution must preserve the replacement planning intent")
+        end)
+    end
+end
+
+test("A route edit persists the paused trip before another navigation tick",function()
+    local state=withRoads(world())
+    local plan=createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); flush(state)
+    equal(assert(state.storage:load("execution")).execution.status,"active")
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[1].id,changes={label="Revised stop"}}})
+    equal(state.app:view().execution.status,"paused")
+    state.app:shutdown()
+    equal(assert(state.storage:load("execution")).execution.status,"paused","The stored trip must carry the edit's pause")
+    local restored=world({io=state.io})
+    equal(restored.app.plan.stops[1].label,"Revised stop")
+    equal(restored.app.execution.status,"paused")
+end)
+
+test("Profile review shutdown keeps the old scoped execution and memory read only",function()
+    local state=withRoads(world())
+    createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+    action(state.app,{type="pauseTrip"}); flush(state); state.app:shutdown()
+    local priorExecution=copy(assert(state.storage:load("execution")))
+    local priorMemory=copy(assert(state.storage:load("memory")))
+    local bridge=bridgeFixture(); bridge.gameHours=1
+    local review=world({io=state.io,bridge=bridge})
+    equal(review.app.profileNeedsReview,true); equal(review.app.execution,nil)
+    review.app:shutdown()
+    equal(assert(Json.encode(state.storage:load("execution"))),assert(Json.encode(priorExecution)))
+    equal(assert(Json.encode(state.storage:load("memory"))),assert(Json.encode(priorMemory)))
 end)
 
 test("Saved vehicle preferences govern loaded route calculations",function()
@@ -968,13 +1043,804 @@ end)
 test("A new private waypoint appears on the map before its background catalog publishes",function()
     local state=world()
     local view=action(state.app,{type="addWaypoint",name="Immediate camp",point=point(35)})
-    equal(queued(view,"catalog-index"),true,"The private catalog update must still be pending")
+    equal(queued(view,"catalog-private"),true,"The private catalog update must still be pending")
     equal(#view.map.markers,1); equal(view.map.markers[1].label,"Immediate camp")
     equal(view.map.markers[1].point.x,35); equal(view.map.markers[1].point.mapId,"fixture-map")
     equal(view.map.markers[1].evidence,"annotation"); equal(view.selection.count,0); equal(view.execution,nil)
     local id=view.map.markers[1].id
     settle(state.app)
     equal(#state.app:view().map.markers,1); equal(state.app:view().map.markers[1].id,id)
+end)
+
+test("Source domain removal invalidates every previously bound contribution",function()
+    local bridge=bridgeFixture()
+    local record=entity("item:Fixture.ProviderOnly","Provider only item"); record.domain="definitions"
+    record.properties.definitionOnly="must disappear"
+    installSource(bridge,"KnoxAtlas","pz_base_42_21",{record})
+    local state=world({bridge=bridge})
+    action(state.app,{type="query",text='id = "item:Fixture.ProviderOnly"'}); settle(state.app)
+    equal(state.app:view().results.total,1)
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",domains={"labels","locations"}}); settle(state.app)
+    action(state.app,{type="inspect",id=record.id})
+    equal(state.app:view().inspector.entity.properties.definitionOnly,nil)
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",domains=Json.array()}); settle(state.app)
+    action(state.app,{type="query",text='id = "item:Fixture.ProviderOnly"'}); settle(state.app)
+    equal(state.app:view().results.total,0,"No selected source domains means no old cached contribution")
+end)
+
+test("Changing source label precedence invalidates the materialized source view",function()
+    local bridge=bridgeFixture()
+    installSource(bridge,"KnoxAtlas","pz_base_42_21",{entity("item:Tool.Tool","Provider label")})
+    local state=world({bridge=bridge})
+    action(state.app,{type="inspect",id="item:Tool.Tool"})
+    equal(state.app:view().inspector.entity.name,"Tool definition")
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",precedence="supplementary"}); settle(state.app)
+    action(state.app,{type="inspect",id="item:Tool.Tool"})
+    equal(state.app:view().inspector.entity.name,"Provider label")
+end)
+
+test("Rebuilding native locations immediately replaces derived source room bindings",function()
+    local records={entity("item:Base.Hammer","Hand hammer"),{id="room:old",kind="room",name="Old kitchen",properties={category="kitchen"},
+        claims={{id="old-room",sourceId="local_game",evidence="placement",applicability="matched",point=point(50)}}}}
+    local bridge=bridgeFixture(records)
+    installSource(bridge,"KnoxAtlas","pz_base_42_21",{
+        {id="location_class:kitchen",kind="location_class",domain="locations",name="Kitchen source",properties={selector="room_type",targetKind="room",roomType="kitchen"}},
+        {id="distribution:tools",kind="distribution",domain="distributions",name="Tools"}
+    },{{id="hammer-source",from="item:Base.Hammer",to="distribution:tools",kind="possible_source"},
+        {id="kitchen-source",from="distribution:tools",to="location_class:kitchen",kind="possible_source"}})
+    local state=world({bridge=bridge})
+    action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
+    equal(state.app.results.rows[1].locationCandidates[1].locationId,"room:old")
+    bridge.records[2].id="room:new"; bridge.records[2].claims[1].id="new-room"
+    action(state.app,{type="rebuildLocal"}); settle(state.app)
+    action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
+    equal(state.app.results.rows[1].locationCandidates[1].locationId,"room:new")
+end)
+
+test("Incidental body damage keeps guidance live and explicit Pause hides stale maneuvers",function()
+    local bridge=bridgeFixture()
+    bridge.vehicle={id="car",definition="SmallCar",minWidth=2,mass=900,parts={DoorFrontLeft=100,Engine=100}}
+    local state=withRoads(world({bridge=bridge}))
+    createPlan(state); action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+    equal(state.app.execution.status,"active")
+    local full=state.app:_routingSignature()
+    bridge.vehicle.parts.DoorFrontLeft=90; bridge.position=point(3)
+    settle(state.app)
+    equal(state.app.execution.status,"active","Door-panel damage does not invalidate the geometric path")
+    assert(state.app:_routingSignature()~=full,"Preview/model context still sees changed parts")
+    equal(state.app:view().guidance.position.x,3)
+    action(state.app,{type="pauseTrip"})
+    local paused=state.app:view().guidance
+    equal(paused.status,"paused"); equal(paused.maneuver,nil); equal(paused.reversing,nil)
+    assert(paused.warning:find("paused",1,true),"Paused guidance must explain its state instead of displaying old turns")
+end)
+
+test("Search publishes a useful incomplete batch and invalid input cancels stale work",function()
+    local records={}
+    for i=1,1000 do records[i]=entity("item:Stream."..string.format("%04d",i),"Hand hammer "..i) end
+    local state=world({records=records})
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50,scope="session"})
+    local prior=state.app.lastValidResults
+    action(state.app,{type="query",text="Hamme"})
+    local streamed=false
+    for _=1,500 do
+        state.app:tick()
+        local view=state.app:view()
+        if view.results.pending and #view.results.rows>0 then
+            streamed=true
+            equal(view.results.partial,true); equal(view.results.selectionComplete,false)
+            rejected(state.app,{type="selectAll"})
+            break
+        end
+    end
+    assert(streamed,"Useful rows must be visible before the complete scan finishes")
+    rejected(state.app,{type="query",text="kind ="})
+    equal(state.app.results,prior,"Invalid input retains the last completed result snapshot")
+    for _=1,20 do state.app:tick() end
+    assert(state.app:view().results.error,"A canceled older query must not clear the new syntax error")
+    equal(state.app.searchPending,false)
+end)
+
+local function untilView(app,expected,label)
+    for _=1,20000 do
+        app:tick()
+        if expected(app:view()) then return app:view() end
+    end
+    error(label.." did not finish within the fixture work limit")
+end
+
+local function finishPending(app,key)
+    for _,entry in ipairs(app.scheduler.jobs) do
+        if entry.job.key==key then
+            for _=1,100000 do
+                local update=entry.job.step(10000)
+                assert(not update.error,update.error)
+                if update.done then return entry.completed,update.result end
+            end
+        end
+    end
+    error("Missing pending fixture job "..key)
+end
+
+local function unfinishedNative()
+    local bridge=bridgeFixture()
+    function bridge:catalogJob(published)
+        local initial=false
+        return {key="local-catalog",priority=5,signature="unfinished-native-world",step=function()
+            if not initial then
+                initial=true
+                published({sourceId="local_game",signature="early-definitions",manifest={sourceClass="local"},
+                    records=defaultRecords(),relations={},coverage={}})
+            end
+            if self.publishLarge and not self.largePublished then
+                self.largePublished=true
+                local records={}
+                for i=1,1600 do records[i]=entity("item:bulk"..i,"Public bulk definition "..i,nil) end
+                records[#records+1]=entity("item:Tool.Tool","Tool definition",nil)
+                published({sourceId="local_game",signature="large-definitions",manifest={sourceClass="local"},
+                    records=records,relations={},coverage={}})
+            end
+            return {done=false,phase="buildings",processed=0,total=1,progress=0.5}
+        end}
+    end
+    local io=fixtureIO()
+    local app=App.new(bridge,store(io,bridge:scope()),{})
+    return {app=app,bridge=bridge,io=io}
+end
+
+test("Private edits publish searchable add rename move and delete while public and native work remain pending",function()
+    local state=unfinishedNative()
+    untilView(state.app,function() return state.app.catalog.entitiesById["item:Tool.Tool"]~=nil end,"early public definitions")
+    assert(state.app.nativePending and queued(state.app:view(),"local-catalog"))
+    state.bridge.publishLarge=true
+    untilView(state.app,function(view) return queued(view,"catalog-public") end,"larger public indexing")
+    action(state.app,{type="addWaypoint",name="Early camp",point=point(35)})
+    local id=state.app.waypoints[1].id
+    action(state.app,{type="query",text="Early camp"})
+    local view=untilView(state.app,function(value) return not state.app.searchPending and value.results.total==1 end,"private add search")
+    equal(view.results.rows[1].id,id); assert(state.app.nativePending)
+    assert(queued(view,"catalog-public"),"a private edit must finish before the captured large public build")
+    action(state.app,{type="editWaypoint",id=id,name="Renamed camp",point=point(250)})
+    action(state.app,{type="query",text="Renamed camp"})
+    view=untilView(state.app,function(value) return not state.app.searchPending and value.results.total==1 end,"private rename search")
+    equal(view.results.rows[1].entity.point.x,250)
+    action(state.app,{type="query",text="Early camp"})
+    untilView(state.app,function(value) return not state.app.searchPending and value.results.total==0 end,"old name removal")
+    action(state.app,{type="deleteWaypoint",id=id})
+    untilView(state.app,function() return state.app.catalog.entitiesById[id]==nil end,"private delete publication")
+    action(state.app,{type="query",text="Renamed camp"})
+    untilView(state.app,function(value) return not state.app.searchPending and value.results.total==0 end,"deleted waypoint search")
+    assert(state.app.nativePending and queued(state.app:view(),"local-catalog"))
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Continuous observations finish coalesced private catalogs without manufacturing manual versions",function()
+    local state=unfinishedNative()
+    untilView(state.app,function() return state.app.catalog.entitiesById["item:Tool.Tool"]~=nil end,"early native definitions")
+    local manual=state.app.partitions.private
+    local signatures={}
+    for i=1,120 do
+        state.app:observe(visibleInspection(state,"continuous-crate-"..i,"Tool.Tool"))
+        state.app:tick()
+        signatures[state.app.catalog.signature]=true
+    end
+    local count=0; for _ in pairs(signatures) do count=count+1 end
+    assert(count>2,"completed private generations must publish while observations keep arriving")
+    equal(state.app.partitions.private,manual,"memory changes must preserve the manual source content version")
+    for _=1,10 do state.app:publish() end
+    state.app:_privatePartitions()
+    equal(state.app.partitions.private,manual,"view publication cannot manufacture a changed manual source")
+    action(state.app,{type="query",text="kind = memory_container"})
+    local view=untilView(state.app,function(value) return not state.app.searchPending and value.results.total==120 end,"latest coalesced observations")
+    assert(view.results.partial and state.app.nativePending)
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Disabling a provider invalidates an in-flight public catalog and rejects its late completion",function()
+    local state=world()
+    local records={}
+    for i=1,400 do records[i]=entity("provider:secret"..i,"Provider secret "..i,nil) end
+    installSource(state.bridge,"FixturePack","fixture_pack",records)
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=true})
+    untilView(state.app,function(view) return queued(view,"catalog-public") and state.app.packPartitions.fixture_pack end,"provider public indexing")
+    local stalePublication
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-public" then stalePublication=entry.completed end end
+    assert(stalePublication)
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=false})
+    local previous=state.app.catalog
+    stalePublication({signature="stale-provider-completion",entitiesById={[records[1].id]=records[1]},ids={records[1].id}},nil)
+    equal(state.app.catalog,previous,"late completion cannot restore the disabled provider")
+    action(state.app,{type="query",text="Provider secret"})
+    local view=settle(state.app)
+    equal(view.results.total,0); equal(state.app.catalog.entitiesById[records[1].id],nil)
+    equal(source(view,"fixture_pack").status,"disabled")
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Forgetting fences late private public composition and search publications",function()
+    local records=defaultRecords()
+    for i=1,80 do records[#records+1]=entity("item:forget"..i,"Forget fixture "..i,nil) end
+    local state=world({records=records})
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    action(state.app,{type="addWaypoint",name="Secret lane camp",point=point(35)})
+    settle(state.app)
+    local oldPrivate=state.app.catalogLanes.private.ready
+    local oldPublic=state.app.catalogLanes.public.ready
+    action(state.app,{type="editWaypoint",id=state.app.waypoints[1].id,name="Secret pending camp",point=point(40)})
+    local latePrivate
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-private" then latePrivate=entry.completed end end
+    assert(latePrivate)
+    untilView(state.app,function(view) return queued(view,"catalog-compose") end,"pending private composition")
+    local lateCompose
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-compose" then lateCompose=entry.completed end end
+    action(state.app,{type="rebuildLocal"})
+    untilView(state.app,function(view) return queued(view,"catalog-public") end,"pending public replacement")
+    local latePublic
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-public" then latePublic=entry.completed end end
+    action(state.app,{type="query",text="Secret"})
+    local lateSearch
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="search" then lateSearch=entry.completed end end
+    assert(lateSearch)
+    action(state.app,{type="forgetProfile",confirm=true})
+    local erasedResults=state.app.results
+    lateSearch({rows={{id="secret:stale"}},total=1},nil)
+    equal(state.app.results,erasedResults,"a late search cannot republish private data during erasure")
+    for _,key in ipairs({"catalog-private","catalog-public","catalog-compose","search"}) do equal(queued(state.app:view(),key),false) end
+    latePrivate(oldPrivate,nil); latePublic(oldPublic,nil); lateCompose({catalog=oldPrivate,compositionBytes=0},nil)
+    settle(state.app)
+    action(state.app,{type="query",text="Secret"}); settle(state.app)
+    equal(state.app:view().results.total,0); equal(#state.app.waypoints,0)
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("A pending search uses the configured one millisecond frame budget",function()
+    local state=world()
+    action(state.app,{type="setSetting",key="performance.batchMs",value=1})
+    local original=state.app.scheduler.tick
+    local measured
+    state.app.scheduler.tick=function(scheduler,maxMs,maxOps) measured=maxMs; return original(scheduler,maxMs,maxOps) end
+    action(state.app,{type="query",text="Depot"})
+    assert(state.app.searchPending)
+    state.app:tick()
+    equal(measured,1,"search work obeys the configured normal frame budget")
+    settle(state.app)
+end)
+
+test("A failed policy refresh keeps the old public view unavailable while private updates continue",function()
+    local state=world()
+    installPack(state,{entity("provider:secret","Provider private-policy secret",nil)})
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=true}); settle(state.app)
+    assert(state.app.catalog.entitiesById["provider:secret"])
+    local read=state.bridge.readModFile
+    state.bridge.readModFile=function() JobBoundary.fail("temporary fixture discovery failure") end
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=false}); settle(state.app)
+    action(state.app,{type="addWaypoint",name="Safe private camp",point=point(35)}); settle(state.app)
+    action(state.app,{type="query",text="Provider private-policy secret"}); settle(state.app)
+    equal(state.app:view().results.total,0)
+    equal(state.app.catalog.entitiesById["provider:secret"],nil)
+    assert(state.app.catalogLanes.publicBlocked,"a failed refresh cannot authorize the retained old source partitions")
+    state.bridge.readModFile=read
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    equal(state.app.catalog.entitiesById["provider:secret"],nil)
+    action(state.app,{type="query",text="Safe private camp"}); settle(state.app)
+    equal(state.app:view().results.total,1)
+end)
+
+test("Rebuild during initial native indexing settles its replacement and keeps early publications",function()
+    local bridge=bridgeFixture()
+    local calls=0
+    function bridge:catalogJob(published)
+        calls=calls+1
+        if calls==1 then return completedJob("local-catalog",{},100) end
+        local early=false
+        return {key="local-catalog",priority=5,signature="replacement-native",step=function()
+            if not early then
+                early=true
+                published({sourceId="local_game",signature="replacement-definitions",manifest={sourceClass="local"},
+                    records={entity("item:early","Early replacement definition")},relations={},coverage={}})
+                return {done=false,progress=0.5}
+            end
+            return {done=true,result={sourceId="local_game",signature="replacement-complete",manifest={sourceClass="local"},
+                records=defaultRecords(),relations={},coverage={}}}
+        end}
+    end
+    local io=fixtureIO()
+    local app=App.new(bridge,store(io,bridge:scope()),{})
+    local oldCompletion
+    for _,entry in ipairs(app.scheduler.jobs) do if entry.job.key=="local-catalog" then oldCompletion=entry.completed end end
+    assert(oldCompletion)
+    action(app,{type="rebuildLocal"})
+    equal(app.nativePending,true)
+    untilView(app,function() return app.partitions.local_game and app.partitions.local_game.records[1].id=="item:early" end,"replacement early definitions")
+    equal(app.nativePending,true)
+    settle(app)
+    oldCompletion(nil,"cancelled original job")
+    action(app,{type="query",text="Tool definition"}); settle(app)
+    equal(app.nativePending,false); equal(app:view().results.total,1); equal(app:view().results.partial,false)
+    equal(app:view().status,"Local atlas ready"); equal(app.scheduler.failed,0)
+end)
+
+test("A failed native rebuild ends pending indexing and retains its early definitions",function()
+    local bridge=bridgeFixture()
+    local calls=0
+    function bridge:catalogJob(published)
+        calls=calls+1
+        if calls==1 then return completedJob("local-catalog",{},100) end
+        local early=false
+        return {key="local-catalog",priority=5,signature="failing-replacement-native",step=function()
+            if not early then
+                early=true
+                published({sourceId="local_game",signature="retained-early-definitions",manifest={sourceClass="local"},
+                    records=defaultRecords(),relations={},coverage={}})
+                return {done=false,progress=0.5}
+            end
+            return {done=true,error="fixture native rebuild failure"}
+        end}
+    end
+    local io=fixtureIO()
+    local app=App.new(bridge,store(io,bridge:scope()),{})
+    action(app,{type="rebuildLocal"}); settle(app)
+    equal(app.nativePending,false); equal(queued(app:view(),"local-catalog"),false)
+    action(app,{type="query",text="Tool definition"}); settle(app)
+    equal(app:view().results.total,1)
+    assert(table.concat(app:view().diagnostics.messages,"|"):find("fixture native rebuild failure",1,true))
+end)
+
+test("Legitimate visits reach Memory search without unrelated inspections or setting changes",function()
+    local state=world()
+    state.bridge.position=point(75); settle(state.app)
+    action(state.app,{type="setMode",mode="Memory"})
+    action(state.app,{type="query",text="kind = memory_visit"})
+    local view=settle(state.app)
+    equal(#state.app.memory.state.visitOrder,2); equal(view.results.total,2)
+    for _,row in ipairs(view.results.rows) do equal(row.entity.kind,"memory_visit") end
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Per-source purge persists the remaining allowed external cache and refresh history",function()
+    local io=fixtureIO()
+    local publicStore=store(io,{id="fixture-public",world="fixture-world",generation="one",character="public"})
+    local bridge=bridgeFixture()
+    installSource(bridge,"KnoxAtlas","pz_base_42_21",{entity("reference:base","Base cache fixture")})
+    installSource(bridge,"FirstPack","first_pack",{entity("provider:first","First cached provider")})
+    installSource(bridge,"SecondPack","second_pack",{entity("provider:second","Second cached provider")})
+    local state=world({io=io,bridge=bridge,publicStore=publicStore})
+    action(state.app,{type="setSource",sourceId="first_pack",enabled=true}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="second_pack",enabled=true}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="first_pack",enabled=false}); settle(state.app)
+    local before=assert(publicStore:load("public_packs"))
+    assert(before.cache.first_pack and before.cache.second_pack)
+    action(state.app,{type="purgePublic",sourceId="first_pack"}); settle(state.app)
+    local saved=assert(publicStore:load("public_packs"))
+    equal(saved.cache.first_pack,nil); equal(saved.checks.first_pack,nil)
+    equal(saved.cache.pz_base_42_21,nil); equal(saved.checks.pz_base_42_21,nil)
+    assert(saved.cache.second_pack and saved.checks.second_pack)
+    equal(saved.cache.second_pack.signature,before.cache.second_pack.signature)
+    equal(saved.checks.second_pack.checkedAtMs,before.checks.second_pack.checkedAtMs)
+    action(state.app,{type="query",text="Second cached provider"}); settle(state.app)
+    equal(state.app:view().results.total,1); equal(state.app.scheduler.failed,0)
+end)
+
+test("Purging fences discovery and records completions while later explicit refresh remains allowed",function()
+    local state=world()
+    installSource(state.bridge,"FirstPack","first_pack",{entity("provider:first","First purge provider")})
+    installSource(state.bridge,"SecondPack","second_pack",{entity("provider:second","Second purge provider")})
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="first_pack",enabled=true,policy="manual",intervalHours=48}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="second_pack",enabled=true}); settle(state.app)
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    for _,key in ipairs({"snapshot-manifests","snapshot-records"}) do
+        action(state.app,{type="refreshSources"})
+        if key=="snapshot-records" then untilView(state.app,function(view) return queued(view,key) end,"pending source records") end
+        local complete,result=finishPending(state.app,key)
+        action(state.app,{type="purgePublic",sourceId="first_pack"})
+        complete(result,nil)
+        settle(state.app)
+        equal(state.app.packCache.first_pack,nil); equal(state.app.packChecks.first_pack,nil)
+        equal(state.app.packPartitions.first_pack,nil); equal(state.app.sourceLoading,false)
+        assert(state.app.packCache.second_pack and state.app.packPartitions.second_pack)
+        equal(state.app.sourceConfig.first_pack.enabled,true)
+        equal(state.app.sourceConfig.first_pack.policy,"manual"); equal(state.app.sourceConfig.first_pack.intervalHours,48)
+        action(state.app,{type="query",text="First purge provider"}); settle(state.app)
+        equal(state.app:view().results.total,0)
+        action(state.app,{type="refreshSources",sourceId="first_pack"}); settle(state.app)
+        assert(state.app.packCache.first_pack and state.app.packPartitions.first_pack)
+    end
+    equal(state.app.scheduler.failed,0)
+end)
+
+local function installShippedBase(bridge)
+    local text
+    if readFixture then text=readFixture("manifest.json")
+    else
+        local file=assert(io.open(root.."/Contents/mods/KnoxAtlas/42/media/knoxatlas/manifest.json","rb"))
+        text=file:read("*a"); file:close()
+    end
+    bridge.build="42.21"; bridge.mods={"KnoxAtlas"}
+    bridge.files["KnoxAtlas/media/knoxatlas/manifest.json"]=text
+end
+
+test("A prepared base seeds the empty startup public lane before an older multi-source build completes",function()
+    local state=unfinishedNative()
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    state.bridge.publishLarge=true
+    untilView(state.app,function(view) return queued(view,"catalog-public") and state.app.partitions.local_game end,"initial public build")
+    local obsolete
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-public" then obsolete=entry.completed end end
+    assert(obsolete)
+    installShippedBase(state.bridge)
+    action(state.app,{type="refreshSources"})
+    untilView(state.app,function()
+        local public=state.app.catalogLanes.public
+        return public.ready and public.input and public.input:sub(1,14)=="prepared-seed:"
+    end,"prepared startup seed")
+    local public=state.app.catalogLanes.public
+    local seed=public.ready
+    equal(#seed.ids,2452); assert(seed.coverage.partial and seed.coverage.unresolvedRelations>0)
+    equal(seed.entitiesById["item:Tool.Tool"],nil)
+    assert(public.busy and queued(state.app:view(),"catalog-public"),"The current full public build must follow the seed")
+    obsolete({signature="obsolete-initial-public",ids={},entitiesById={}},nil)
+    equal(state.app.catalogLanes.public,public); equal(public.ready,seed)
+    local current
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-public" then current=entry.job end end
+    for i=1,20 do state.bridge.position=point(i*75); state.app:tick() end
+    local retained
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-public" then retained=entry.job end end
+    equal(retained,current,"Ordinary visits must not repeatedly replace the full public build")
+    local baseId=state.app.packPartitions.pz_base_42_21.records[1].id
+    action(state.app,{type="query",text='id = "'..baseId..'"'})
+    local view=untilView(state.app,function(value) return not state.app.searchPending and value.results.total==1 end,"prepared base query")
+    assert(state.app.nativePending and view.results.partial and not view.results.countExact)
+    assert(state.app.catalog.resources.accountedBytes<=96*1048576)
+    action(state.app,{type="setSetting",key="performance.maxOps",value=10000})
+    untilView(state.app,function() return public.ready~=seed and public.ready.entitiesById["item:Tool.Tool"]~=nil end,"complete current multi-source catalog")
+    assert(public.input:sub(1,14)~="prepared-seed:")
+    action(state.app,{type="setSource",sourceId="pz_base_42_21",enabled=false})
+    assert(state.app.catalogLanes.publicBlocked and not state.app.catalogLanes.public.ready,
+        "A disabled source must not seed from its still-retained raw partition")
+    state.app.scheduler:shutdown()
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("A prepared base never replaces a nonempty native ready catalog",function()
+    local bridge=bridgeFixture()
+    installShippedBase(bridge)
+    local state=world({bridge=bridge,global={["performance.maxOps"]=10000}})
+    local native=state.app.catalogLanes.public.ready
+    assert(native.entitiesById["item:Tool.Tool"] and #native.ids>2452)
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    action(state.app,{type="refreshSources"})
+    untilView(state.app,function() return not state.app.sourceLoading end,"prepared source recheck")
+    equal(state.app.catalogLanes.public.ready,native)
+    assert(state.app.catalogLanes.public.input:sub(1,14)~="prepared-seed:")
+    state.app.scheduler:shutdown()
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("An inspected waypoint follows its published identity and clears immediately on deletion",function()
+    local state=world()
+    action(state.app,{type="addWaypoint",name="Inspector original camp",point=point(35)})
+    settle(state.app)
+    local id=state.app.waypoints[1].id
+    action(state.app,{type="inspect",id=id,matchedBy={"old name"},evidence={"old evidence"}})
+    action(state.app,{type="editWaypoint",id=id,name="Inspector moved camp",point=point(250)})
+    local view=settle(state.app)
+    equal(view.inspector.entity.id,id); equal(view.inspector.entity.name,"Inspector moved camp")
+    equal(view.inspector.entity.point.x,250); equal(view.inspector.matchedBy,nil); equal(view.inspector.evidence,nil)
+    action(state.app,{type="deleteWaypoint",id=id})
+    equal(state.app:view().inspector,nil)
+    settle(state.app); equal(state.app:view().inspector,nil)
+end)
+
+local function pendingGraph()
+    local state=withRoads(world())
+    createPlan(state)
+    state.app.graph=nil
+    state.app:buildGraph()
+    return state
+end
+
+test("Calculate retains its request and promotes an existing cold graph without restarting construction",function()
+    local state=pendingGraph()
+    local previous=state.app.calculation
+    local graphJob
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="route-graph" then graphJob=entry.job end end
+    assert(graphJob and graphJob.priority==30)
+    action(state.app,{type="calculate"})
+    equal(graphJob.priority,2)
+    equal(state.app.calculation,previous,"Old route geometry remains available during requested work")
+    action(state.app,{type="calculate"})
+    local retained
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="route-graph" then retained=entry.job end end
+    equal(retained,graphJob,"Repeated requests retain construction already in progress")
+    local view=settle(state.app)
+    assert(view.plan.calculation.feasible and state.app.graph)
+    equal(view.plan.calculation.graphSignature,state.app.graph.signature)
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("A first Start trip waits for the graph and starts only after a feasible route publishes",function()
+    local state=pendingGraph()
+    state.app.calculation=nil
+    action(state.app,{type="startTrip",mode="new"})
+    equal(state.app.execution,nil)
+    local view=settle(state.app)
+    assert(view.plan.calculation.feasible and view.execution.status=="active")
+    equal(view.execution.planId,view.plan.id)
+    equal(state.app.pendingTrip,nil); equal(state.app.scheduler.failed,0)
+end)
+
+test("A request made while native roads are pending finishes after their matching graph",function()
+    local state=withRoads(world())
+    createPlan(state)
+    state.app.calculation=nil; state.app.graph=nil
+    state.app:attachMap(state.app.mapUI,true)
+    action(state.app,{type="startTrip",mode="new"})
+    local view=settle(state.app)
+    assert(view.plan.calculation.feasible and view.execution.status=="active")
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Cancel Preview fences its pending graph callback while preserving the displayed route",function()
+    local state=pendingGraph()
+    local previous=state.app.calculation
+    local original=state.app.plan.stops[1].label
+    action(state.app,{type="previewEdit",edit={type="updateStop",stopId=state.app.plan.stops[1].id,changes={label="Cancelled graph preview"}}})
+    local previewId=state.app:view().preview.id
+    equal(state.app:view().preview.status,"running")
+    action(state.app,{type="cancelPreview"})
+    settle(state.app)
+    equal(state.app:view().preview,nil); equal(state.app.plan.stops[1].label,original)
+    equal(state.app.calculation,previous); equal(state.app.execution,nil)
+    rejected(state.app,{type="applyPreview",previewId=previewId})
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("A preview queued behind graph creation still requires an explicit Apply",function()
+    local state=pendingGraph()
+    local original=state.app.plan.stops[1].label
+    action(state.app,{type="previewEdit",edit={type="updateStop",stopId=state.app.plan.stops[1].id,changes={label="Applied graph preview"}}})
+    local view=settle(state.app)
+    equal(view.preview.status,"ready"); equal(view.plan.stops[1].label,original)
+    action(state.app,{type="applyPreview",previewId=view.preview.id})
+    equal(state.app:view().plan.stops[1].label,"Applied graph preview")
+    equal(state.app.execution,nil); equal(state.app.scheduler.failed,0)
+end)
+
+test("Changed plan settings source map vehicle and profile inputs cannot start an obsolete queued trip",function()
+    local changes={
+        function(state) action(state.app,{type="editPlan",edit={type="updateStop",stopId=state.app.plan.stops[1].id,changes={label="New route intent"}}}) end,
+        function(state) action(state.app,{type="setSetting",key="map.reveal",value="full"}) end,
+        function(state)
+            state.app.packPartitions.road_pack={signature="changed-road-source",roads={{id="road:new-source",points={point(0),point(50)}}}}
+            state.app.packRoads=state.app.packPartitions.road_pack.roads; state.app:_mergeRoads()
+        end,
+        function(state) action(state.app,{type="rebuildLocal"}) end,
+        function(state) state.bridge.vehicle={id="replacement-vehicle",definition="different-car",minWidth=4} end,
+        function(state) action(state.app,{type="forgetProfile",confirm=true}) end
+    }
+    for changeIndex,change in ipairs(changes) do
+        local state=pendingGraph()
+        state.app.calculation=nil
+        action(state.app,{type="startTrip",mode="new"})
+        change(state); settle(state.app)
+        assert(not state.app.execution or state.app.execution.status~="active","Changed inputs cannot start the older trip request, change "..changeIndex)
+        equal(state.app.pendingTrip,nil); equal(state.app.scheduler.failed,0)
+    end
+end)
+
+test("Not-modified source polling and movement retain the queued trip and use the current origin",function()
+    local state=pendingGraph()
+    state.app.calculation=nil
+    action(state.app,{type="startTrip",mode="new"})
+    action(state.app,{type="refreshSources"})
+    state.bridge.position=point(10)
+    state.bridge.vehicle=nil
+    local view=settle(state.app)
+    assert(view.execution and view.execution.status=="active")
+    equal(view.plan.calculation.resolvedOrigin.x,10,"A current-origin route uses the actor position when graph creation finishes")
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Pause cancels a queued first-trip start without discarding useful graph work",function()
+    local state=pendingGraph()
+    state.app.calculation=nil
+    action(state.app,{type="startTrip",mode="new"})
+    action(state.app,{type="pauseTrip"})
+    local view=settle(state.app)
+    assert(state.app.graph and view.plan.calculation.feasible)
+    equal(view.execution,nil); equal(state.app.pendingTrip,nil)
+end)
+
+test("Purge clears ready public data immediately and rejects an older real catalog completion",function()
+    local state=world()
+    installSource(state.bridge,"FirstPack","first_pack",{entity("provider:first","Purged provider")})
+    installSource(state.bridge,"SecondPack","second_pack",{entity("provider:second","Retained provider")})
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="first_pack",enabled=true}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="second_pack",enabled=true}); settle(state.app)
+    action(state.app,{type="addWaypoint",name="Private purge camp",point=point(35)}); settle(state.app)
+    local privateId=state.app.waypoints[1].id
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    state.bridge.records[#state.bridge.records+1]=entity("item:rebuild","New native definition")
+    action(state.app,{type="rebuildLocal"})
+    untilView(state.app,function(view) return queued(view,"catalog-public") end,"old public catalog with purged source")
+    local complete,result=finishPending(state.app,"catalog-public")
+    assert(result.entitiesById["provider:first"])
+    action(state.app,{type="purgePublic",sourceId="first_pack"})
+    equal(state.app.catalog.entitiesById["provider:first"],nil)
+    assert(state.app.catalog.entitiesById[privateId],"Private catalog remains available immediately")
+    complete(result,nil)
+    local ready=state.app.catalogLanes.public.ready
+    assert(not ready or not ready.entitiesById["provider:first"],"An older build cannot restore purged public data")
+    local view=settle(state.app)
+    equal(state.app.catalog.entitiesById["provider:first"],nil)
+    assert(state.app.catalog.entitiesById["provider:second"] and state.app.catalog.entitiesById[privateId])
+    action(state.app,{type="refreshSources",sourceId="first_pack"}); settle(state.app)
+    assert(state.app.catalog.entitiesById["provider:first"],"A later explicit refresh may load the installed source again")
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Purge finishes affected and cancelled source rows without changing their preferences",function()
+    local state=world()
+    for _,id in ipairs({"first_pack","second_pack","disabled_pack"}) do installSource(state.bridge,id,id,{entity("provider:"..id,id)}) end
+    action(state.app,{type="refreshSources"}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="first_pack",enabled=true,policy="manual",precedence="fallback",domains={"definitions"}}); settle(state.app)
+    action(state.app,{type="setSource",sourceId="second_pack",enabled=true}); settle(state.app)
+    local preferences=assert(Json.encode(state.app.sourceConfig))
+    action(state.app,{type="setSetting",key="performance.maxOps",value=50})
+    action(state.app,{type="refreshSources"})
+    untilView(state.app,function(view) return queued(view,"snapshot-records") end,"source refresh before purge")
+    equal(source(state.app:view(),"first_pack").status,"loading")
+    action(state.app,{type="purgePublic",sourceId="first_pack"})
+    local view=settle(state.app)
+    equal(source(view,"first_pack").status,"cleared")
+    equal(source(view,"second_pack").status,"cached")
+    equal(source(view,"disabled_pack").status,"disabled")
+    equal(state.app.sourceLoading,false); equal(assert(Json.encode(state.app.sourceConfig)),preferences)
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Authored waypoint fields remain available to editors and invalid floors cannot poison the private catalog",function()
+    local state=world()
+    local position=point(35); position.z=64
+    action(state.app,{type="addWaypoint",name="Floor boundary camp",point=position,note="Keep this note",tags={"authored"},collection="Personal camps",visible=false})
+    local view=settle(state.app)
+    local waypoint=view.waypoints[1]
+    equal(waypoint.note,"Keep this note"); equal(waypoint.tags[1],"authored")
+    equal(waypoint.collection,"Personal camps"); equal(waypoint.visible,false)
+    equal(waypoint.point.z,64)
+    local invalid=point(40); invalid.z=100
+    rejected(state.app,{type="addWaypoint",name="Invalid high floor",point=invalid})
+    rejected(state.app,{type="editWaypoint",id=waypoint.id,name="Invalid edit",point=invalid})
+    view=settle(state.app)
+    equal(#view.waypoints,1); equal(view.waypoints[1].name,"Floor boundary camp")
+    equal(view.waypoints[1].note,"Keep this note"); equal(view.waypoints[1].point.z,64)
+    action(state.app,{type="query",text="Floor boundary camp"}); settle(state.app)
+    equal(state.app:view().results.total,1); equal(state.app.scheduler.failed,0)
+end)
+
+test("Cancelling the last graph preview returns optional graph work to the background",function()
+    local state=pendingGraph()
+    action(state.app,{type="calculate",preview=true})
+    action(state.app,{type="cancelPreview"})
+    local priority
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="route-graph" then priority=entry.job.priority end end
+    assert(priority and priority>=4,"cancelled graph work must release interactive priority")
+    settle(state.app)
+    equal(state.app:view().preview,nil)
+end)
+
+test("Graph failure terminates waiting previews and cannot start a queued trip",function()
+    for _,preview in ipairs({true,false}) do
+        local state=pendingGraph()
+        action(state.app,preview and {type="calculate",preview=true} or {type="startTrip",mode="new"})
+        for _,entry in ipairs(state.app.scheduler.jobs) do
+            if entry.job.key=="route-graph" then entry.job.step=function() return {done=true,error="Fixture graph failure"} end end
+        end
+        settle(state.app)
+        if preview then
+            equal(state.app:view().preview.status,"conflict")
+            equal(state.app:view().preview.conflicts[1].message,"Fixture graph failure")
+        else equal(state.app:view().execution,nil); equal(state.app.pendingTrip,nil) end
+        assert(not state.app.routeRequests[preview and "route-preview" or "route-calculate"])
+    end
+end)
+
+test("A route request promotes street acquisition and graph construction after metadata becomes ready",function()
+    local state=withRoads(world())
+    createPlan(state)
+    state.app.graph=nil; state.app.roadLoadPending=true
+    for _,key in ipairs({"native-roads","road-map-index"}) do
+        state.app.scheduler:submit({key=key,priority=5,step=function() return {done=false} end})
+    end
+    action(state.app,{type="calculate",preview=true})
+    for _,entry in ipairs(state.app.scheduler.jobs) do
+        if entry.job.key=="native-roads" or entry.job.key=="road-map-index" then equal(entry.job.priority,2) end
+    end
+    state.app.scheduler:cancel("native-roads"); state.app.scheduler:cancel("road-map-index")
+    state.app.roadLoadPending=false; state.app:buildGraph()
+    local priority
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="route-graph" then priority=entry.job.priority end end
+    equal(priority,2,"matching metadata completion retains the user's interactive request")
+    settle(state.app)
+    equal(state.app:view().preview.status,"ready")
+end)
+
+test("Native exit callbacks drain queued state before Lua reset and preserve the disconnect UI",function()
+    local previousEvents,previousAtlas,previousDisconnect,previousPlayer=Events,KnoxAtlas,ISServerDisconnectUI_OnServerDisconnectUI,getPlayer
+    local nativeRequire=require
+    local ok,failure=pcall(function()
+        local events={}
+        for _,name in ipairs({"OnCreatePlayer","OnConnected","OnGameStart","OnTickEvenPaused","OnMainMenuEnter","OnSave","OnPostSave","OnDisconnect"}) do
+            local event={callbacks={}}
+            event.Add=function(callback) event.callbacks[#event.callbacks+1]=callback end
+            event.fire=function() for _,callback in ipairs(event.callbacks) do callback() end end
+            events[name]=event
+        end
+        Events=events; KnoxAtlas=nil; getPlayer=nil; ISServerDisconnectUI_OnServerDisconnectUI=nil
+        local disconnectState,stockRequired,stockCalls
+        stockRequired,stockCalls=0,0
+        local token={native="argument"}
+        require=function(name)
+            if name=="KnoxAtlas/UI" then return {} end
+            if name=="ISUI/ISServerDisconnectUI" then
+                stockRequired=stockRequired+1
+                ISServerDisconnectUI_OnServerDisconnectUI=function(...)
+                    stockCalls=stockCalls+1
+                    equal(select("#",...),4,"The stock callback receives nil arguments too")
+                    local reason,empty,argument,trailing=...
+                    equal(reason,"connection_lost"); equal(empty,nil); equal(argument,token); equal(trailing,nil)
+                    equal(disconnectState.app.running,false,"Drain must finish before native disconnect UI construction")
+                    equal(#assert(disconnectState.storage:load("waypoints")).records,1)
+                    return nil,"native-ui",nil,"tail",nil
+                end
+                return true
+            end
+            return nativeRequire(name)
+        end
+        local atlas=require "KnoxAtlas"
+        require=nativeRequire
+        equal(stockRequired,1,"The missing stock callback is loaded before wrapping")
+        local state=world()
+        atlas.apps[0]=state.app
+        action(state.app,{type="addWaypoint",name="Last edit before Quit",point=point(40)})
+        events.OnSave.fire()
+        equal(state.storage:load("waypoints"),nil,"Ordinary saves queue work without blocking")
+        equal(state.app.running,true)
+        events.OnPostSave.fire()
+        local restored=world({io=state.io})
+        equal(#restored.app.waypoints,1,"Post-save drains the edit without another tick")
+        equal(restored.app.waypoints[1].name,"Last edit before Quit")
+        local writes=0
+        local writer=state.io.api.write
+        state.io.api.write=function(path,text) writes=writes+1; return writer(path,text) end
+        state.app:shutdown(); events.OnPostSave.fire(); events.OnMainMenuEnter.fire()
+        equal(writes,0,"Duplicate exit notifications cannot save a stopped app again")
+        local disconnected=world()
+        atlas.apps[0]=disconnected.app
+        action(disconnected.app,{type="addWaypoint",name="Explicit disconnect",point=point(50)})
+        events.OnDisconnect.fire()
+        equal(#world({io=disconnected.io}).app.waypoints,1,"Explicit disconnect drains before callback reset")
+        disconnectState=world()
+        atlas.apps[0]=disconnectState.app
+        action(disconnectState.app,{type="addWaypoint",name="Connection lost",point=point(60)})
+        for _,event in pairs(events) do event.callbacks={} end
+        local atlasWrapper=ISServerDisconnectUI_OnServerDisconnectUI
+        local otherWrapper=function(...) return atlasWrapper(...) end
+        ISServerDisconnectUI_OnServerDisconnectUI=otherWrapper
+        local function collect(...) return {count=select("#",...),...} end
+        local returned=collect(ISServerDisconnectUI_OnServerDisconnectUI("connection_lost",nil,token,nil))
+        equal(returned.count,5); equal(returned[1],nil); equal(returned[2],"native-ui"); equal(returned[3],nil); equal(returned[4],"tail"); equal(returned[5],nil)
+        equal(stockCalls,1); equal(ISServerDisconnectUI_OnServerDisconnectUI,otherWrapper,"Shutdown preserves another mod's wrapper")
+        equal(#world({io=disconnectState.io}).app.waypoints,1,"Connection lost drains even after native event reset")
+    end)
+    require=nativeRequire
+    Events=previousEvents; KnoxAtlas=previousAtlas; ISServerDisconnectUI_OnServerDisconnectUI=previousDisconnect; getPlayer=previousPlayer
+    assert(ok,failure)
 end)
 
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")

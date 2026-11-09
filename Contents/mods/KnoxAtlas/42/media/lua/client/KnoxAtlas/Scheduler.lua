@@ -45,15 +45,29 @@ function Scheduler:cancel(key)
     end
 end
 
-function Scheduler:submit(job, completed)
+function Scheduler:submit(job, completed, progressed)
     assert(type(job)=="table" and type(job.step)=="function" and job.key, "invalid Atlas job")
     self:cancel(job.key)
     self.order=self.order+1
-    self.jobs[#self.jobs+1]={job=job, completed=completed, order=self.order, progress=0}
+    self.jobs[#self.jobs+1]={job=job, completed=completed, progressed=progressed, order=self.order, progress=0}
     table.sort(self.jobs,function(a,b)
         if (a.job.priority or 5)==(b.job.priority or 5) then return a.order<b.order end
         return (a.job.priority or 5)<(b.job.priority or 5)
     end)
+end
+
+function Scheduler:prioritize(key,priority)
+    for _,item in ipairs(self.jobs) do
+        if item.job.key==key then
+            item.job.priority=priority
+            table.sort(self.jobs,function(a,b)
+                if (a.job.priority or 5)==(b.job.priority or 5) then return a.order<b.order end
+                return (a.job.priority or 5)<(b.job.priority or 5)
+            end)
+            return true
+        end
+    end
+    return false
 end
 
 function Scheduler:tick(maxMs,maxOps)
@@ -92,6 +106,10 @@ function Scheduler:tick(maxMs,maxOps)
                 end
             end
         else
+            if item.progressed then
+                local applied,failure=pcall(item.progressed,result.result,result)
+                if not applied then self.failed=self.failed+1; print("KnoxAtlas progress publication failed: "..tostring(failure)) end
+            end
             self.order=self.order+1; item.order=self.order
             table.sort(self.jobs,function(a,b)
                 if (a.job.priority or 5)==(b.job.priority or 5) then return a.order<b.order end

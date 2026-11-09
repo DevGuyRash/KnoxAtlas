@@ -12,8 +12,9 @@ end
 local conditionFields={"min","max","forceForItems","forceForRooms","forceForZones","forceForTiles",
     "weightChance","zoneRequires","zoneDisallows","roomTypes","specificId","containerChance","fillRand"}
 
-local function conditions(value)
-    local out={eligibility="unverified"}
+local function conditions(value,roomName,containerName,path,index)
+    local out={eligibility="unverified",roomCategory=roomName,containerType=containerName,
+        containerPresence="unverified",tablePath=path,nativeEntryIndex=index}
     for _,key in ipairs(conditionFields) do
         local item=rawget(value,key)
         if type(item)=="string" and #item<=4096 or type(item)=="boolean"
@@ -163,7 +164,7 @@ end
 function CatalogRelations:room(label,id)
     local rooms=self.rooms[label]
     if not rooms then rooms={}; self.rooms[label]=rooms end
-    rooms[#rooms+1]=id
+    if not rooms[id] then rooms[id]=true; rooms[#rooms+1]=id end
 end
 
 function CatalogRelations:distribution(id,label,value,path)
@@ -180,7 +181,7 @@ function CatalogRelations:distribution(id,label,value,path)
                 local item,canonical,obsolete=self:item(raw)
                 if item and not obsolete then self:edge(item,id,"possible_source","possible_source",
                     {nativeWeight=weight,weightIsProbability=false,nativeRolls=type(rolls)=="number" and rolls or nil,
-                        tablePath=path..suffix,eligibility="unverified"},suffix..":"..i) end
+                        tablePath=path..suffix,nativeEntryIndex=i,eligibility="unverified"},suffix..":"..i) end
             elseif type(raw)~="string" or type(weight)~="number" then self.skipped=self.skipped+1 end
             self.context.pulse()
         end
@@ -211,21 +212,25 @@ function CatalogRelations:finish(suburbs,procedural)
         local used={}
         for roomName,room in pairs(suburbs) do
             if name(roomName) and data(room) then
+                local classId
                 for containerName,container in pairs(room) do
                     if name(containerName) and data(container) then
-                        local classId="location_class:"..ctx.hash(roomName.."\0"..containerName)
-                        if self:record(classId,"location_class",roomName.." / "..containerName,
-                            {category="possible_loot_source",roomCategory=roomName,containerType=containerName}) then
-                            stats.roomClasses=stats.roomClasses+1
-                            local rooms=self.rooms[roomName] or {}
-                            if #rooms==0 then stats.unmappedClasses=stats.unmappedClasses+1 end
-                            if roomName~="all" then
+                        if not classId then
+                            local id="location_class:"..ctx.hash(roomName)
+                            if self:record(id,"location_class",roomName,
+                                {category="possible_loot_source",roomCategory=roomName}) then
+                                classId=id
+                                stats.roomClasses=stats.roomClasses+1
+                                local rooms=roomName~="all" and self.rooms[roomName] or {}
+                                if #rooms==0 then stats.unmappedClasses=stats.unmappedClasses+1 end
                                 for i=1,#rooms do
                                     self:edge(classId,rooms[i],"possible_source","possible_source",
-                                        {roomCategory=roomName,containerType=containerName,containerPresence="unverified",eligibility="unverified"})
+                                        {roomCategory=roomName,eligibility="unverified"})
                                     ctx.pulse()
                                 end
                             end
+                        end
+                        if classId then
                             local path="SuburbsDistributions."..roomName.."."..containerName
                             if rawget(container,"procedural")==true then
                                 local list=rawget(container,"procList")
@@ -242,7 +247,8 @@ function CatalogRelations:finish(suburbs,procedural)
                                                     local id="distribution:procedural:"..key
                                                     if not used[id] then self:distribution(id,key,value,"ProceduralDistributions.list."..key); used[id]=true end
                                                     if self.seen[id] then
-                                                        self:edge(id,classId,"possible_source","possible_source",conditions(entry),i)
+                                                        self:edge(id,classId,"possible_source","possible_source",
+                                                            conditions(entry,roomName,containerName,path..".procList",i),containerName..":"..i)
                                                         stats.count=stats.count+1
                                                     end
                                                 else stats.unresolvedProcedural=stats.unresolvedProcedural+1 end
@@ -254,7 +260,10 @@ function CatalogRelations:finish(suburbs,procedural)
                             else
                                 local id="distribution:room:"..ctx.hash(roomName.."\0"..containerName)
                                 self:distribution(id,roomName.." / "..containerName,container,path)
-                                if self.seen[id] then self:edge(id,classId,"possible_source","possible_source",conditions(room)); stats.count=stats.count+1 end
+                                if self.seen[id] then
+                                    self:edge(id,classId,"possible_source","possible_source",conditions(room,roomName,containerName,path))
+                                    stats.count=stats.count+1
+                                end
                             end
                         end
                     end

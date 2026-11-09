@@ -151,6 +151,7 @@ end
 local function entry(parent,text,x,y,w)
     local e=ISTextEntryBox:new(clean(text),x,y,w,28)
     e:initialise(); parent:addChild(e)
+    e:setClearButton(true)
     if parent.insertNewLineOfButtons then parent:insertNewLineOfButtons(e) end
     if parent.atlasSheet and parent.atlasSheet.ready then parent.atlasSheet:autoGenerateJoypadButtonsLists() end
     return e
@@ -297,7 +298,7 @@ function Workspace:new(map,app)
 end
 function Workspace:send(action)
     local ok,err=self.app:dispatch(action)
-    if ok==false then self.status=clean(err or "Action could not be applied."); return false end
+    if ok==false then self.status=clean(err or "Action could not be applied."); return false,self.status end
     if action.type=="export" then self.exportText=nil end
     if action.type=="query" then
         self.lastObservedText=action.text or ""; self.pendingText=nil; self.searchChanged=false
@@ -385,13 +386,23 @@ function Workspace:keyboard(key)
 end
 function Workspace:form(title,fields,actions,description,desiredHeight)
     self:closeSheet()
+    self.search:unfocus()
     local width=math.min(640,self.width-48)
     local height=math.min(self.height-100,desiredHeight or math.max(220,150+#fields*58))
     local sheet=ISPanelJoypad:new((self.width-width)/2,(self.height-height)/2,width,height)
     sheet:initialise(); paint(sheet); self:addChild(sheet); self.sheet=sheet
     textLabel(sheet,title,14,10,width-60)
     button(sheet,"Close",width-72,8,60,function() self:closeSheet() end)
-    local body=Body:new(10,44,width-20,height-100); body:initialise(); paint(body)
+    local errorLineHeight=getTextManager():getFontHeight(UIFont.Small)
+    local errorHeight=errorLineHeight*2+8
+    sheet.errorLines={}
+    sheet.render=function(panel)
+        ISPanelJoypad.render(panel)
+        for i,line in ipairs(panel.errorLines) do
+            panel:drawText(line,14,height-50-errorHeight+(i-1)*errorLineHeight,C.warning[1],C.warning[2],C.warning[3],1,UIFont.Small)
+        end
+    end
+    local body=Body:new(10,44,width-20,height-100-errorHeight); body:initialise(); paint(body)
     body.atlasSheet=sheet
     body:addScrollBars(false); body:setScrollChildren(true); sheet:addChild(body)
     local y=8; local controls={}
@@ -414,7 +425,10 @@ function Workspace:form(title,fields,actions,description,desiredHeight)
         if field.multiline and control.setMultipleLine then
             fieldHeight=180; control:setMultipleLine(true); control:setMaxLines(1024); control:setHeight(fieldHeight)
         end
-        if field.readOnly then if control.setEditable then control:setEditable(false) else control.disabled=true end end
+        if field.readOnly then
+            if control.setEditable then control:setEditable(false) else control.disabled=true end
+            if control.setClearButton then control:setClearButton(false) end
+        end
         controls[field.key]={control=control,field=field}; y=y+38
         y=y+fieldHeight-28
     end
@@ -434,8 +448,20 @@ function Workspace:form(title,fields,actions,description,desiredHeight)
     sheet.actionButtons={}
     for i,action in ipairs(actions) do
         sheet.actionButtons[i]=button(sheet,action.label,12+(i-1)*(bw+6),height-42,bw,function()
-            local result=action.run(read())
-            if result~=false and self.sheet==sheet then self:closeSheet() end
+            sheet.errorLines={}
+            local previousStatus=self.status
+            self.status=""
+            local result,reason=action.run(read())
+            local actionStatus=self.status
+            if self.status=="" then self.status=previousStatus end
+            if self.sheet~=sheet then return end
+            if result~=false then self:closeSheet()
+            elseif reason or actionStatus~="" then
+                sheet.errorLines=lines(reason or actionStatus,width-28)
+                if #sheet.errorLines>2 then
+                    sheet.errorLines={sheet.errorLines[1],fitText(table.concat(sheet.errorLines," ",2),width-28)}
+                end
+            end
         end)
     end
     sheet.onJoypadDown=function(_,key,data) if key==Joypad.BButton then self:closeSheet(); setJoypadFocus(data.player,self) else ISPanelJoypad.onJoypadDown(sheet,key,data) end end
@@ -472,7 +498,6 @@ function Workspace:createChildren()
     self.headerButtons[#self.headerButtons+1]=button(self.header,"Settings",530,4,78,function() self:showSettings() end)
     self.headerButtons[#self.headerButtons+1]=button(self.header,"Results",612,4,90,function() self.resultsCollapsed=not self.resultsCollapsed; self.lastRevision=-1 end)
     self.search=entry(self.header,"",12,43,self.header.width-190)
-    self.search:setClearButton(true)
     self.search:setPlaceholderText(label("Search names, IDs, places, or an expression"))
     self.lastObservedText=self.search:getText()
     self.search.onTextChange=function() self.searchChanged=true; self.pendingText=self.search:getText(); self.pendingAt=getTimestampMs() end
@@ -1112,10 +1137,15 @@ function Workspace:startTrip()
 end
 
 function Workspace:waypoint(existing,point)
-    point=point or existing and existing.point or self.app:view().map and self.app:view().map.position or {}
-    self:form(existing and "Edit waypoint" or "Add waypoint",{{key="name",label="Name",value=existing and existing.name or ""},{key="note",label="Note",value=existing and existing.note or ""},
+    local view=self.app:view()
+    if existing then
+        for _,authored in ipairs(view.waypoints or {}) do if authored.id==existing.id then existing=authored; break end end
+    end
+    local properties=existing and existing.properties or {}
+    point=point or existing and existing.point or view.map and view.map.position or {}
+    self:form(existing and "Edit waypoint" or "Add waypoint",{{key="name",label="Name",value=existing and existing.name or ""},{key="note",label="Note",value=existing and (existing.note or properties.note) or ""},
         {key="x",label="X",value=point.x,type="number"},{key="y",label="Y",value=point.y,type="number"},{key="z",label="Floor",value=point.z or 0,type="number"},
-        {key="tags",label="Tags",value=existing and table.concat(existing.tags or {},",") or ""},
+        {key="tags",label="Tags",value=existing and table.concat(existing.tags or properties.tags or {},",") or ""},
         {key="collection",label="Folder or collection",value=existing and existing.collection or ""},
         {key="visible",label="Visibility",value=not existing or existing.visible~=false,options={{label="Visible",value=true},{label="Hidden",value=false}}}},
         {{label="Save waypoint",run=function(v)

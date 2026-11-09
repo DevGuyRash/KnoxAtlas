@@ -1,5 +1,6 @@
 local Tables=require "KnoxAtlas/Tables"
 local Catalog=require "KnoxAtlas/Catalog"
+local CatalogComposition=require "KnoxAtlas/CatalogComposition"
 local Query=require "KnoxAtlas/Query"
 local Routing=require "KnoxAtlas/Routing"
 local Navigation=require "KnoxAtlas/Navigation"
@@ -11,6 +12,7 @@ local Settings=require "KnoxAtlas/Settings"
 local Scheduler=require "KnoxAtlas/Scheduler"
 local Packs=require "KnoxAtlas/Packs"
 local LocationBindings=require "KnoxAtlas/LocationBindings"
+local BuiltinSnapshots=require "KnoxAtlas/BuiltinSnapshots"
 local Json=require "KnoxAtlas/Json"
 local App={}
 App.__index=App
@@ -53,6 +55,13 @@ local function settingSnapshot(values)
     out.surfaceRule=values["route.surface"]
     out.avoidHighways=values["route.highways"]=="prefer_avoid" and "prefer" or values["route.highways"]
     return out
+end
+
+local function routeRequestSettings(app)
+    local values=settingSnapshot(app.settings)
+    for key,value in pairs(app.plan and app.plan.settings or {}) do values[key]=value end
+    values.mapReveal=app.settings["map.reveal"]
+    return assert(Json.encode(values))
 end
 
 local function queryUsesRoute(ast)
@@ -153,14 +162,7 @@ function App.new(bridge,storage,savedSettings)
         self.status="World time moved behind the saved history. Choose a separate Atlas profile before recording new observations."
     else self.status=self.scope.warning or "Indexing active game definitions" end
     self:_privatePartitions()
-    self.scheduler:submit(bridge:catalogJob(function(definitions)
-        self.partitions.local_game=definitions; self.indexDirty=true; self:_refreshLocationBindings(); self:_queueIndex()
-    end),function(partition,error)
-        self.nativePending=false
-        if error then self:_error("Local atlas",error); return end
-        self.partitions.local_game=partition; self.indexDirty=true
-        self:_refreshLocationBindings(); self:_queueIndex()
-    end)
+    self:_queueLocalCatalog()
     self:refreshSources("on_load")
     self:publish()
     return self
@@ -194,44 +196,191 @@ function App:_memoryOptions()
         contamination=values["respawn.contamination"],maxHypotheses=values["respawn.maxHypotheses"]}
 end
 
-function App:_privatePartitions()
-    local privateRecords=copy(self.waypoints)
-    for id,annotation in pairs(self.annotations) do
-        privateRecords[#privateRecords+1]={id=id,kind=annotation.kind,name=annotation.name,properties={tags=copy(annotation.tags),pinned=annotation.pinned},
-            claims={{id="annotation:"..id,sourceId="knoxatlas:private",lineageId=self.scope.id,evidence="annotation",
-                point=copy(annotation.point),applicability="matched",certainty="user_annotation"}}}
+function App:_privatePartitions(manualChanged)
+    if manualChanged or not self.partitions.private then
+        self.privateVersion=(self.privateVersion or 0)+1
+        local privateRecords=copy(self.waypoints)
+        for id,annotation in pairs(self.annotations) do
+            privateRecords[#privateRecords+1]={id=id,kind=annotation.kind,name=annotation.name,properties={tags=copy(annotation.tags),pinned=annotation.pinned},
+                claims={{id="annotation:"..id,sourceId="knoxatlas:private",lineageId=self.scope.id,evidence="annotation",
+                    point=copy(annotation.point),applicability="matched",certainty="user_annotation"}}}
+        end
+        self.partitions.private={sourceId="knoxatlas:private",signature="private-"..self.privateVersion,
+            manifest={providerId="knoxatlas:private",lineageId=self.scope.id,sourceClass="private",enabled=true},
+            records=privateRecords,relations={},coverage={state="private_annotations"}}
     end
-    self.partitions.private={sourceId="knoxatlas:private",signature="private-"..self.revision,
-        manifest={providerId="knoxatlas:private",lineageId=self.scope.id,sourceClass="private",enabled=true},
-        records=privateRecords,relations={},coverage={state="private_annotations"}}
-    self.partitions.memory={sourceId="knoxatlas:private-memory",signature="memory-"..self.memory.state.revision,
-        manifest={providerId="knoxatlas:private-memory",lineageId=self.scope.id,sourceClass="private",enabled=true},
-        records=self.memory:records(),relations={},coverage={state="personal_observations"}}
+    local signature="memory-"..self.memory.state.revision
+    if not self.partitions.memory or self.partitions.memory.signature~=signature then
+        self.partitions.memory={sourceId="knoxatlas:private-memory",signature=signature,
+            manifest={providerId="knoxatlas:private-memory",lineageId=self.scope.id,sourceClass="private",enabled=true},
+            records=self.memory:records(),relations={},coverage={state="personal_observations"}}
+    end
     self.indexDirty=true
+end
+
+function App:_queueLocalCatalog(rebuild)
+    local job
+    local revision=rebuild and self.bridge.mapRevision
+    local function publish(partition)
+        if self.nativeJob~=job then return end
+        if revision then partition.signature=partition.signature..":rebuild:"..revision end
+        self.partitions.local_game=partition; self.indexDirty=true
+        self:_refreshLocationBindings(); self:_queueIndex()
+    end
+    job=self.bridge:catalogJob(publish)
+    self.nativeJob=job; self.nativePending=true
+    self.scheduler:submit(job,function(partition,failure)
+        if self.nativeJob~=job then return end
+        self.nativePending=false
+        if failure then self:_error("Local atlas",failure); self:runQuery()
+        else publish(partition) end
+        self.nativeJob=nil; self:publish()
+    end)
+end
+
+function App:_catalogPolicy()
+    local providers,access={},{}
+    for key,value in pairs(self.settings) do if key:sub(1,10)=="providers." then providers[key]=value end end
+    for _,source in ipairs(self.sources) do access[source.id]=source.accessStatus end
+    local accessPolicy=Json.checksum(assert(Json.encode({config=self.sourceConfig,providers=providers,access=access,maps=self.scope.maps})))
+    return accessPolicy..":"..tostring(self.publicAvailability or 0),accessPolicy
+end
+
+local function catalogInput(partitions,configuration)
+    local values={configuration}
+    for _,partition in ipairs(partitions) do
+        values[#values+1]=partition.sourceId.."="..tostring(partition.signature)..":"..tostring(partition)
+    end
+    return table.concat(values,"|")
+end
+
+function App:_publishCatalog(catalog)
+    if catalog==self.catalog then return end
+    self.catalog=catalog
+    if self.inspector and self.inspector.kind=="entity" then
+        local entity=catalog.entitiesById[self.inspector.entity.id]
+        self.inspector=entity and {kind="entity",entity=entity} or nil
+    end
+    self.status=self.profileNeedsReview and "History recording is paused. Choose a separate Atlas profile after the world clock moved backwards."
+        or self.nativePending and "Indexing active game definitions" or self.scope.warning or "Local atlas ready"
+    self:runQuery()
 end
 
 function App:_queueIndex()
     if self.erasingProfile or self.purgeFailed then return end
-    if self.indexBusy or not self.indexDirty then return end
-    local partitions={}
-    for _,key in ipairs(keys(self.partitions)) do partitions[#partitions+1]=self.partitions[key] end
-    for _,key in ipairs(keys(self.packPartitions)) do partitions[#partitions+1]=self.boundPackPartitions and self.boundPackPartitions[key] or self.packPartitions[key] end
-    self.indexBusy=true; self.indexDirty=false
-    local job=Catalog.buildJob(partitions,self.catalog,{metadataMiB=self.settings["storage.ramMiB"],textBytes=self.settings["search.maxFieldBytes"]}); job.key="catalog-index"; job.priority=5
-    self.scheduler:submit(job,function(catalog,error)
-        self.indexBusy=false
-        if error then self:_error("Index",error) else
-            self.catalog=catalog; self.status=self.profileNeedsReview and "History recording is paused. Choose a separate Atlas profile after the world clock moved backwards." or self.nativePending and "Indexing active game definitions" or self.scope.warning or "Local atlas ready"; self:runQuery()
+    local configuration=tostring(self.settings["storage.ramMiB"])..":"..tostring(self.settings["search.maxFieldBytes"])
+    local lanes=self.catalogLanes
+    if not lanes or lanes.configuration~=configuration then
+        for _,key in ipairs({"catalog-private","catalog-public","catalog-compose"}) do self.scheduler:cancel(key) end
+        lanes={configuration=configuration,private={},public={}}
+        self.catalogLanes=lanes; self.indexDirty=true
+    end
+    if not self.indexDirty then return end
+    self.indexDirty=false
+    local policy,accessPolicy=self:_catalogPolicy()
+    if lanes.policy and lanes.policy~=policy then
+        self.scheduler:cancel("catalog-public"); self.scheduler:cancel("catalog-compose")
+        lanes.public={}; lanes.composeBusy=false; lanes.published=nil
+        lanes.publicBlocked=lanes.publicBlocked or lanes.accessPolicy~=accessPolicy
+        self.scheduler:cancel("search"); self.queryEpoch=(self.queryEpoch or 0)+1; self.searchPending=false
+        self.lastValidResults=nil; self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
+        local safe=lanes.private.ready or {signature="policy-pending:"..policy,ids={},entitiesById={},postings={},coverage={partial=true},sources={}}
+        if safe==self.catalog then self:runQuery() else self:_publishCatalog(safe) end
+    end
+    lanes.policy=policy; lanes.accessPolicy=accessPolicy
+    local privateInputs,publicInputs={},{}
+    for _,key in ipairs(keys(self.partitions)) do
+        local partition=self.partitions[key]
+        if key=="private" or key=="memory" then privateInputs[#privateInputs+1]=partition
+        else publicInputs[#publicInputs+1]=partition end
+    end
+    if not lanes.publicBlocked then
+        for _,key in ipairs(keys(self.packPartitions)) do publicInputs[#publicInputs+1]=self.boundPackPartitions and self.boundPackPartitions[key] or self.packPartitions[key] end
+    end
+    local privateInput=catalogInput(privateInputs,configuration)
+    local publicInput=catalogInput(publicInputs,configuration..":"..policy)
+    local total=self.settings["storage.ramMiB"]*1048576
+    local private=lanes.private
+    local public=lanes.public
+    local ready=private.ready
+    local allowance=CatalogComposition.allowance(ready,total)
+    if lanes.publicAllowance then allowance=math.min(allowance,lanes.publicAllowance) end
+    if public.ready and public.ready.resources.accountedBytes>allowance then
+        public.ready=nil; public.input=nil; lanes.published=nil
+        lanes.budgetLimited=true
+    end
+    local base=self.packPartitions.pz_base_42_21
+    if ready and not lanes.publicBlocked and (not public.ready or #public.ready.ids==0)
+        and base and (not self.sourceConfig.pz_base_42_21 or self.sourceConfig.pz_base_42_21.enabled~=false) then
+        local prepared=BuiltinSnapshots.preparedCatalog(base,
+            {metadataMiB=self.settings["storage.ramMiB"],textBytes=self.settings["search.maxFieldBytes"]})
+        if prepared and prepared.resources.accountedBytes<=allowance then
+            self.scheduler:cancel("catalog-public"); self.scheduler:cancel("catalog-compose")
+            public={ready=prepared,input="prepared-seed:"..catalogInput({base},configuration..":"..policy)}
+            lanes.public=public; lanes.composeBusy=false; lanes.published=nil
         end
-        self:_queueIndex(); self:publish()
-    end)
+    end
+    local pair=ready and ready.signature.."|"..(public.ready and public.ready.signature or "none")..":"..tostring(lanes.budgetLimited)
+    if ready and not lanes.composeBusy and pair~=lanes.published then
+        lanes.composeBusy=true
+        local capturedPublic=public.ready
+        local job=CatalogComposition.job(ready,capturedPublic,{metadataMiB=self.settings["storage.ramMiB"],budgetLimited=lanes.budgetLimited})
+        self.scheduler:submit(job,function(result,failure)
+            if self.catalogLanes~=lanes or lanes.public~=public or lanes.policy~=policy then return end
+            lanes.composeBusy=false
+            if failure then self:_error("Index composition",failure); lanes.published=pair
+            elseif private.ready==ready and public.ready==capturedPublic then
+                if result.budgetLimited then
+                    public.ready=nil; public.input=nil; lanes.published=nil; lanes.budgetLimited=true
+                    lanes.publicAllowance=math.max(0,total-ready.resources.accountedBytes-result.compositionBytes-4096)
+                else
+                    lanes.published=pair; self:_publishCatalog(result.catalog)
+                end
+            end
+            self.indexDirty=true; self:_queueIndex(); self:publish()
+        end)
+    end
+    if not private.busy and not lanes.composeBusy and private.input~=privateInput and private.failedInput~=privateInput then
+        private.busy=true
+        local job=Catalog.buildJob(privateInputs,ready,{metadataMiB=self.settings["storage.ramMiB"],
+            textBytes=self.settings["search.maxFieldBytes"],byteAllowance=total-65536})
+        job.key="catalog-private"; job.priority=3
+        self.scheduler:submit(job,function(catalog,failure)
+            if self.catalogLanes~=lanes then return end
+            private.busy=false
+            if failure then private.failedInput=privateInput; self:_error("Private index",failure)
+            else private.ready=catalog; private.input=privateInput end
+            self.indexDirty=true; self:_queueIndex(); self:publish()
+        end)
+    end
+    if ready and not public.busy and not lanes.publicBlocked and allowance>=8192
+        and public.input~=publicInput and public.failedInput~=publicInput then
+        public.busy=true
+        local job=Catalog.buildJob(publicInputs,public.ready,{metadataMiB=self.settings["storage.ramMiB"],
+            textBytes=self.settings["search.maxFieldBytes"],byteAllowance=allowance})
+        job.key="catalog-public"; job.priority=5
+        self.scheduler:submit(job,function(catalog,failure)
+            if self.catalogLanes~=lanes or lanes.public~=public or lanes.policy~=policy then return end
+            public.busy=false
+            if failure then public.failedInput=publicInput; self:_error("Public index",failure)
+            else public.ready=catalog; public.input=publicInput end
+            self.indexDirty=true; self:_queueIndex(); self:publish()
+        end)
+    elseif ready and allowance<8192 then lanes.budgetLimited=true end
+    self.indexBusy=private.busy or public.busy or lanes.composeBusy or false
 end
 
 function App:runQuery(text,scope)
+    self.queryEpoch=(self.queryEpoch or 0)+1
+    local epoch=self.queryEpoch
+    self.scheduler:cancel("search")
+    self.searchPending=false
+    if self.lastValidResults then self.results=self.lastValidResults
+    elseif self.results.pending then self.results={rows={},entityIds={},total=0,unknown=0,facets={}} end
     if text~=nil then self.queryText=text end
     if scope then self.queryScope=copy(scope) end
     local ast,error=Query.parse(self.queryText)
-    if not ast then self.queryError=error; self:publish(); return false,error end
+    if not ast then self.queryError=error; self.results=self.lastValidResults or self.results; self:publish(); return false,error end
     if not self.settings["search.regex"] and queryUsesRegex(ast) then
         self.queryError="Regular expression search is disabled in Atlas settings"; self:publish(); return false,self.queryError
     end
@@ -260,15 +409,23 @@ function App:runQuery(text,scope)
             end
             return self.bridge:isExplored(p)
         end}
+    self.searchPending=true
+    local publishedFirst=false
     local job=Query.searchJob(self.catalog,ast,scopeValue,limits); job.key="search"; job.priority=2; job.stepBudget=1000
     self.scheduler:submit(job,function(result,failure)
-        if signature~=self.catalog.signature then return end
-        if failure then self.queryError=failure else
+        if epoch~=self.queryEpoch or signature~=self.catalog.signature then return end
+        self.searchPending=false
+        if failure then self.queryError=failure; self.results=self.lastValidResults or self.results else
             if self.nativePending then result.partial=true; result.countExact=false; result.reasons=result.reasons or {}; result.reasons[#result.reasons+1]="Native definitions are still indexing" end
-            self.results=result; self.queryError=nil
+            self.results=result; self.lastValidResults=result; self.queryError=nil
             self.resultRowsById={}
             for _,row in ipairs(result.rows or {}) do self.resultRowsById[row.id]=row end
         end
+        self:publish()
+    end,function(result)
+        if publishedFirst or epoch~=self.queryEpoch or signature~=self.catalog.signature or not result or #(result.rows or {})==0 then return end
+        publishedFirst=true; self.results=result; self.queryError=nil; self.resultRowsById={}
+        for _,row in ipairs(result.rows) do self.resultRowsById[row.id]=row end
         self:publish()
     end)
     return true
@@ -295,12 +452,14 @@ function App:refreshSources(reason,selectedSourceIds)
     self.sourceEpoch=(self.sourceEpoch or 0)+1
     local epoch=self.sourceEpoch
     self.sourceLoading=true; self.lastPackCheck=self.bridge:clock().wallMs or 0
+    self.indexDirty=true; self:_queueIndex()
     self.scheduler:cancel("snapshot-records")
     local readFile=function(mod,path,maxBytes) return self.bridge:readModFile(mod,path,maxBytes) end
     self.scheduler:submit(Packs.discoverJob(self.bridge.mods,readFile,self.bridge.build),function(discovery,error)
         if epoch~=self.sourceEpoch then return end
         if error then self.sourceLoading=false; self:_error("Snapshot packs",error); return end
         self.packManifests=discovery.manifests; self.sources=discovery.ledger
+        self.indexDirty=true; self:_queueIndex()
         local config=copy(self.sourceConfig)
         local checks=copy(self.packChecks)
         local enabled,embedded={},{}
@@ -314,8 +473,13 @@ function App:refreshSources(reason,selectedSourceIds)
                 if not self.packCache[id] then config[id].policy="on_load"; checks[id]=nil end
             else enabled[id]=self.settings["providers.enabled"] and config[id] and config[id].enabled==true or false end
         end
-        for _,source in ipairs(self.sources) do source.localData=embedded[source.id] or false end
+        for _,source in ipairs(self.sources) do
+            source.localData=embedded[source.id] or false
+            source.enabled=enabled[source.id]==true
+            if source.accessStatus=="approved" then source.status=source.enabled and "loading" or "disabled" end
+        end
         local policy={enabled=enabled,config=config,checks=checks,
+            builtinSnapshot=BuiltinSnapshots.lookup,
             reason=reason or "manual",selectedSourceIds=selectedSourceIds,nowMs=self.bridge:clock().wallMs or 0,
             build=self.bridge.build,mapId=self.scope.maps,activeMaps=self.bridge.maps,revoked=discovery.revoked,quarantined=discovery.quarantined,
             globalPrecedence=self.settings["providers.precedence"],refreshPolicy=self.settings["providers.refreshPolicy"],
@@ -326,6 +490,7 @@ function App:refreshSources(reason,selectedSourceIds)
             if epoch~=self.sourceEpoch then return end
             self.sourceLoading=false
             if failure then self:_error("Snapshot packs",failure); return end
+            if self.catalogLanes then self.catalogLanes.publicBlocked=false end
             self.packPartitions={}; self.packRoads={}
             self.packCache=refresh.cache or {}; self.packChecks=refresh.checks or {}
             local hidden={}
@@ -345,17 +510,13 @@ function App:refreshSources(reason,selectedSourceIds)
                 source.localData=embedded[source.id] or false
                 source.intervalHours=saved.intervalHours or self.settings["providers.intervalHours"]
                 source.precedence=saved.precedence or (source.localData and "fallback" or self.settings["providers.precedence"]=="local_first" and "fallback" or "supplementary")
-                source.enabledDomains=copy(saved.domains or source.domains)
+                source.enabledDomains=copy(saved.domains or source.availableDomains or source.domains)
                 byId[source.id]=source
             end
             for i,source in ipairs(self.sources) do if byId[source.id] then self.sources[i]=byId[source.id]; byId[source.id]=nil end end
             for _,source in pairs(byId) do self.sources[#self.sources+1]=source end
             self.lastPackCheck=self.bridge:clock().wallMs or 0
-            if self.publicStore then
-                local retained,retainedChecks={},{}
-                for id,partition in pairs(self.packCache) do if not embeddedGameSource(partition.manifest) then retained[id]=partition; retainedChecks[id]=self.packChecks[id] end end
-                self:_save("public_packs",{schema=1,cache=retained,checks=retainedChecks},self.publicStore)
-            end
+            self:_savePublicPacks()
             self:_refreshLocationBindings()
             self:_mergeRoads()
             self.indexDirty=true; self:_queueIndex(); self:publish()
@@ -363,14 +524,31 @@ function App:refreshSources(reason,selectedSourceIds)
     end)
 end
 
-function App:_mergeRoads()
-    local native,snapshot=self.nativeRoads or {},self.packRoads or {}
-    local inputs={self.nativeRoadSignature or self.scope.maps..":no-native-roads"}
-    for _,id in ipairs(keys(self.packPartitions)) do
-        local partition=self.packPartitions[id]
+function App:_savePublicPacks()
+    if not self.publicStore then return end
+    local retained,checks={},{}
+    for id,partition in pairs(self.packCache) do
+        local manifest=type(partition)=="table" and partition.manifest
+        if type(manifest)=="table" and type(manifest.cache)=="table" and not embeddedGameSource(manifest)
+            and manifest.accessStatus=="approved" and manifest.cache.retentionAllowed==true then
+            retained[id]=partition; checks[id]=self.packChecks[id]
+        end
+    end
+    self:_save("public_packs",{schema=1,cache=retained,checks=checks},self.publicStore)
+end
+
+local function roadInput(app,nativeSignature)
+    local inputs={nativeSignature}
+    for _,id in ipairs(keys(app.packPartitions)) do
+        local partition=app.packPartitions[id]
         if #(partition.roads or {})>0 then inputs[#inputs+1]=id..":"..partition.signature end
     end
-    local signature=table.concat(inputs,"|")
+    return table.concat(inputs,"|")
+end
+
+function App:_mergeRoads()
+    local native,snapshot=self.nativeRoads or {},self.packRoads or {}
+    local signature=roadInput(self,self.nativeRoadSignature or self.scope.maps..":no-native-roads")
     if signature==self.roadInputs then return end
     self.roadInputs=signature
     local job=Scheduler.job("road-map-index",5,signature,function(pulse)
@@ -398,7 +576,7 @@ function App:_mergeRoads()
         return {roads=roads,roadsById=byId,spatial=spatial}
     end)
     self.scheduler:submit(job,function(value,error)
-        if error then self:_error("Road metadata",error); return end
+        if error then self:_error("Road metadata",error); self:_failGraphRequests(error); return end
         self.roads=value.roads; self.roadsById=value.roadsById; self.roadSpatial=value.spatial; self.roadGeometrySignature=signature
         self:buildGraph(); self:publish()
     end)
@@ -415,7 +593,7 @@ function App:attachMap(mapUI,force)
         if request~=self.roadRequest then return end
         self.roadLoadPending=false
         self.lastRoadCheck=self.bridge:clock().sessionMs
-        if error then self:_error("Road metadata",error); return end
+        if error then self:_error("Road metadata",error); self:_failGraphRequests(error); return end
         self.nativeRoads=result.roads; self.roadCoverage=result.coverage
         self.nativeRoadSignature=self.scope.maps..":"..tostring(self.bridge.mapRevision)..":"..request
         local records={}
@@ -431,7 +609,15 @@ function App:attachMap(mapUI,force)
     end)
 end
 
-function App:buildGraph(plan,onReady)
+function App:buildGraph(plan,priority)
+    if not priority then
+        for _,key in ipairs({"route-calculate","route-preview"}) do
+            local request=self.routeRequests and self.routeRequests[key]
+            if request and request.phase=="graph" and self:_routeRequestCurrent(request) then
+                priority=2; plan=request.candidate or self.plan; break
+            end
+        end
+    end
     local options={inferCrossings=preference(self,"route.inferConnectivity",plan),inputSignature=self.roadGeometrySignature or self.scope.maps..":"..#self.roads,
         maxSegments=100000}
     local roads=self.roads
@@ -444,13 +630,54 @@ function App:buildGraph(plan,onReady)
         end
         options.inputSignature=options.inputSignature..":explored:"..#roads
     end
-    self.scheduler:submit(Routing.graphJob(roads,options),function(graph,error)
-        if error then self:_error("Road graph",error); return end
-        self.graph=graph
-        if onReady then onReady()
-        elseif self.plan then self:calculate(self.execution and {kind="remaining"} or nil,false) end
+    local input=assert(Json.encode(options))
+    if self.graphBuild and self.graphBuild.input==input then
+        if priority then self.graphBuild.requested=true; self.scheduler:prioritize("route-graph",priority) end
+        return
+    end
+    local build={input=input,geometry=self.roadGeometrySignature,reveal=self.settings["map.reveal"],requested=priority~=nil}
+    self.graphBuild=build
+    local job=Routing.graphJob(roads,options)
+    if priority then job.priority=priority end
+    self.scheduler:submit(job,function(graph,error)
+        if self.graphBuild~=build then return end
+        self.graphBuild=nil
+        if error then self:_error("Road graph",error); self:_failGraphRequests(error); return end
+        self.graph=graph; self.graphGeometry=build.geometry; self.graphReveal=build.reveal
+        local requested=false
+        for _,key in ipairs({"route-calculate","route-preview"}) do
+            local request=self.routeRequests and self.routeRequests[key]
+            if request and request.phase=="graph" then
+                requested=true
+                self:calculate(request.scope,request.preview,request.candidate,request)
+            end
+        end
+        if not requested and not build.requested and self.plan then self:calculate(self.execution and {kind="remaining"} or nil,false) end
         self:publish()
     end)
+end
+
+function App:_releaseGraphPriority()
+    for _,request in pairs(self.routeRequests or {}) do
+        if request.phase=="graph" and self:_routeRequestCurrent(request) then return end
+    end
+    self.scheduler:prioritize("route-graph",30)
+    self.scheduler:prioritize("native-roads",4)
+    self.scheduler:prioritize("road-map-index",5)
+end
+
+function App:_failGraphRequests(message)
+    for _,key in ipairs({"route-calculate","route-preview"}) do
+        local request=self.routeRequests and self.routeRequests[key]
+        if request and request.phase=="graph" then
+            self.routeRequests[key]=nil
+            if request.tripId and self.pendingTrip==request.tripId then self.pendingTrip=nil end
+            if request.previewId and self.preview and self.preview.id==request.previewId then
+                self.preview.status="conflict"; self.preview.conflicts={{message=tostring(message)}}
+            end
+        end
+    end
+    self:_releaseGraphPriority(); self:publish()
 end
 
 function App:context(plan,currentTelemetry)
@@ -532,7 +759,7 @@ function App:_routingSignature(telemetry,plan,vehicleOnly)
     local vehicle=context.vehicle or {}
     local encoded=Json.encode({scope=self.scope.rules,floor=telemetry.position and telemetry.position.z,
         vehicle={id=vehicle.id,definition=vehicle.definition,minWidth=vehicle.minWidth,maxMass=vehicle.maxMass,
-            height=vehicle.height,mass=vehicle.mass,towing=vehicle.towing,towed=vehicle.towed,parts=vehicle.parts},
+            height=vehicle.height,mass=vehicle.mass,towing=vehicle.towing,towed=vehicle.towed,parts=not vehicleOnly and vehicle.parts or nil},
         travelRevision=not vehicleOnly and self.travelModel and self.travelModel.revision or 0,
         riskRevision=not vehicleOnly and self.risk and self.risk.revision or 0})
     return encoded and Json.checksum(encoded) or "unknown-routing-context"
@@ -547,28 +774,77 @@ function App:_checkRiskScope()
     end
 end
 
-function App:calculate(scope,preview,candidate)
-    if not self.plan and not candidate then return false,"Create a route first" end
-    if not self.graph then return false,"Open the native map while street data is indexed" end
-    local plan=candidate or self.plan
-    if self.graph.settings and self.graph.settings.inferCrossings~=(preference(self,"route.inferConnectivity",plan)==true) then
-        local revision=self.plan and self.plan.revision
-        self:buildGraph(plan,function()
-            if self.plan and self.plan.revision==revision then self:calculate(scope,preview,candidate) end
-        end)
-        return true
+function App:_routeRequestCurrent(request)
+    return self.routeRequests and self.routeRequests[request.key]==request and self.running
+        and not self.erasingProfile and not self.purgeFailed and not self.profileChangeRequested
+        and self.plan and self.plan.id==request.planId and self.plan.revision==request.revision
+        and request.settings==routeRequestSettings(self)
+        and request.roadRequest==self.roadRequest and (request.waitingNativeRoads or request.roadInputs==self.roadInputs)
+        and request.sourceRoads==roadInput(self,"")
+        and request.world==self.scope.id and request.maps==self.scope.maps and request.rules==self.scope.rules
+        and request.vehicle==self:_routingSignature(nil,request.candidate or self.plan,true)
+end
+
+function App:_discardRouteRequest(request)
+    if not self.routeRequests or self.routeRequests[request.key]~=request then return end
+    self.routeRequests[request.key]=nil
+    if request.tripId and self.pendingTrip==request.tripId then self.pendingTrip=nil end
+    if request.previewId and self.preview and self.preview.id==request.previewId then
+        self.preview.status="stale"; self.preview.conflicts={{message="Route inputs changed. Recalculate this preview."}}
     end
+    self:_releaseGraphPriority()
+end
+
+function App:calculate(scope,preview,candidate,request)
+    if self.erasingProfile or self.purgeFailed or self.profileChangeRequested then return false,"The private profile is changing" end
+    if not self.plan and not candidate then return false,"Create a route first" end
+    if not self.graph and not self.graphBuild and not self.mapUI then return false,"Open the native map while street data is indexed" end
+    local plan=candidate or self.plan
+    local key=preview and "route-preview" or "route-calculate"
+    if request then
+        if not self:_routeRequestCurrent(request) then
+            self:_discardRouteRequest(request)
+            return false,"The route request changed while street data was indexed"
+        end
+    else
+        self.routeRequests=self.routeRequests or {}
+        request={key=key,scope=copy(scope),preview=preview,candidate=candidate,planId=self.plan and self.plan.id,
+            revision=self.plan and self.plan.revision,world=self.scope.id,maps=self.scope.maps,rules=self.scope.rules,
+            roadRequest=self.roadRequest,roadInputs=self.roadInputs,sourceRoads=roadInput(self,""),waitingNativeRoads=self.roadLoadPending,
+            tripId=self.pendingTrip,vehicle=self:_routingSignature(nil,plan,true),
+            settings=routeRequestSettings(self)}
+        self.routeRequests[key]=request; self.scheduler:cancel(key)
+        if preview then
+            self.preview={id=self:_id("preview"),inputRevision=request.revision,plan=plan,status="running",scope=scope}
+            request.previewId=self.preview.id
+        end
+    end
+    if self.roadLoadPending or self.roadInputs~=self.roadGeometrySignature then
+        request.phase="graph"
+        self.scheduler:prioritize("native-roads",2); self.scheduler:prioritize("road-map-index",2)
+        self.status="Route requested; waiting for street data"
+        self:publish(); return true
+    end
+    request.waitingNativeRoads=nil; request.roadInputs=self.roadInputs
+    if not self.graph or self.graphGeometry~=self.roadGeometrySignature or self.graphReveal~=self.settings["map.reveal"]
+        or self.graph.settings and self.graph.settings.inferCrossings~=(preference(self,"route.inferConnectivity",plan)==true) then
+        request.phase="graph"; self:buildGraph(plan,2)
+        self.status="Route requested; building the street graph"
+        self:publish(); return true
+    end
+    request.phase="calculation"
     local revision=self.plan and self.plan.revision
     local graphSignature=self.graph.signature
     local contextSignature=self:_routingSignature(nil,plan)
     local vehicleSignature=self:_routingSignature(nil,plan,true)
-    local context=self:context(plan)
+    local context=self:context(plan,self.bridge:telemetry())
     local job=self:_calculationJob(plan,context,scope)
     job.key=preview and "route-preview" or "route-calculate"; job.priority=2; job.stepBudget=128
-    if preview then self.preview={id=self:_id("preview"),inputRevision=revision,inputGraph=graphSignature,inputContext=contextSignature,plan=plan,status="running",scope=scope} end
-    local previewId=self.preview and self.preview.id
+    if preview and self.preview and self.preview.id==request.previewId then self.preview.inputGraph=graphSignature; self.preview.inputContext=contextSignature end
+    local previewId=request.previewId
     self.scheduler:submit(job,function(calculation,error)
-        if not self.plan or self.plan.revision~=revision or not self.graph or self.graph.signature~=graphSignature then return end
+        if not self:_routeRequestCurrent(request) or not self.graph or self.graph.signature~=graphSignature then self:_discardRouteRequest(request); return end
+        self.routeRequests[key]=nil
         if self:_routingSignature(nil,plan)~=contextSignature then
             if preview and self.preview and self.preview.id==previewId then self.preview.status="stale"; self.preview.conflicts={{message="Vehicle or routing context changed. Recalculate this preview."}} end
             self:publish(); return
@@ -592,7 +868,7 @@ function App:calculate(scope,preview,candidate)
                 end
             end
             self.calculation=calculation
-            if not calculation.feasible and self.execution then self.execution.status="paused" end
+            if not calculation.feasible and self.execution then self.execution.status="paused"; self.dirtyKinds.execution=true end
             if self.pendingTrip and self.execution and self.pendingTrip==self.execution.id then
                 if calculation.feasible then self.execution.status=self.execution.currentStopId and "active" or "finished" end
                 self.pendingTrip=nil; self.dirtyKinds.execution=true
@@ -600,6 +876,10 @@ function App:calculate(scope,preview,candidate)
             if self.optimizeAfterCalculation==revision then
                 self.optimizeAfterCalculation=nil
                 if calculation.feasible then self:dispatch({type="optimize"}) end
+            end
+            if request.startTrip and calculation.feasible then
+                local accepted,failure=self:dispatch(request.startTrip)
+                if not accepted then self:_error("Trip",failure) end
             end
         end
         self:publish()
@@ -613,10 +893,16 @@ function App:_rememberPlan()
     self.redoStack={}
 end
 
+function App:_setExecution(execution)
+    self.execution=execution; self.dirtyKinds.execution=true
+end
+
 function App:_markPlan()
     self.planDirty=true; self.dirtyKinds.draft=true; self.preview=nil
     self.pendingTrip=nil
-    if self.execution and self.execution.planRevision~=self.plan.revision then self.execution.status="paused" end
+    self.routeRequests={}
+    self:_releaseGraphPriority()
+    if self.execution and self.execution.planRevision~=self.plan.revision then self.execution.status="paused"; self.dirtyKinds.execution=true end
 end
 
 function App:_save(kind,value,store)
@@ -705,7 +991,7 @@ function App:tick()
             if not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed then
                 local visitClock=copy(clock); visitClock.scopeId=self.scope.id
                 local visit=self.memory:observeVisit(self.telemetry.position,visitClock)
-                if visit.changed then self.dirtyKinds.memory=true end
+                if visit.changed then self.dirtyKinds.memory=true; self:_privatePartitions() end
             end
         end
         if not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed then
@@ -727,7 +1013,7 @@ function App:tick()
                 self.telemetry.cruiseTilesPerSecond=self.travelDiagnostics and self.travelDiagnostics.cruiseTilesPerSecond
             end
             local execution,guidance,reason=Navigation.update(self.execution,self.calculation,self.telemetry,clock)
-            self.execution=execution; self.guidance=guidance; self.dirtyKinds.execution=true
+            self:_setExecution(execution); self.guidance=guidance
             if reason and not self.reroutePending then self.reroutePending=true; self:calculate({kind="remaining"},false); self.reroutePending=false end
         end
         if not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed and self.travel and self.telemetry and self.settings["privacy.learning"] then
@@ -841,8 +1127,8 @@ end
 function App:publish()
     self.revision=self.revision+1
     local results={rows=self.results.rows or {},total=self.results.total or 0,unknown=self.results.unknown or 0,
-        partial=self.results.partial,facets=self.results.facets or {},suggestions=self.results.suggestions or {},
-        query=self.queryText,text=self.queryText,error=self.queryError,selectionComplete=self.results.selectionComplete}
+        partial=self.results.partial or self.searchPending,pending=self.searchPending,facets=self.results.facets or {},suggestions=self.results.suggestions or {},
+        query=self.queryText,text=self.queryText,error=self.queryError,selectionComplete=not self.searchPending and self.results.selectionComplete}
     local ids,matching=self.selectionOrder,{}
     for _,id in ipairs(self.results.entityIds or self.results.matchedIds or {}) do matching[id]=true end
     local hidden=0; for _,id in ipairs(ids) do if not matching[id] then hidden=hidden+1 end end
@@ -907,10 +1193,16 @@ function App:publish()
     end
     local plan=self.plan and copy(self.plan)
     if plan then plan.calculation=self.calculation; plan.dirty=self.planDirty end
+    local guidance=self.guidance
+    if self.execution and self.execution.status~="active" then
+        guidance={status=self.execution.status,currentStopId=self.execution.currentStopId,
+            warning=self.execution.status=="paused" and "Guidance paused. Resume after reviewing the route." or "Trip finished.",
+            arrivalDoesNotCompleteObjective=true}
+    end
     self.cachedView={revision=self.revision,mode=self.mode,results=results,
         selection={entityIds=ids,count=#ids,hiddenCount=hidden,querySnapshot=self.selectionSnapshot},
-        inspector=self.inspector,plan=plan,library=self.library,preview=self.preview,execution=self.execution,
-        guidance=self.guidance,memory={summary=self.memory:summary(),records=self.partitions.memory.records,rows=results.rows,reminders=self.reminders},
+        inspector=self.inspector,plan=plan,library=self.library,waypoints=self.waypoints,preview=self.preview,execution=self.execution,
+        guidance=guidance,memory={summary=self.memory:summary(),records=self.partitions.memory.records,rows=results.rows,reminders=self.reminders},
         settings={values=self.settings,origins=self.settingOrigins,schema=Settings.schema},sources=self.sources,
         capabilities=self.bridge:capabilities(),diagnostics={messages=self.diagnosticMessages,jobs=self.scheduler:status(),
             coverage=self.catalog.coverage,scope=self.scope,roadCoverage=self.roadCoverage},map=map,
@@ -957,12 +1249,13 @@ function App:_finishProfileErasure()
     self.inspector=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.reminders=nil; self.resultRowsById={}
     self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
     self.diagnosticMessages={}; self.travelDiagnostics=nil; self.motionScale=nil
-    self.queryText=""; self.queryScope=nil; self.queryAst=nil; self.queryError=nil
+    self.queryText=""; self.queryScope=nil; self.queryAst=nil; self.queryError=nil; self.searchPending=false; self.lastValidResults=nil
     self.selectionSnapshot=nil; self.undoStack={}; self.redoStack={}; self.preview=nil; self.importPreview=nil; self.calculation=nil; self.pendingTrip=nil
     self.profileNeedsReview=nil
     self.settings,self.settingOrigins=Settings.resolve(self.prefs.global,self.prefs.world,self.prefs.session)
     for _,key in ipairs({"memory","risk","learning","execution","waypoints","annotations","library","draft","collections","searches","sources","settings","query_state"}) do self.dirtyKinds[key]=true end
-    self:_privatePartitions(); self:_queueIndex()
+    self.partitions.memory=nil
+    self:_privatePartitions(true); self:_queueIndex()
     self.memory:configure(self:_memoryOptions())
     self:refreshSources("revalidate"); self:flush()
     self.status="Private Atlas profile forgotten"
@@ -1004,7 +1297,7 @@ function App:dispatch(action)
         self.selectionEpoch=(self.selectionEpoch or 0)+1
         local epoch=self.selectionEpoch
         self.pendingSelection={epoch=epoch,overrides={}}
-        if kind=="selectAll" and self.results.selectionComplete==false then return false,"Matching results are truncated. Refine or continue the search before selecting all." end
+        if kind=="selectAll" and (self.searchPending or self.results.selectionComplete==false) then return false,"Matching results are truncated. Refine or continue the search before selecting all." end
         local ids=kind=="selectAll" and (self.results.entityIds or self.results.matchedIds) or action.ids
         if not ids then
             ids={}; local offset=action.offset or 0; local n=self.settings["search.pageSize"] or 100
@@ -1066,8 +1359,8 @@ function App:dispatch(action)
     elseif kind=="addWaypoint" or kind=="editWaypoint" then
         local p=copy(action.point or self.telemetry and self.telemetry.position)
         if type(p)~="table" or type(p.x)~="number" or type(p.y)~="number" or type(p.z)~="number" or p.z%1~=0
-            or p.x~=p.x or p.y~=p.y or math.abs(p.x)>10000000 or math.abs(p.y)>10000000 or p.z < -32 or p.z>256 then
-            return false,"Enter finite world coordinates and an integer floor"
+            or p.x~=p.x or p.y~=p.y or math.abs(p.x)>10000000 or math.abs(p.y)>10000000 or p.z < -32 or p.z>64 then
+            return false,"Enter finite world coordinates and a floor from -32 to 64"
         end
         p.mapId=p.mapId or self.scope.maps
         if type(action.name)~="string" or action.name=="" or #action.name>256 then return false,"Enter a waypoint name" end
@@ -1080,15 +1373,16 @@ function App:dispatch(action)
         for i,old in ipairs(self.waypoints) do if old.id==id then self.waypoints[i]=value; replaced=true; break end end
         if kind=="editWaypoint" and not replaced then return false,"Waypoint unavailable" end
         if not replaced then self.waypoints[#self.waypoints+1]=value end
-        self.dirtyKinds.waypoints=true; self:_privatePartitions(); self:_queueIndex()
+        self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
     elseif kind=="deleteWaypoint" then
         local found=false
         for i=#self.waypoints,1,-1 do if self.waypoints[i].id==action.id then table.remove(self.waypoints,i); found=true end end
         if not found then return false,"Waypoint unavailable" end
+        if self.inspector and self.inspector.kind=="entity" and self.inspector.entity.id==action.id then self.inspector=nil end
         self.annotations[action.id]=nil; self.dirtyKinds.annotations=true
         if self.pendingSelection then self.pendingSelection.overrides[action.id]={selected=false}
         else self.selectionEpoch=(self.selectionEpoch or 0)+1 end
-        self.selected[action.id]=nil; self.dirtyKinds.waypoints=true; self:_privatePartitions(); self:_queueIndex()
+        self.selected[action.id]=nil; self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
         for i=#self.selectionOrder,1,-1 do if self.selectionOrder[i]==action.id then table.remove(self.selectionOrder,i) end end
     elseif kind=="createPlan" or kind=="addToPlan" then
         local targets={}
@@ -1123,7 +1417,7 @@ function App:dispatch(action)
             self.plan,error=Routing.newPlan(targets,origin,preferences,self.scope)
             if not self.plan then return false,error end
             self.plan.id=self:_id("plan"); self.plan.created=self.bridge:clock().wallMs; self.plan.modified=self.plan.created
-            self.plan.vehicleProfile={preference=action.vehicle or "current"}; self.execution=nil
+            self.plan.vehicleProfile={preference=action.vehicle or "current"}; self:_setExecution(nil)
         end
         self.mode="Plan"; self:_markPlan()
         if self.settings["route.order"]=="preview_optimization" then self.optimizeAfterCalculation=self.plan.revision end
@@ -1137,6 +1431,8 @@ function App:dispatch(action)
     elseif kind=="calculate" then return self:calculate(action.scope,action.preview==true)
     elseif kind=="cancelPreview" then
         self.scheduler:cancel("route-preview"); self.preview=nil
+        if self.routeRequests then self.routeRequests["route-preview"]=nil end
+        self:_releaseGraphPriority()
     elseif kind=="applyPreview" then
         local preview=self.preview
         if not preview or preview.id~=action.previewId or preview.status~="ready" then return false,"No ready route preview" end
@@ -1144,7 +1440,7 @@ function App:dispatch(action)
         if preview.inputContext and preview.inputContext~=self:_routingSignature(nil,preview.plan) then return false,"Vehicle or routing context changed. Recalculate this preview." end
         self:_rememberPlan(); self.plan=preview.plan; self.calculation=preview.calculation
         self:_markPlan()
-        if preview.kind=="load" then self.execution=nil; self.planDirty=false; self:calculate(nil,false) end
+        if preview.kind=="load" then self:_setExecution(nil); self.planDirty=false; self:calculate(nil,false) end
     elseif kind=="undo" or kind=="redo" then
         local from=kind=="undo" and self.undoStack or self.redoStack
         local to=kind=="undo" and self.redoStack or self.undoStack
@@ -1221,15 +1517,25 @@ function App:dispatch(action)
         if not self.plan then return false,"Create a route first" end
         local mode=kind=="resumeTrip" and "resume" or action.mode or "new"
         if mode=="selected" then mode="fromStop" end
+        if not self.calculation or not self.graph or self.graphBuild or self.roadLoadPending or self.roadInputs~=self.roadGeometrySignature then
+            local queued,reason=self:calculate(nil,false)
+            if not queued then return false,reason end
+            self.routeRequests["route-calculate"].startTrip=copy(action)
+            self.status="Trip requested; waiting for the route calculation"
+            self:publish(); return true
+        end
         local execution,failure=Navigation.start(self.plan,self.calculation,self.scope,{kind=mode,stopId=action.stopId,id=self:_id("trip")},self.execution)
         if not execution then return false,failure end
-        self.execution=execution
-        if mode~="resume" then self.execution.tripOrigin=copy(self:context().position); self.execution.startedGameHours=self.bridge:clock().gameHours end
+        self:_setExecution(execution)
+        if mode~="resume" then self.execution.tripOrigin=copy(self:context(nil,self.bridge:telemetry()).position); self.execution.startedGameHours=self.bridge:clock().gameHours end
         self.execution.status="paused"; self.pendingTrip=self.execution.id
-        self.mode="Navigate"; self.dirtyKinds.execution=true
+        self.mode="Navigate"
         local queued,reason=self:calculate({kind="remaining"},false)
         if not queued then self.pendingTrip=nil; return false,reason end
     elseif kind=="pauseTrip" then
+        self.pendingTrip=nil
+        local request=self.routeRequests and self.routeRequests["route-calculate"]
+        if request then request.startTrip=nil end
         if self.execution then self.execution.status="paused"; self.dirtyKinds.execution=true end
     elseif kind=="skipStop" or kind=="completeObjective" then
         if not self.execution then return false,"Start a trip first" end
@@ -1270,21 +1576,28 @@ function App:dispatch(action)
     elseif kind=="refreshSources" then self:refreshSources(action.revalidate and "revalidate" or "manual",action.sourceIds or action.sourceId and {action.sourceId})
     elseif kind=="rebuildLocal" then
         self.bridge.mapRevision=self.bridge.mapRevision+1
-        local job=self.bridge:catalogJob()
-        self.scheduler:submit(job,function(partition,failure)
-            if failure then self:_error("Local atlas",failure) else
-                partition.signature=partition.signature..":rebuild:"..self.bridge.mapRevision
-                self.partitions.local_game=partition; self.indexDirty=true; self:_queueIndex()
-            end
-        end)
+        self:_queueLocalCatalog(true)
         if self.mapUI then self:attachMap(self.mapUI,true) end
     elseif kind=="purgePublic" then
-        if action.sourceId then self.packPartitions[action.sourceId]=nil; self.packCache[action.sourceId]=nil; self.status="Source derived cache cleared; the Workshop pack remains installed"
+        self.publicAvailability=(self.publicAvailability or 0)+1
+        self.sourceEpoch=(self.sourceEpoch or 0)+1
+        self.scheduler:cancel("snapshot-manifests"); self.scheduler:cancel("snapshot-records"); self.sourceLoading=false
+        if action.sourceId then
+            self.packPartitions[action.sourceId]=nil; self.packCache[action.sourceId]=nil; self.packChecks[action.sourceId]=nil
+            self.status="Source derived cache cleared; the Workshop pack remains installed"
         else
             local result=(self.publicStore or self.storage):purgePublic()
             if result.state=="partial" then self:_error("Cache purge","Some corrupt cache files require manual cleanup") end
             self.packPartitions={}; self.packCache={}; self.packChecks={}
         end
+        for _,source in ipairs(self.sources) do
+            if source.accessStatus=="approved" and (not action.sourceId or source.id==action.sourceId or source.status=="loading") then
+                source.status=not source.enabled and "disabled" or self.packCache[source.id] and "cached" or "cleared"
+                source.reason="Refresh cancelled by cache purge; the Workshop source remains installed"
+                source.stale=nil
+            end
+        end
+        self:_savePublicPacks()
         self.packRoads={}
         for _,partition in pairs(self.packPartitions) do for _,road in ipairs(partition.roads or {}) do self.packRoads[#self.packRoads+1]=road end end
         self.bindingsInput=nil; self.boundPackPartitions=nil; self:_refreshLocationBindings(); self:_mergeRoads()
@@ -1327,12 +1640,12 @@ function App:dispatch(action)
             if preview.kind=="plan" then
                 self:_rememberPlan(); self.plan=preview.value.plan or preview.value
                 self.plan=copy(self.plan); self.plan.id=self:_id("plan"); self.plan.scope=copy(self.scope)
-                self.execution=nil; self:_markPlan(); self:calculate(nil,false)
+                self:_setExecution(nil); self:_markPlan(); self:calculate(nil,false)
             elseif preview.kind=="waypoints" then
                 for _,value in ipairs(preview.value.records or {}) do
                     value=copy(value); value.id="waypoint:"..self:_id("imported"); self.waypoints[#self.waypoints+1]=value
                 end
-                self.dirtyKinds.waypoints=true; self:_privatePartitions(); self:_queueIndex()
+                self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
             else
                 for key,value in pairs(preview.value.values or {}) do
                     local valid,failure=Settings.validate(key,value)
@@ -1367,8 +1680,11 @@ function App:dispatch(action)
     elseif kind=="forgetProfile" then
         if not action.confirm then return false,"Confirm forgetting this private profile" end
         self.selectionEpoch=(self.selectionEpoch or 0)+1; self.pendingSelection=nil
-        for _,key in ipairs({"selection","search","catalog-index","route-calculate","route-preview"}) do self.scheduler:cancel(key) end
-        self.indexBusy=false
+        self.queryEpoch=(self.queryEpoch or 0)+1; self.searchPending=false
+        self.routeRequests={}; self.pendingTrip=nil
+        self:_releaseGraphPriority()
+        for _,key in ipairs({"selection","search","catalog-private","catalog-public","catalog-compose","route-calculate","route-preview"}) do self.scheduler:cancel(key) end
+        self.indexBusy=false; self.catalogLanes=nil
         for _,entry in ipairs(self.scheduler:status().queued) do
             if entry.key:sub(1,14)=="persist:world:" then
                 self.scheduler:cancel(entry.key)
@@ -1412,7 +1728,7 @@ function App:dispatch(action)
             else value.tags=copy(action.tags or {}) end
             self.annotations[entity.id]=value
         end
-        self.dirtyKinds.annotations=true; self:_privatePartitions(); self:_queueIndex()
+        self.dirtyKinds.annotations=true; self:_privatePartitions(true); self:_queueIndex()
     elseif kind=="compareSelection" then
         self.comparison={}
         for _,entity in ipairs(selectedList(self)) do

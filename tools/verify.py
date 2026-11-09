@@ -164,6 +164,12 @@ def main():
                        "--evidence", str(evidence / "native"), "--timeout", "600", "--heap", "1g", *map(str, native)]
             report["checks"].append(run_check("native-engine", command, evidence, 3600))
             report["nativeEngine"] = report["checks"][-1]["status"]
+            report["checks"].append(run_check("builtin-compiler-bounds", [sys.executable,
+                str(ROOT / "tests/native/builtin-snapshots.py"), "--game", str(game),
+                "--evidence", str(evidence / "builtin-compiler-bounds"), "--bounds-only"], evidence, 300))
+            report["checks"].append(run_check("native-workshop-package", [sys.executable,
+                str(ROOT / "tests/native/workshop-package.py"), "--game", str(game), "--archive", str(archive),
+                "--evidence", str(evidence / "native-workshop-package")], evidence, 180))
     current_inputs = input_hashes()
     changed = sorted(name for name in report["inputs"].keys() | current_inputs.keys()
                      if report["inputs"].get(name) != current_inputs.get(name))

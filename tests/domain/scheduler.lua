@@ -104,4 +104,31 @@ check("empty checkpoints preserve progress and an expired deadline still advance
     assert(numeric.step(1).progress==0.5 and numeric.step(1).progress==0.5,"numeric progress remains compatible")
 end)
 
+check("priority changes retain the active coroutine and its shared deadline",function()
+    local now,operations,background,published=0,0,0,false
+    local scheduler=Scheduler.new(function() return now end)
+    local graph=Scheduler.job("graph",30,"same-input",function(pulse)
+        for i=1,40 do operations=operations+1; now=now+0.3; pulse(i/40) end
+        return "graph-ready"
+    end)
+    graph.stepBudget=1000
+    scheduler:submit(graph,function(value,failure) assert(value=="graph-ready" and not failure); published=true end)
+    scheduler:tick(1,1000)
+    assert(operations==4 and not published)
+    local job={key="catalog",priority=5,stepBudget=1000,step=function(_,budget)
+        background=background+1; now=budget.deadline
+        return {done=false}
+    end}
+    scheduler:submit(job)
+    assert(scheduler:prioritize("graph",2) and not scheduler:prioritize("absent",2))
+    scheduler:tick(1,1000)
+    assert(operations==8 and background==0,"Promoted construction resumes its existing coroutine first")
+    assert(scheduler.lastMs<=1.3,"Promotion retains the shared one millisecond frame deadline")
+    scheduler:tick(1,1000); scheduler:tick(1,1000)
+    assert(background==1,"The fourth tick still gives background work its existing opportunity")
+    for _=1,100 do if published then break end; scheduler:tick(1,1000) end
+    assert(published and operations==40,"Promotion publishes without restarting or losing construction")
+    scheduler:shutdown()
+end)
+
 print("PASS "..passed.." deterministic scheduler cases")

@@ -2,9 +2,11 @@ local Json=require "KnoxAtlas/Json"
 local last=0
 local failureSeen
 local Scheduler=require "KnoxAtlas/Scheduler"
+local Catalog=require "KnoxAtlas/Catalog"
+local BuiltinSnapshots=require "KnoxAtlas/BuiltinSnapshots"
 local metrics={}
 local instrumentedApp,watchedSearch,lastTextAt
-local exportState="waiting"
+local exportState="disabled"
 
 local function writeReport(path,value)
     local text,failure=Json.encode(value,{maxBytes=1048576,maxNodes=50000})
@@ -17,26 +19,31 @@ local function instrument(app)
     if instrumentedApp~=app then
         instrumentedApp=app; watchedSearch=nil; lastTextAt=nil
         local submit=app.scheduler.submit
-        app.scheduler.submit=function(scheduler,job,completed)
-            if job.key~="search" then return submit(scheduler,job,completed) end
+        app.scheduler.submit=function(scheduler,job,completed,progressed)
+            if job.key~="search" then return submit(scheduler,job,completed,progressed) end
             local measure={query=app.queryText,startedAtMs=getTimestampMs(),lastTextAtMs=lastTextAt,nativePending=app.nativePending,
                 entities=#app.catalog.ids,backgroundExport=exportState=="running",errors=0}
+            metrics[#metrics+1]=measure
+            if #metrics>24 then table.remove(metrics,1) end
             local step=job.step
-            job.step=function(budget)
-                local result=step(budget)
+            job.step=function(budget,frameBudget)
+                local result=step(budget,frameBudget)
                 if result.result and result.result.rows and #result.result.rows>0 and not measure.firstUsefulAvailableAtMs then measure.firstUsefulAvailableAtMs=getTimestampMs() end
                 return result
             end
             return submit(scheduler,job,function(result,error)
                 if completed then completed(result,error) end
                 measure.finishedAtMs=getTimestampMs(); measure.error=error; measure.errors=error and 1 or 0
-                measure.published=app.results==result; measure.publishedAtMs=measure.published and getTimestampMs() or nil
+                measure.published=app.results==result; measure.publishedAtMs=measure.published and (measure.publishedAtMs or getTimestampMs()) or nil
                 measure.firstId=result and result.rows and result.rows[1] and result.rows[1].id
                 measure.rows=result and #(result.rows or {}); measure.total=result and result.total; measure.unknown=result and result.unknown
                 measure.operations=result and result.operations; measure.examined=result and result.examined; measure.prefilter=result and result.prefilter
-                metrics[#metrics+1]=measure
-                if #metrics>24 then table.remove(metrics,1) end
                 writeReport("AtlasVerify/search-timing.json",metrics)
+            end,function(result,state)
+                if progressed then progressed(result,state) end
+                if result and app.results==result and #(result.rows or {})>0 and not measure.publishedAtMs then
+                    measure.published=true; measure.publishedAtMs=getTimestampMs(); measure.firstId=result.rows[1].id
+                end
             end)
         end
     end
@@ -121,6 +128,10 @@ local function snapshot()
     if not app then return {initialized=false,errors=KnoxAtlas.errors} end
     local view=app:view()
     local plan=view.plan
+    local base=app.packPartitions.pz_base_42_21
+    local builtin=base and BuiltinSnapshots.lookup(base.manifest)
+    local prepared=base and BuiltinSnapshots.preparedCatalog(base,
+        {metadataMiB=app.settings["storage.ramMiB"],textBytes=app.settings["search.maxFieldBytes"]})
     local memory={}
     for _,record in ipairs(view.memory.records or {}) do
         if #memory>=32 then break end
@@ -130,6 +141,10 @@ local function snapshot()
         mode=view.mode,clock=view.clock,scope=app.scope,position=view.map.position,vehicle=app.telemetry and app.telemetry.vehicle,
         fps=type(getAverageFPS)=="function" and getAverageFPS() or nil,
         catalog={entityCount=#app.catalog.ids,coverage=app.catalog.coverage,resources=app.catalog.resources,textComplete=app.catalog.postings.text and app.catalog.postings.text.complete},
+        preparedBase=base and {available=prepared~=nil,signature=base.signature,fingerprint=Catalog.partitionSignature(base),
+            manifest=base.manifest,coverage=base.coverage,records=#base.records,relations=#base.relations,
+            rawRecords=builtin and base.records==builtin.records,rawRelations=builtin and base.relations==builtin.relations,
+            savedConfig=app.sourceConfig.pz_base_42_21},
         queryMetrics=metrics,exportState=exportState,searchUI=watchedSearch and {focused=watchedSearch:isFocused(),text=watchedSearch:getText()},
         riskBindings={cellTiles=app.bridge:riskCellTiles(),staticAtPlayer=view.map.position and app.bridge:staticPopulationAt(view.map.position.x,view.map.position.y,view.map.position.z)},
         results={total=view.results.total,unknown=view.results.unknown,error=view.results.error,partial=view.results.partial,

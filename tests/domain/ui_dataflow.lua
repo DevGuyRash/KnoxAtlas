@@ -57,6 +57,59 @@ local function activate(work,title,changes)
     error("dialog action unavailable "..title)
 end
 
+test("a name-only inspector edit preserves the authored hidden waypoint",function()
+    local authored={id="waypoint:camp",kind="waypoint",name="Night camp",note="Native GUI creation before native extraction finishes",
+        point={x=10614.5,y=9813.25,z=2},tags={"fuel","overnight"},collection="Supply runs",visible=false,
+        properties={note="Older indexed note",tags={"older"}}}
+    local view={waypoints={{id="waypoint:other",name="Other",note="Other note"},authored},map={position={x=1,y=2,z=0}},
+        inspector={kind="entity",entity={id="waypoint:camp",kind="waypoint",name="Older indexed name",point={x=10,y=20,z=0},
+            properties={note="Older indexed note",tags={"older"}}}}}
+    local work,app=workspace(view)
+    work.browser=function(self,title,rows,action) self.pick=action end
+    work:inspectorActions(); work.pick({id="editWaypoint"})
+    assert(work.dialog.title=="Edit waypoint" and field(work,"name").value=="Night camp")
+    assert(field(work,"note").value=="Native GUI creation before native extraction finishes" and field(work,"tags").value=="fuel,overnight")
+    assert(field(work,"collection").value=="Supply runs" and field(work,"visible").value==false)
+    assert(field(work,"x").value==10614.5 and field(work,"y").value==9813.25 and field(work,"z").value==2)
+    activate(work,"Save waypoint",{name="Renamed night camp"})
+    local saved=app.action
+    assert(saved.type=="editWaypoint" and saved.id=="waypoint:camp" and saved.name=="Renamed night camp")
+    assert(saved.note=="Native GUI creation before native extraction finishes" and #saved.tags==2 and saved.tags[1]=="fuel" and saved.tags[2]=="overnight")
+    assert(saved.collection=="Supply runs" and saved.visible==false)
+    assert(saved.point.x==10614.5 and saved.point.y==9813.25 and saved.point.z==2,"a name-only edit must retain the authored coordinates")
+    assert(authored.name=="Night camp" and authored.note=="Native GUI creation before native extraction finishes" and authored.visible==false,"opening and submitting the form must not mutate the view record")
+    app.action=nil
+    work:inspectorActions(); work.pick({id="editWaypoint"}); activate(work,"Cancel",{name="Discarded name",note="Discarded note",visible=true})
+    assert(app.action==nil and authored.name=="Night camp" and authored.visible==false,"cancelling an edit must dispatch nothing and retain the authored record")
+end)
+
+test("normalized-only waypoint callers retain indexed notes and tags without inventing a folder",function()
+    local work,app=workspace({waypoints={{id="waypoint:other",note="Unrelated"}}})
+    work:waypoint({id="waypoint:indexed",kind="waypoint",name="Indexed camp",point={x=50,y=60,z=1},
+        properties={note="Read from the catalog",tags={"medical","quiet"},collection="Not an authored folder"}})
+    assert(field(work,"note").value=="Read from the catalog" and field(work,"tags").value=="medical,quiet")
+    assert(field(work,"collection").value=="","a catalog property is not an authored folder")
+    activate(work,"Save waypoint",{name="Renamed indexed camp"})
+    assert(app.action.type=="editWaypoint" and app.action.id=="waypoint:indexed" and app.action.note=="Read from the catalog")
+    assert(#app.action.tags==2 and app.action.tags[1]=="medical" and app.action.tags[2]=="quiet" and app.action.collection=="")
+end)
+
+test("new waypoints keep private creation defaults and cancellation dispatches nothing",function()
+    local work,app=workspace({map={position={x=100.5,y=200.25,z=3}},waypoints={{id="waypoint:existing",name="Existing",note="Private",tags={"old"},collection="Old folder",visible=false}}})
+    work:waypoint()
+    assert(work.dialog.title=="Add waypoint" and field(work,"name").value=="" and field(work,"note").value=="")
+    assert(field(work,"tags").value=="" and field(work,"collection").value=="" and field(work,"visible").value==true)
+    assert(field(work,"x").value==100.5 and field(work,"y").value==200.25 and field(work,"z").value==3)
+    activate(work,"Cancel",{name="Discarded waypoint"})
+    assert(app.action==nil,"cancelling creation must not add a waypoint")
+    work:waypoint(nil,{x=300.5,y=400.25})
+    assert(field(work,"x").value==300.5 and field(work,"y").value==400.25 and field(work,"z").value==0)
+    activate(work,"Save waypoint",{name="New supply stop"})
+    assert(app.action.type=="addWaypoint" and app.action.id==nil and app.action.name=="New supply stop")
+    assert(app.action.note=="" and #app.action.tags==0 and app.action.collection=="" and app.action.visible==true)
+    assert(app.action.point.x==300.5 and app.action.point.y==400.25 and app.action.point.z==0)
+end)
+
 test("a native unknown-level street remains bindable after selecting a section",function()
     local points={{x=0,y=0},{x=100,y=0}}
     local graph=finish(Routing.graphJob({{id="road",sourceId="native",mapSignature="map",points=points}}))
@@ -257,6 +310,16 @@ function Element:getChildren() return self.children end
 function Element:setVisible(value) self.visible=value end
 function Element:isReallyVisible() return self.visible~=false end
 function Element:initialise() end
+function Element:render() end
+function Element:unfocus() self.focused=false end
+function Element:focus() self.focused=true end
+function Element:setClearButton() end
+function Element:addScrollBars() end
+function Element:setScrollChildren() end
+function Element:setScrollHeight(value) self.scrollHeight=value end
+function Element:getScrollHeight() return self.scrollHeight or self.height end
+function Element:getYScroll() return self.scroll or 0 end
+function Element:setYScroll(value) self.scroll=value end
 function Element:setWantKeyEvents() end
 function Element:setWantMouseEvents() end
 function Element:autoGenerateJoypadButtonsLists() end
@@ -275,6 +338,20 @@ end
 ISButton={new=function(_,x,y,w,h,title,target,callback)
     local control=element(x,y,w,h); control.title=title; control.target=target; control.onclick=callback
     control.forceClick=function(self) return self.onclick(self.target,self) end
+    return control
+end}
+ISLabel={new=function(_,x,y,h,text)
+    local control=element(x,y,100,h); control.name=text; return control
+end}
+ISTextEntryBox={new=function(_,text,x,y,w,h)
+    local control=element(x,y,w,h); control.text=text
+    control.getText=function(self) return self.text end
+    control.setText=function(self,value) self.text=value end
+    return control
+end}
+ISComboBox={new=function(_,x,y,w,h)
+    local control=element(x,y,w,h); control.options={}; control.selected=1
+    control.addOption=function(self,value) self.options[#self.options+1]=value end
     return control
 end}
 Joypad={BButton=1,YButton=2}
@@ -421,6 +498,94 @@ local function renderableWorkspace(view)
     work.guidanceButtons=controls({98,84,84,110}); work.muteButton=work.guidanceButtons[3]
     return work
 end
+
+local function formWorkspace(view)
+    local work,app=renderableWorkspace(view)
+    work.form=Workspace.form; work.width=400; work.height=360; work.children={}; work.status=""
+    return work,work.app
+end
+
+local function renderedFeedback(sheet)
+    local drawn={}
+    sheet.drawText=function(_,text,x,y,r,g,b,a,font) drawn[#drawn+1]={text=text,x=x,y=y,font=font} end
+    sheet:render()
+    return drawn
+end
+
+test("rejected waypoint values and inline feedback survive unrelated view updates",function()
+    local view={status="A trip is pending",map={position={x=100,y=200,z=0}},settings={values=Settings.defaults()}}
+    local work,app=formWorkspace(view)
+    local created={}
+    app.dispatch=function(_,action)
+        assert(#renderedFeedback(work.sheet)==0,"retry must clear the previous error before invoking the action")
+        if action.point.z==100 then return false,"Enter finite world coordinates and a floor from -32 to 64" end
+        created[#created+1]=action
+        return true
+    end
+    work:waypoint()
+    local sheet=work.sheet
+    local entered={name="Roof camp",note="Keep the entered note",x="10614.5",y="9813.25",z="100",tags="fuel,overnight",collection="Supply runs"}
+    for key,value in pairs(entered) do sheet.controls[key].control:setText(value) end
+    sheet.body:setYScroll(-90)
+    sheet.actionButtons[1]:forceClick()
+    assert(work.sheet==sheet and #created==0,"a rejected waypoint must keep the original form open without creating a record")
+    local drawn=renderedFeedback(sheet)
+    assert(#drawn==2 and drawn[1].text.." "..drawn[2].text=="Enter finite world coordinates and a floor from -32 to 64")
+    assert(drawn[1].y>=sheet.body.y+sheet.body.height and drawn[2].y+16<sheet.actionButtons[1].y,"inline feedback must fit between the scroll body and actions")
+    assert(sheet.body.height>0 and sheet.body:getScrollHeight()>sheet.body.height,"a short form must retain a usable scroll viewport")
+    work:sync()
+    assert(work.status=="A trip is pending" and work.sheet==sheet and #renderedFeedback(sheet)==2,"routine view status cannot erase the form error")
+    for key,value in pairs(entered) do assert(sheet.controls[key].control:getText()==value,"validation must retain the entered "..key) end
+    assert(sheet.body:getYScroll()==-90,"validation and view refresh cannot reset the player's scroll position")
+    sheet.controls.z.control:setText("2")
+    sheet.actionButtons[1]:forceClick()
+    assert(work.sheet==nil and sheet.visible==false and #created==1 and created[1].point.z==2 and created[1].name=="Roof camp","a corrected retry must create exactly one waypoint and close the form")
+    work:waypoint()
+    assert(#renderedFeedback(work.sheet)==0,"a new form must not inherit the previous error")
+    work:closeSheet()
+end)
+
+test("local validation stays visible on repeated retries and cancel discards its feedback",function()
+    local work,app=formWorkspace({map={position={x=100,y=200,z=0}}})
+    local calls=0
+    app.dispatch=function() calls=calls+1; return true end
+    work:waypoint()
+    local sheet=work.sheet
+    sheet.controls.name.control:setText("Keep my name")
+    sheet.controls.x.control:setText("")
+    for _=1,2 do
+        sheet.actionButtons[1]:forceClick()
+        local drawn=renderedFeedback(sheet)
+        assert(work.sheet==sheet and #drawn==1 and drawn[1].text=="Enter valid coordinates.","a local rejection must render even when it repeats the same status text")
+        assert(sheet.controls.name.control:getText()=="Keep my name" and sheet.controls.x.control:getText()=="" and calls==0)
+    end
+    sheet.actionButtons[2]:forceClick()
+    assert(work.sheet==nil and sheet.visible==false and calls==0,"Cancel must close the rejected form without dispatching")
+    work:waypoint()
+    assert(#renderedFeedback(work.sheet)==0,"cancelled validation cannot leak into the next form")
+    work:closeSheet()
+end)
+
+test("returned errors render locally and replaced sheets cannot receive old action feedback",function()
+    local work=formWorkspace({})
+    work.status="Background work is pending"
+    work:form("First",{},{{label="Try",run=function() return false,"Choose a destination before saving." end}})
+    local sheet=work.sheet
+    sheet.actionButtons[1]:forceClick()
+    local drawn=renderedFeedback(sheet)
+    assert(#drawn==1 and drawn[1].text=="Choose a destination before saving." and work.status=="Background work is pending")
+    for _,result in ipairs({false,true}) do
+        work:form("Original",{},{{label="Continue",run=function()
+            work:form("Replacement",{},{{label="Close",run=function() end}})
+            return result,"An error belonging to the original form."
+        end}})
+        local original=work.sheet
+        original.actionButtons[1]:forceClick()
+        assert(work.sheet~=original and work.sheet~=nil and original.visible==false,"opening another sheet must retain that replacement for either action result")
+        assert(#renderedFeedback(work.sheet)==0,"an old action cannot paint its error onto a replacement sheet")
+    end
+    work:closeSheet()
+end)
 
 test("inspector controls fit at 250 pixels and width changes apply on the next view update",function()
     local view={mode="Plan",plan={name="Fixture",stops={},roads={}},settings={values=Settings.defaults()}}

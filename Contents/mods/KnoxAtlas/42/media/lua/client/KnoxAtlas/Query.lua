@@ -44,7 +44,7 @@ local function lex(text)
     local tokens, position = {}, 1
     local function token(kind, value, start, extra)
         tokens[#tokens + 1] = {kind=kind, value=value, position=start, flags=extra}
-        if #tokens > 2048 then error({message="Query exceeds the token limit"}, 0) end
+        if #tokens > 2048 then JobBoundary.fail("Query exceeds the token limit") end
     end
     while position <= #text do
         local char, start = text:sub(position, position), position
@@ -61,12 +61,12 @@ local function lex(text)
                     if char == "" then break end
                     position = position + 1
                     local escapes = {n="\n", r="\r", t="\t", ['\\']='\\', ['"']='"', ["'"]="'"}
-                    if not escapes[char] then error({message="Unsupported string escape at byte " .. (position - 1)}, 0) end
+                    if not escapes[char] then JobBoundary.fail("Unsupported string escape at byte " .. (position - 1)) end
                     char = escapes[char]
                 end
                 value[#value + 1] = char
             end
-            if not closed then error({message="Unclosed string at byte " .. start}, 0) end
+            if not closed then JobBoundary.fail("Unclosed string at byte " .. start) end
             token("string", table.concat(value), start)
         elseif char == "/" then
             position = position + 1
@@ -83,7 +83,7 @@ local function lex(text)
                     parts[#parts + 1] = char
                 end
             end
-            if not closed then error({message="Unclosed /regex/ at byte " .. start}, 0) end
+            if not closed then JobBoundary.fail("Unclosed /regex/ at byte " .. start) end
             local flagStart = position
             while text:sub(position, position):match("^[A-Za-z]$") do position = position + 1 end
             token("regex", table.concat(parts), start, text:sub(flagStart, position - 1))
@@ -94,13 +94,13 @@ local function lex(text)
             if text:sub(position, position) == "=" or char == "<" and text:sub(position, position) == ">" then
                 value = value .. text:sub(position, position); position = position + 1
             end
-            if value == "!" then error({message="Use NOT or != at byte " .. start}, 0) end
+            if value == "!" then JobBoundary.fail("Use NOT or != at byte " .. start) end
             if value == "==" then value = "=" elseif value == "<>" then value = "!=" end
             token("operator", value, start)
         else
             while position <= #text and not text:sub(position, position):match('[%s(),=<>!"\'/]') do position = position + 1 end
             local value = text:sub(start, position - 1)
-            if value == "" then error({message="Unexpected character at byte " .. position}, 0) end
+            if value == "" then JobBoundary.fail("Unexpected character at byte " .. position) end
             local number = tonumber(value)
             local compactNumber,compactUnit
             if not number then
@@ -124,8 +124,9 @@ end
 function Query.parse(text)
     if type(text) ~= "string" then return nil, "Query must be text" end
     if #text > 8192 then return nil, "Query exceeds the 8192-byte limit" end
-    local ok, tokens = pcall(lex, text)
-    if not ok then return nil, type(tokens) == "table" and tokens.message or "Could not read query" end
+    local reader = JobBoundary.create(function() return lex(text) end)
+    local ok, tokens = JobBoundary.resume(reader)
+    if not ok then return nil, coroutine.status(reader) == "suspended" and tokens or "Could not read query" end
     local advanced = false
     for i = 1, #tokens do
         local value = tokens[i]
@@ -140,7 +141,7 @@ function Query.parse(text)
     local position, depth, nodes = 1, 0, 0
     local function current() return tokens[position] end
     local function keyword(value) return current().kind == "word" and string.upper(current().value) == value end
-    local function fail(message) error({message=message .. " at byte " .. current().position}, 0) end
+    local function fail(message) JobBoundary.fail(message .. " at byte " .. current().position) end
     local function take(kind)
         local value = current()
         if value.kind ~= kind then fail("Expected " .. kind) end
@@ -259,8 +260,9 @@ function Query.parse(text)
         if #children == 1 then return children[1] end
         return node({type="or", children=children})
     end
-    local success, ast = pcall(expression)
-    if not success then return nil, type(ast) == "table" and ast.message or "Could not parse query" end
+    local parser = JobBoundary.create(expression)
+    local success, ast = JobBoundary.resume(parser)
+    if not success then return nil, coroutine.status(parser) == "suspended" and ast or "Could not parse query" end
     if current().kind ~= "end" then return nil, "Unexpected token at byte " .. current().position .. "; use AND or OR between expressions" end
     return ast
 end

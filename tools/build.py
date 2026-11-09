@@ -6,13 +6,23 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def build(output):
+    preview = (ROOT / "preview.png").read_bytes()
+    if len(preview) < 33 or preview[:8] != b"\x89PNG\r\n\x1a\n" or preview[12:16] != b"IHDR":
+        raise ValueError("A valid Steam Workshop preview.png is required")
+    width, height, depth, color, compression, filtering, interlaced = struct.unpack(">IIBBBBB", preview[16:29])
+    if len(preview) > 1024000 or width != height or width not in (256, 512) or depth != 8 \
+            or color not in (2, 6) or compression != 0 or filtering != 0 or interlaced != 0:
+        raise ValueError("Steam Workshop preview must be a noninterlaced 256 or 512 pixel RGB or RGBA 8-bit PNG")
+    subprocess.run([sys.executable, str(ROOT / "tools/build_builtin_snapshots.py"), "--check"], check=True)
     mod = ROOT / "Contents/mods/KnoxAtlas"
     info = dict(line.split("=", 1) for line in (mod / "42/mod.info").read_text().splitlines() if "=" in line)
     if info.get("id") != "KnoxAtlas" or info.get("require"):

@@ -69,7 +69,7 @@ function Regex.compile(pattern, flags, suppliedLimits)
     end
     local position, depth = 1, 0
     local function fail(message)
-        error({message=message .. " at byte " .. position}, 0)
+        JobBoundary.fail(message .. " at byte " .. position)
     end
     local function peek() return pattern:sub(position, position) end
     local function escape(inClass)
@@ -201,8 +201,9 @@ function Regex.compile(pattern, flags, suppliedLimits)
         if #nodes == 1 then return nodes[1] end
         return {type="alternate", children=nodes}
     end
-    local ok, ast = pcall(expression)
-    if not ok then return nil, type(ast) == "table" and ast.message or "Could not parse regex" end
+    local parser = JobBoundary.create(expression)
+    local ok, ast = JobBoundary.resume(parser)
+    if not ok then return nil, coroutine.status(parser) == "suspended" and ast or "Could not parse regex" end
     if position <= #pattern then return nil, "Unexpected ')' at byte " .. position end
     local states = {}
     local function emit(state)
@@ -271,8 +272,9 @@ function Regex.compile(pattern, flags, suppliedLimits)
         local index = emit(state)
         return {start=index, outputs={{index, "out"}}}
     end
-    local built, fragment = pcall(compile, ast)
-    if not built then return nil, type(fragment) == "table" and fragment.message or "Could not compile regex" end
+    local compiler = JobBoundary.create(function() return compile(ast) end)
+    local built, fragment = JobBoundary.resume(compiler)
+    if not built then return nil, coroutine.status(compiler) == "suspended" and fragment or "Could not compile regex" end
     if #states >= limits.maxStates then return nil, "Compiled regex exceeds the state limit" end
     local accept = emit({op="match"})
     patch(fragment.outputs, accept)

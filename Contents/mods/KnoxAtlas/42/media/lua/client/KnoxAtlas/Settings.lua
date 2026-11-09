@@ -32,7 +32,7 @@ number("Map","map.inspectorWidth","Inspector width",330,250,520,"pixels",{advanc
 add("Map","map.minimapMarkers","Show markers on native minimap",true,"boolean")
 add("Map","map.minimapRoute","Show route on native minimap",true,"boolean")
 add("Map","map.reducedMotion","Reduce animation",true,"boolean",{description="Atlas uses instant junction zoom and does not animate panel transitions."})
-number("Search","search.debounceMs","Search delay",90,0,1500,"milliseconds")
+number("Search","search.debounceMs","Search delay",50,0,1500,"milliseconds")
 add("Search","search.fuzzy","Use fuzzy names",true,"boolean")
 add("Search","search.aliases","Search aliases",true,"boolean")
 enum("Search","search.scope","Default match scope","entity",{"entity","container","room","building","area","route"})
