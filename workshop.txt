@@ -1,0 +1,6 @@
+version=1
+id=
+title=KnoxAtlas
+description=Standalone client atlas for Project Zomboid. Development build; see README for tested scope.
+tags=Build 42;Interface;Map
+visibility=private
