@@ -540,7 +540,7 @@ end
 function App:_queryScope(value,ast,reviewMap)
     if value~=nil and (not Json.isDataTable(value) or Json.isArray(value)) then return nil,"Invalid search scope" end
     local scope=copy(value or {kind=self.settings["search.scope"] or "entity"})
-    scope.kind=scope.kind or "entity"
+    if scope.kind==nil then scope.kind="entity" end
     if not ({entity=true,container=true,room=true,building=true,area=true,route=true})[scope.kind] then return nil,"Invalid search scope" end
     if scope.floor~=nil and (type(scope.floor)~="number" or scope.floor%1~=0 or scope.floor < -32 or scope.floor>64) then return nil,"Choose a floor from -32 to 64" end
     if scope.kind=="area" or queryUsesArea(ast) or scope.area~=nil then
@@ -548,9 +548,11 @@ function App:_queryScope(value,ast,reviewMap)
         local area=scope.area or {}
         local live=self.telemetry and self.telemetry.position
         if not live then live=(self.bridge:telemetry() or {}).position end
-        local center=area.center or live
+        local center=area.center
+        if center==nil then center=live end
         if not Json.isDataTable(center) or Json.isArray(center) then return nil,"Choose a nearby area center or wait for the current position" end
-        center=copy(center);center.z=center.z or scope.floor or live and live.z
+        center=copy(center)
+        if center.z==nil then center.z=scope.floor;if center.z==nil and live then center.z=live.z end end
         for _,key in ipairs({"x","y"}) do
             local number=center[key]
             if type(number)~="number" or number~=number or math.abs(number)>10000000 then return nil,"Nearby center requires finite world-tile coordinates" end
@@ -576,10 +578,12 @@ function App:_queryApplicability()
         local manifest=source.manifest or {}
         local enabled=source.enabled==true
         if config.enabled~=nil then enabled=config.enabled==true and (source.localData==true or self.settings["providers.enabled"]==true) end
-        sources[source.id]={enabled=enabled,accessStatus=source.accessStatus,
-            domains=effective and effective.config.domains,regions=effective and effective.config.regions,
-            fieldPrecedence=effective and effective.fieldPrecedence,compatibility=copy(manifest.compatibility),
-            availableDomains=copy(source.availableDomains),knownRegions=copy(source.knownRegions)}
+        if enabled then
+            sources[source.id]={enabled=true,accessStatus=source.accessStatus,
+                domains=effective and effective.config.domains,regions=effective and effective.config.regions,
+                fieldPrecedence=effective and effective.fieldPrecedence,compatibility=copy(manifest.compatibility),
+                availableDomains=copy(source.availableDomains),knownRegions=copy(source.knownRegions)}
+        end
     end
     return {schema=1,world=self.scope.world,generation=self.scope.generation,profile=self.scope.id,
         maps=self.scope.maps,mods=self.scope.mods,rules=self.scope.rules,build=self.bridge.build,
@@ -587,6 +591,7 @@ function App:_queryApplicability()
 end
 
 function App:loadSavedQuery(id)
+    if self.erasingProfile or self.purgeFailed then return false,"Private profile erasure must finish before loading a saved search" end
     local saved
     for _,row in ipairs(self.searches) do if row.id==id then saved=row;break end end
     if not saved then return false,"Saved search is unavailable" end
@@ -1713,6 +1718,7 @@ function App:_finishProfileErasure()
     if self.travel then self.travel:reset() end
     if self.risk then self.risk:reset() end
     self.waypoints={}; self.waypointRevision=self.waypointRevision+1; self.annotations={}; self.library={}; self.plan=nil; self.collections={}; self.searches={}
+    self.savedQueryPreview=nil;self._savedQueryStaging=nil
     for id,record in pairs(self.recovery) do if record.store==self.storage or id:sub(1,7)=="import:" then self.recovery[id]=nil end end
     self.sourceConfig={}; self.prefs.world={}; self.prefs.session={}; self.selected={};self.selectedContexts={};self.selectedRows={}; self.selectionOrder={}; self.shownIds={}
     self.inspector=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.reminders=nil; self.resultRowsById={}
@@ -2593,6 +2599,7 @@ function App:dispatch(action)
         self:_releaseGraphPriority()
         for _,key in ipairs({"selection","selection-details","query-page","search","catalog-private","catalog-public","catalog-compose","route-calculate","route-preview","import-stage","private-snapshot"}) do self.scheduler:cancel(key) end
         self.importPreview=nil; self._importStaging=nil
+        self.savedQueryPreview=nil;self._savedQueryStaging=nil
         self.indexBusy=false; self.catalogLanes=nil
         for _,entry in ipairs(self.scheduler:status().queued) do
             if entry.key:sub(1,14)=="persist:world:" then

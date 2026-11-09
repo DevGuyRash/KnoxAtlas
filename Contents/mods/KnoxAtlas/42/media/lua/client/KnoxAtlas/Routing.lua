@@ -565,7 +565,8 @@ function Routing.validatePlan(plan,checkpoint)
         if s.label~=nil and not text(checkpoint,s.label,256) or s.note~=nil and not text(checkpoint,s.note,8192) or not tags(checkpoint,s.tags)
             or s.targetId~=nil and not identifier(checkpoint,s.targetId) then return nil,'Invalid stop metadata' end
         if s.optional~=nil and type(s.optional)~='boolean' or s.locked~=nil and type(s.locked)~='boolean'
-            or s.originReturn~=nil and type(s.originReturn)~='boolean' or s.priority~=nil and not finite(s.priority) then return nil,'Invalid stop state' end
+            or s.originReturn~=nil and type(s.originReturn)~='boolean' then return nil,'Invalid stop state' end
+        if s.priority~=nil and (not finite(s.priority) or s.priority%1~=0 or s.priority<0 or s.priority>100) then return nil,'Stop priority must be an integer from 0 to 100' end
         if s.durationSeconds~=nil and (not finite(s.durationSeconds) or s.durationSeconds<0) then return nil,'Invalid stop duration' end
         ids[s.id]=i
     end
@@ -1676,6 +1677,13 @@ function Routing.calculateJob(graph,plan,context,editScope,previous)
     end)
 end
 
+local function stopPriorityScore(stops)
+    local total=0
+    for index,stop in ipairs(stops) do if not stop.skipped then total=total+index*(stop.priority or 0) end end
+    return total
+end
+local priorityPolicy='The bounded Optimize heuristic compares the sum of priority times stop position before route cost. Higher priorities prefer earlier visits. Locks, dependencies and hard feasibility remain required. Manual order changes only when the preview is applied.'
+
 function Routing.optimizeJob(graph,plan,context)
     plan=copy(plan); local supplied=context or {}; context={}; for k,v in pairs(supplied) do context[k]=v end; context.suppressAlternatives=true
     local bestCancelled={plan=plan,feasible=nil,exactness='unchanged',cancelled=true,originalOrder=copy(plan.stops)}
@@ -1688,6 +1696,8 @@ function Routing.optimizeJob(graph,plan,context)
             while true do local state=task.step(1); if state.done then if state.error then JobBoundary.fail(state.error) end; return state.result end; work() end
         end
         local bestPlan=plan; local best=calculate(plan); local attempts=0
+        local bestPriority=stopPriorityScore(bestPlan.stops)
+        best.priorityScore=bestPriority;best.priorityPolicy=priorityPolicy
         if best.feasible then bestCancelled={plan=copy(bestPlan),calculation=copy(best),feasible=true,exactness='heuristic_relocation',cancelled=true,originalOrder=copy(plan.stops)} end
         if not best.feasible then return {plan=plan,calculation=best,feasible=false,conflicts=best.conflicts,exactness='heuristic',originalOrder=copy(plan.stops)} end
         local maxStops=(plan.settings or {}).maxOptimizeStops or 40
@@ -1733,9 +1743,14 @@ function Routing.optimizeJob(graph,plan,context)
                             local moved=table.remove(candidate.stops,i); table.insert(candidate.stops,j,moved)
                             local ok=Routing.validatePlan(candidate,work)
                             if ok then
-                                attempts=attempts+1; local estimate=score(candidate)
-                                local result=estimate<bestScore and calculate(candidate) or nil
-                                if result and result.feasible and result.cost<best.cost-EPS then bestScore=estimate; bestPlan,best=candidate,result; improved=true; bestCancelled={plan=copy(bestPlan),calculation=copy(best),feasible=true,exactness='heuristic_relocation',cancelled=true,originalOrder=copy(plan.stops)} end
+                                attempts=attempts+1; local candidatePriority=stopPriorityScore(candidate.stops);local estimate=score(candidate)
+                                local preferred=candidatePriority<bestPriority or candidatePriority==bestPriority and estimate<bestScore
+                                local result=preferred and calculate(candidate) or nil
+                                if result and result.feasible and (candidatePriority<bestPriority or candidatePriority==bestPriority and result.cost<best.cost-EPS) then
+                                    bestScore,bestPriority=estimate,candidatePriority;bestPlan,best=candidate,result;improved=true
+                                    best.priorityScore=bestPriority;best.priorityPolicy=priorityPolicy
+                                    bestCancelled={plan=copy(bestPlan),calculation=copy(best),feasible=true,exactness='heuristic_relocation',cancelled=true,originalOrder=copy(plan.stops)}
+                                end
                             end
                         end
                     end
@@ -1746,7 +1761,7 @@ function Routing.optimizeJob(graph,plan,context)
         end
         bestPlan.revision=plan.revision+1
         best.planRevision=bestPlan.revision
-        return {plan=bestPlan,calculation=best,feasible=true,exactness='heuristic_relocation',provenOptimal=false,attempts=attempts,originalOrder=copy(plan.stops),constraintsPreserved=true,arcSearches=arcSearches,arcCostCache='directed graph costs without incoming boundary state; heuristic ranking only, every accepted itinerary fully validated'}
+        return {plan=bestPlan,calculation=best,feasible=true,exactness='heuristic_relocation',provenOptimal=false,attempts=attempts,originalOrder=copy(plan.stops),priorityScore=bestPriority,priorityPolicy=priorityPolicy,label='Heuristic stop order. Higher priorities prefer earlier visits; route cost breaks equal priority scores.',constraintsPreserved=true,arcSearches=arcSearches,arcCostCache='directed graph costs without incoming boundary state; heuristic ranking only, every accepted itinerary fully validated'}
     end,function() return bestCancelled end)
 end
 

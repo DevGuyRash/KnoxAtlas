@@ -71,7 +71,8 @@ equal(settle(app).results.total,0,"A distant member cannot satisfy the small nea
 action(app,{type="query",text='ALL(name = Near, name = Far) WITHIN area',scope={kind="area"}})
 equal(settle(app).results.total,1);equal(app.queryScope.area.radius,100);equal(app.queryScope.area.center.x,0)
 local previousScope=app.queryScope
-for _,scope in ipairs({{kind="area",area={radius=-1}},{kind="area",area={center={x=0/0,y=0,z=0},radius=10}},
+for _,scope in ipairs({{kind="area",area={radius=-1}},{kind=false},{kind="area",area={center=false}},
+    {kind="area",area={center={x=0,y=0,z=false}}},{kind="area",area={center={x=0/0,y=0,z=0},radius=10}},
     {kind="area",area={center={x=0,y=0,z=0,mapId="other-map"},radius=10}},{kind="invented"}}) do
     local ok,error=app:dispatch({type="query",text="Near",scope=scope});equal(ok,false);assert(error);equal(app.queryScope,previousScope)
 end
@@ -108,6 +109,7 @@ assert(#restored.savedQueryPreview.warnings>0);action(restored,{type="cancelSave
 local original=restored.searches[1]
 restored.sources={{id="alpha",enabled=true,accessStatus="approved",availableDomains={"labels"},knownRegions={"north"},manifest={datasetVersion="v1",compatibility={maps={"fixture-map"}}}}}
 restored.sourceConfig.alpha={enabled=true,regions={"north"}}
+restored.settings["providers.enabled"]=true
 action(restored,{type="saveQuery",name="Source scoped",text="Near",scope={kind="entity"}})
 local sourceSaved=restored.searches[#restored.searches]
 restored.sources[1].manifest.datasetVersion="v2"
@@ -115,7 +117,13 @@ action(restored,{type="loadSavedQuery",id=sourceSaved.id});equal(restored.savedQ
 restored.sourceConfig.alpha.regions={"south"}
 action(restored,{type="loadSavedQuery",id=sourceSaved.id});assert(restored.savedQueryPreview.requiresConfirmation)
 assert(restored.savedQueryPreview.warnings[1]:find("sourcePolicy",1,true))
-print("PASS legacy saved queries warn conservatively and source region changes warn without ordinary revision churn")
+action(restored,{type="cancelSavedQuery"})
+restored.sourceConfig.alpha.enabled=false
+action(restored,{type="saveQuery",name="Disabled source",text="Near",scope={kind="entity"}})
+local disabledSaved=restored.searches[#restored.searches]
+restored.sourceConfig.alpha.regions={"elsewhere"};restored.sources[1].knownRegions={"elsewhere"}
+action(restored,{type="loadSavedQuery",id=disabledSaved.id});equal(restored.savedQueryPreview,nil)
+print("PASS legacy saved queries warn conservatively and active source policies warn without disabled-source or ordinary revision churn")
 action(restored,{type="cancelSavedQuery"})
 restored.scope.maps="changed-map";restored.scope.world="changed-world"
 action(restored,{type="loadSavedQuery",id=original.id})
@@ -125,4 +133,39 @@ equal(restored.savedQueryPreview.scope.area.center.x,0);assert(#restored.savedQu
 action(restored,{type="confirmSavedQuery",id=original.id})
 equal(restored.queryScope.area.center.mapId,"changed-map");equal(Query.format(restored.queryAst),savedText)
 print("PASS saved nearby search explicitly previews world and map changes before coordinates are reused")
+local erased,erasureBridge=fixture();settle(erased)
+action(erased,{type="saveQuery",name="PRIVATE SEARCH NAME",text='name = "PRIVATE SEARCH EXPRESSION"',scope={kind="entity"}})
+local erasedId=erased.searches[1].id
+erased.scope.rules="changed-for-preview"
+action(erased,{type="loadSavedQuery",id=erasedId});assert(erased.savedQueryPreview)
+action(erased,{type="forgetProfile",confirm=true})
+equal(erased.savedQueryPreview,nil);equal(erased._savedQueryStaging,nil)
+for _,kind in ipairs({"confirmSavedQuery","cancelSavedQuery","loadSavedQuery"}) do
+    equal(erased:dispatch({type=kind,id=erasedId}),false,"Saved query actions are fenced while erasure is pending")
+end
+equal(erased:loadSavedQuery(erasedId),false)
+settle(erased);equal(#erased.searches,0);equal(erased.savedQueryPreview,nil);equal(erased._savedQueryStaging,nil)
+equal(erased:dispatch({type="confirmSavedQuery",id=erasedId}),false)
+local restarted=App.new(erasureBridge,erased.storage,{});settle(restarted)
+equal(#restarted.searches,0);equal(restarted.savedQueryPreview,nil)
+print("PASS forgetting a private profile clears saved query previews immediately and prevents stale confirmation after restart")
+
+local app,bridge=fixture();settle(app)
+function bridge:mapJob() return done("local-roads",{roads={sourceRoad},roadsById={[sourceRoad.id]=sourceRoad},spatial={cellSize=100,cells={}},coverage={state="fixture"}}) end
+app:attachMap({width=100,height=100});settle(app)
+action(app,{type="createPlan",targets={{id="low",point=point(10),approach=point(10)},{id="high",point=point(80),approach=point(80)}},origin={mode="fixed",point=point(0)},objective="shortest"});settle(app)
+local lowId,highId=app.plan.stops[1].id,app.plan.stops[2].id
+action(app,{type="editPlan",edit={type="updateStop",stopId=highId,changes={priority=100}}});settle(app)
+equal(app.plan.stops[1].id,lowId,"Editing a priority cannot reorder a manual plan")
+local planBefore=app.plan
+local accepted=app:dispatch({type="editPlan",edit={type="updateStop",stopId=highId,changes={priority=101}}})
+equal(accepted,false);equal(app.plan,planBefore)
+action(app,{type="optimize"});settle(app)
+equal(app.plan.stops[1].id,lowId);equal(app.preview.plan.stops[1].id,highId)
+assert(app.preview.calculation.priorityPolicy);equal(app.preview.calculation.priorityScore,100)
+action(app,{type="cancelPreview",previewId=app.preview.id});equal(app.plan.stops[1].id,lowId)
+action(app,{type="optimize"});settle(app)
+action(app,{type="applyPreview",previewId=app.preview.id});equal(app.plan.stops[1].id,highId)
+action(app,{type="undo"});settle(app);equal(app.plan.stops[1].id,lowId)
+print("PASS public stop priorities affect only explicit Optimize previews and retain cancel apply and undo")
 return "PASS policy workflows"
