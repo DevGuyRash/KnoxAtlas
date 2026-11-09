@@ -1,6 +1,7 @@
 local root=(arg and arg[0] and arg[0]:match("^(.*)/tests/domain/[^/]+$")) or "."
 if package and package.path then package.path=root.."/Contents/mods/KnoxAtlas/42/media/lua/client/?.lua;"..package.path end
 local App=require "KnoxAtlas/App"
+local Query=require "KnoxAtlas/Query"
 local Json=require "KnoxAtlas/Json"
 local Storage=require "KnoxAtlas/Storage"
 local Routing=require "KnoxAtlas/Routing"
@@ -58,4 +59,70 @@ equal(app.graph,nil,"A disabled source cannot remain routable before refresh pub
 equal(#app.roads,0);equal(app.roadsById[sourceRoad.id],nil);equal(app.calculation,nil);equal(app.preview,nil)
 equal(app.execution.status,"paused");equal(app.packPartitions.fixture_source,nil)
 print("PASS public source disable immediately revokes a road graph and pauses execution without deleting source cache")
+local app,bridge=fixture();settle(app)
+action(app,{type="query",text='kind = place',scope={kind="entity",area={center=point(0),radius=20}}})
+local near=settle(app)
+equal(near.results.total,1);equal(near.results.rows[1].id,"place:near")
+equal(near.effectiveQueryScope.area.center.mapId,"fixture-map");equal(near.effectiveQueryScope.floor,0)
+action(app,{type="query",text='ALL(name = Near, name = Far) WITHIN area',scope={kind="area",area={center=point(0),radius=100}}})
+equal(settle(app).results.total,1,"Both independently placed names share the explicit area")
+action(app,{type="query",text='ALL(name = Near, name = Far) WITHIN area',scope={kind="area",area={center=point(0),radius=20}}})
+equal(settle(app).results.total,0,"A distant member cannot satisfy the small nearby group")
+action(app,{type="query",text='ALL(name = Near, name = Far) WITHIN area',scope={kind="area"}})
+equal(settle(app).results.total,1);equal(app.queryScope.area.radius,100);equal(app.queryScope.area.center.x,0)
+local previousScope=app.queryScope
+for _,scope in ipairs({{kind="area",area={radius=-1}},{kind="area",area={center={x=0/0,y=0,z=0},radius=10}},
+    {kind="area",area={center={x=0,y=0,z=0,mapId="other-map"},radius=10}},{kind="invented"}}) do
+    local ok,error=app:dispatch({type="query",text="Near",scope=scope});equal(ok,false);assert(error);equal(app.queryScope,previousScope)
+end
+print("PASS nearby queries use explicit bounded centers and radii and preserve current floor and map context")
+
+action(app,{type="query",text='ALL(name = Near, name = Far) WITHIN area',scope={kind="area",area={center=point(0),radius=100}}});settle(app)
+action(app,{type="saveQuery",name="Two places"})
+local saved=app.searches[1];local savedText=Query.format(saved.ast)
+equal(saved.scope.area.radius,100);equal(saved.scope.area.center.x,0);assert(saved.applicability)
+action(app,{type="addWaypoint",name="Private churn",point=point(40)});settle(app)
+action(app,{type="loadSavedQuery",id=saved.id});settle(app)
+equal(app.savedQueryPreview,nil,"Private waypoints cannot cause an applicability warning")
+equal(Query.format(app.queryAst),savedText);equal(app.results.total,1)
+app:flush();settle(app)
+local restored=App.new(bridge,app.storage,{});settle(restored)
+action(restored,{type="loadSavedQuery",id=saved.id});settle(restored)
+equal(restored.savedQueryPreview,nil);equal(restored.queryScope.area.radius,100);equal(Query.format(restored.queryAst),savedText)
+restored.scope.rules="changed-rules"
+action(restored,{type="query",text="Far",scope={kind="entity"}});settle(restored)
+action(restored,{type="loadSavedQuery",id=saved.id})
+assert(restored:view().savedQueryPreview.requiresConfirmation);equal(restored.queryText,"Far","Staging a warning cannot execute the saved query")
+equal(restored.savedQueryPreview.text,savedText);equal(restored.savedQueryPreview.scope.area.radius,100)
+action(restored,{type="cancelSavedQuery"});equal(restored.savedQueryPreview,nil);equal(restored.queryText,"Far")
+action(restored,{type="loadSavedQuery",id=saved.id})
+restored.scope.mods="changed-again"
+local accepted=restored:dispatch({type="confirmSavedQuery",id=saved.id});equal(accepted,false);assert(restored.savedQueryPreview)
+action(restored,{type="confirmSavedQuery",id=saved.id});settle(restored)
+equal(restored.savedQueryPreview,nil);equal(Query.format(restored.queryAst),savedText);equal(restored.results.total,1)
+print("PASS saved queries persist exact AST and nearby scope and require fresh confirmation when applicability changes")
+
+restored.searches[#restored.searches+1]={id="legacy",name="Old query",text="Near",scope={kind="entity"}}
+action(restored,{type="loadSavedQuery",id="legacy"});assert(restored.savedQueryPreview.requiresConfirmation)
+assert(#restored.savedQueryPreview.warnings>0);action(restored,{type="cancelSavedQuery"})
+local original=restored.searches[1]
+restored.sources={{id="alpha",enabled=true,accessStatus="approved",availableDomains={"labels"},knownRegions={"north"},manifest={datasetVersion="v1",compatibility={maps={"fixture-map"}}}}}
+restored.sourceConfig.alpha={enabled=true,regions={"north"}}
+action(restored,{type="saveQuery",name="Source scoped",text="Near",scope={kind="entity"}})
+local sourceSaved=restored.searches[#restored.searches]
+restored.sources[1].manifest.datasetVersion="v2"
+action(restored,{type="loadSavedQuery",id=sourceSaved.id});equal(restored.savedQueryPreview,nil,"An ordinary dataset revision does not change applicability")
+restored.sourceConfig.alpha.regions={"south"}
+action(restored,{type="loadSavedQuery",id=sourceSaved.id});assert(restored.savedQueryPreview.requiresConfirmation)
+assert(restored.savedQueryPreview.warnings[1]:find("sourcePolicy",1,true))
+print("PASS legacy saved queries warn conservatively and source region changes warn without ordinary revision churn")
+action(restored,{type="cancelSavedQuery"})
+restored.scope.maps="changed-map";restored.scope.world="changed-world"
+action(restored,{type="loadSavedQuery",id=original.id})
+equal(restored.savedQueryPreview.originalScope.area.center.mapId,"fixture-map")
+equal(restored.savedQueryPreview.scope.area.center.mapId,"changed-map")
+equal(restored.savedQueryPreview.scope.area.center.x,0);assert(#restored.savedQueryPreview.warnings>=2)
+action(restored,{type="confirmSavedQuery",id=original.id})
+equal(restored.queryScope.area.center.mapId,"changed-map");equal(Query.format(restored.queryAst),savedText)
+print("PASS saved nearby search explicitly previews world and map changes before coordinates are reused")
 return "PASS policy workflows"

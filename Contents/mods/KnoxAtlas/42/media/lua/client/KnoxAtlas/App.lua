@@ -165,6 +165,14 @@ local function queryUsesRoute(ast)
     return false
 end
 
+local function queryUsesArea(ast)
+    if type(ast)~="table" then return false end
+    if ast.type=="group" and ast.within=="area" then return true end
+    if ast.child and queryUsesArea(ast.child) then return true end
+    for _,child in ipairs(ast.children or {}) do if queryUsesArea(child) then return true end end
+    return false
+end
+
 local function queryUsesRegex(ast)
     if type(ast)~="table" then return false end
     if ast.type=="predicate" and ast.op=="matches" then return true end
@@ -529,7 +537,88 @@ function App:_queueIndex()
     self.indexBusy=private.busy or public.busy or lanes.composeBusy or false
 end
 
-function App:runQuery(text,scope)
+function App:_queryScope(value,ast,reviewMap)
+    if value~=nil and (not Json.isDataTable(value) or Json.isArray(value)) then return nil,"Invalid search scope" end
+    local scope=copy(value or {kind=self.settings["search.scope"] or "entity"})
+    scope.kind=scope.kind or "entity"
+    if not ({entity=true,container=true,room=true,building=true,area=true,route=true})[scope.kind] then return nil,"Invalid search scope" end
+    if scope.floor~=nil and (type(scope.floor)~="number" or scope.floor%1~=0 or scope.floor < -32 or scope.floor>64) then return nil,"Choose a floor from -32 to 64" end
+    if scope.kind=="area" or queryUsesArea(ast) or scope.area~=nil then
+        if scope.area~=nil and (not Json.isDataTable(scope.area) or Json.isArray(scope.area)) then return nil,"Invalid nearby area" end
+        local area=scope.area or {}
+        local live=self.telemetry and self.telemetry.position
+        if not live then live=(self.bridge:telemetry() or {}).position end
+        local center=area.center or live
+        if not Json.isDataTable(center) or Json.isArray(center) then return nil,"Choose a nearby area center or wait for the current position" end
+        center=copy(center);center.z=center.z or scope.floor or live and live.z
+        for _,key in ipairs({"x","y"}) do
+            local number=center[key]
+            if type(number)~="number" or number~=number or math.abs(number)>10000000 then return nil,"Nearby center requires finite world-tile coordinates" end
+        end
+        if type(center.z)~="number" or center.z%1~=0 or center.z < -32 or center.z>64 then return nil,"Nearby center requires a floor from -32 to 64" end
+        if center.mapId and center.mapId~=self.scope.maps and not reviewMap then return nil,"Nearby center belongs to another map. Review the saved search before reusing its coordinates." end
+        center.mapId=self.scope.maps
+        local radius=area.radius==nil and 100 or area.radius
+        if type(radius)~="number" or radius~=radius or radius<0 or radius>100000 then return nil,"Nearby radius must be from 0 to 100000 tiles" end
+        if scope.floor~=nil and scope.floor~=center.z then return nil,"Nearby center and scope must use the same floor" end
+        if area.id~=nil and not waypointText(area.id,256,true) or area.name~=nil and not waypointText(area.name,256,true) then return nil,"Invalid nearby area label or identity" end
+        scope.floor=center.z
+        scope.area={center={x=center.x,y=center.y,z=center.z,mapId=center.mapId},radius=radius,id=area.id,name=area.name}
+    end
+    return scope
+end
+
+function App:_queryApplicability()
+    local sources={}
+    for _,source in ipairs(self.sources or {}) do
+        local config=self.sourceConfig[source.id] or {}
+        local effective=SourcePolicy.effective(config,self.settings["providers.precedence"])
+        local manifest=source.manifest or {}
+        local enabled=source.enabled==true
+        if config.enabled~=nil then enabled=config.enabled==true and (source.localData==true or self.settings["providers.enabled"]==true) end
+        sources[source.id]={enabled=enabled,accessStatus=source.accessStatus,
+            domains=effective and effective.config.domains,regions=effective and effective.config.regions,
+            fieldPrecedence=effective and effective.fieldPrecedence,compatibility=copy(manifest.compatibility),
+            availableDomains=copy(source.availableDomains),knownRegions=copy(source.knownRegions)}
+    end
+    return {schema=1,world=self.scope.world,generation=self.scope.generation,profile=self.scope.id,
+        maps=self.scope.maps,mods=self.scope.mods,rules=self.scope.rules,build=self.bridge.build,
+        sourcePolicy={enabled=self.settings["providers.enabled"],precedence=self.settings["providers.precedence"],sources=sources}}
+end
+
+function App:loadSavedQuery(id)
+    local saved
+    for _,row in ipairs(self.searches) do if row.id==id then saved=row;break end end
+    if not saved then return false,"Saved search is unavailable" end
+    local ast,error
+    if saved.ast~=nil then
+        local text; text,error=Query.format(saved.ast)
+        if text then ast=copy(saved.ast) end
+    else ast,error=Query.parse(saved.text or "") end
+    if not ast then return false,error end
+    local current=self:_queryApplicability()
+    local warnings={}
+    local previous=saved.applicability
+    if type(previous)~="table" or previous.schema~=1 then
+        warnings[#warnings+1]="This older saved search has no applicability context. Review its expression, map and scope before reuse."
+    else
+        for _,field in ipairs({"world","generation","profile","maps","mods","rules","build","sourcePolicy"}) do
+            if not samePlanValue(previous[field],current[field]) then warnings[#warnings+1]="Saved search "..field.." applicability changed. Results use the current context." end
+        end
+    end
+    local scope,scopeError=self:_queryScope(saved.scope,ast,true)
+    if not scope then return false,scopeError end
+    local oldCenter=saved.scope and saved.scope.area and saved.scope.area.center
+    if oldCenter and oldCenter.mapId~=self.scope.maps then warnings[#warnings+1]="Review the nearby coordinates in the current map before confirming reuse." end
+    if scope.area and not (saved.scope and saved.scope.area and saved.scope.area.center) then warnings[#warnings+1]="This saved nearby search had no center. The preview uses your current position." end
+    if #warnings==0 then self.savedQueryPreview=nil;self._savedQueryStaging=nil;return self:runQuery(Query.format(ast),scope,ast) end
+    self._savedQueryStaging={id=id,saved=saved,ast=ast,scope=scope,applicability=current}
+    self.savedQueryPreview={id=id,name=saved.name,text=Query.format(ast),scope=copy(scope),originalScope=copy(saved.scope),
+        warnings=warnings,requiresConfirmation=true,previousApplicability=copy(previous),currentApplicability=copy(current)}
+    self:publish();return true
+end
+
+function App:runQuery(text,scope,preservedAst)
     self.queryEpoch=(self.queryEpoch or 0)+1
     local epoch=self.queryEpoch
     self.scheduler:cancel("search");self.scheduler:cancel("query-page")
@@ -537,12 +626,20 @@ function App:runQuery(text,scope)
     if self.lastValidResults then self.results=self.lastValidResults
     elseif self.results.pending then self.results={rows={},entityIds={},total=0,unknown=0,facets={}} end
     if text~=nil then self.queryText=text;self.searchRequested=true end
-    if scope then self.queryScope=copy(scope) end
-    local ast,error=Query.parse(self.queryText)
+    local ast,error
+    if preservedAst then
+        local formatted;formatted,error=Query.format(preservedAst)
+        if formatted then ast=copy(preservedAst);self.queryText=formatted end
+    else ast,error=Query.parse(self.queryText) end
     if not ast then self.queryError=error; self.results=self.lastValidResults or self.results; self:publish(); return false,error end
     if not self.settings["search.regex"] and queryUsesRegex(ast) then
         self.queryError="Regular expression search is disabled in Atlas settings"; self:publish(); return false,self.queryError
     end
+    local requestedScope=scope
+    if requestedScope==nil then requestedScope=self.queryScope end
+    local normalized,scopeError=self:_queryScope(requestedScope,ast)
+    if not normalized then self.queryError=scopeError;self:publish();return false,scopeError end
+    self.queryScope=normalized
     self.queryError=nil; self.queryAst=ast
     self.dirtyKinds.query_state=true
     local signature=self.catalog.signature
@@ -1572,7 +1669,7 @@ function App:publish()
         settings={values=self.settings,origins=self.settingOrigins,errors=self.settingErrors,schema=Settings.schema},sources=self.sources,
         capabilities=self.bridge:capabilities(),diagnostics={messages=self.diagnosticMessages,jobs=self.scheduler:status(),
             coverage=self.catalog.coverage,scope=self.scope,roadCoverage=self.roadCoverage,storageRecovery=storageRecovery},map=map,
-        status=self.status,collections=self.collections,searches=self.searches,exportText=self.exportText,importPreview=self.importPreview,
+        status=self.status,collections=self.collections,searches=self.searches,savedQueryPreview=self.savedQueryPreview,effectiveQueryScope=copy(self.queryScope),exportText=self.exportText,importPreview=self.importPreview,
         comparison=self.comparison,clock=self.bridge:clock(),travel=self.travelDiagnostics,
         travelEstimate=self.travel and self.travel:calculationEstimate(self.calculation,self.telemetry,
             {scopeId=self.scope.id,rulesSignature=self.scope.rules,mapSignature=self.scope.maps,
@@ -2330,11 +2427,35 @@ function App:dispatch(action)
         self.bindingsInput=nil; self.boundPackPartitions=nil; self:_refreshLocationBindings(); self:_mergeRoads()
         self.indexDirty=true; self:_queueIndex()
     elseif kind=="saveQuery" then
-        local ast,failure=Query.parse(action.text or self.queryText)
+        local ast,failure
+        if action.ast~=nil then
+            local text;text,failure=Query.format(action.ast);if text then ast=copy(action.ast) end
+        elseif action.text==nil and self.queryAst then ast=copy(self.queryAst)
+        else ast,failure=Query.parse(action.text or self.queryText) end
         if not ast then return false,failure end
-        if type(action.name)~="string" or action.name=="" then return false,"Enter a saved search name" end
-        self.searches[#self.searches+1]={id=self:_id("search"),name=action.name,text=Query.format(ast),ast=ast,scope=copy(action.scope),signature=self.catalog.signature}
+        if not waypointText(action.name,256,true) then return false,"Enter a saved search name within 256 bytes" end
+        local requestedScope=action.scope
+        if requestedScope==nil then requestedScope=self.queryScope end
+        local scope,scopeError=self:_queryScope(requestedScope,ast)
+        if not scope then return false,scopeError end
+        self.searches[#self.searches+1]={id=self:_id("search"),name=action.name,text=Query.format(ast),ast=ast,scope=scope,
+            applicability=self:_queryApplicability(),signature=self.catalog.signature}
         self.dirtyKinds.searches=true
+    elseif kind=="loadSavedQuery" then return self:loadSavedQuery(action.id)
+    elseif kind=="cancelSavedQuery" then self.savedQueryPreview=nil;self._savedQueryStaging=nil
+    elseif kind=="confirmSavedQuery" then
+        local staging=self._savedQueryStaging
+        if not staging or staging.id~=action.id then return false,"Saved search preview is unavailable" end
+        if not samePlanValue(staging.applicability,self:_queryApplicability()) then
+            self:loadSavedQuery(action.id);return false,"Applicability changed again. Review the updated saved search preview."
+        end
+        local present=false
+        for _,saved in ipairs(self.searches) do if saved==staging.saved then present=true end end
+        if not present then return false,"Saved search changed while its preview was open" end
+        local scope,scopeError=self:_queryScope(action.scope or staging.scope,staging.ast)
+        if not scope then return false,scopeError end
+        self.savedQueryPreview=nil;self._savedQueryStaging=nil
+        return self:runQuery(Query.format(staging.ast),scope,staging.ast)
     elseif kind=="manualMemoryComplete" then
         accepted,error=self.memory:setManual(action.memoryId,action.complete==true)
         if accepted then self.dirtyKinds.memory=true; self:_privatePartitions(); self:_queueIndex() end
