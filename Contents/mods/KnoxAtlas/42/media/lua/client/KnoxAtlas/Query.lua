@@ -1305,7 +1305,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             for _,fragment in ipairs(fragments) do
                 local ids={}
                 local blockIds
-                if index.gramBlocks and not fragment:find("%z") then
+                if index.gramBlocks and not fragment:find("\0",1,true) then
                     local width=math.min(3,#fragment)
                     local chosen,smallest
                     for at=1,#fragment-width+1 do
