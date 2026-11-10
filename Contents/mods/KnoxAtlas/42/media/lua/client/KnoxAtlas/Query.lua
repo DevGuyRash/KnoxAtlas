@@ -79,6 +79,22 @@ local unitTable = {
 local defaultUnits = {["observed.age"]="game_hours", ["memory.age"]="game_hours", ["route.detour"]="tiles", distance="tiles"}
 local facetFields = {"kind", "category", "source", "map", "mod", "region", "floor", "evidence", "applicability", "memory.state"}
 
+local function nextToken(text, pattern, at)
+    local first, last = text:find(pattern, at)
+    if first then return text:sub(first, last), last + 1 end
+end
+
+local function tokens(text, pattern)
+    local at = 1
+    return function()
+        if at > #text then return nil end
+        local ok, value, after = coroutine.resume(coroutine.create(nextToken), text, pattern, at)
+        if not ok then error(value, 0) end
+        at = after or #text + 1
+        return value
+    end
+end
+
 local function fold(value)
     local lowered=value:lower()
     if lowered==value then return value end
@@ -918,7 +934,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     local function textPredicate(node,entity)
         if node.value=="" then return TRUE,"all" end
         local terms={}
-        if node.phrase then terms[1]=fold(node.value) else for term in fold(node.value):gmatch("%S+") do terms[#terms+1]=term end end
+        if node.phrase then terms[1]=fold(node.value) else for term in tokens(fold(node.value),"%S+") do terms[#terms+1]=term end end
         local values=textValues(entity)
         local uncertain,usedFuzzy=values.unknown or false,false
         for i=1,#terms do
@@ -932,7 +948,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                         value=fold(value)
                         if value:find(terms[i],1,true) then found=true; break end
                         if suppliedLimits.fuzzy and not node.phrase then
-                            for token in value:gmatch("[^%s%p]+") do
+                            for token in tokens(value,"[^%s%p]+") do
                                 if fuzzyMatch(terms[i],token) then found=true; usedFuzzy=true; break end
                             end
                             if found then break end
@@ -1364,7 +1380,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         local function term(node)
             if node.type=="text" then
                 if node.phrase then candidate(fold(node.value),false)
-                else for value in fold(node.value):gmatch("%S+") do candidate(value,suppliedLimits.fuzzy) end end
+                else for value in tokens(fold(node.value),"%S+") do candidate(value,suppliedLimits.fuzzy) end end
             elseif node.type=="predicate" and node.field=="name" and node.op=="=" and node.value.type=="string" then
                 candidate(fold(node.value.value),false)
             elseif node.type=="and" then for _,child in ipairs(node.children) do term(child) end end

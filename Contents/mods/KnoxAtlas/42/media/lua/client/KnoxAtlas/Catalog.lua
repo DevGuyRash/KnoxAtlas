@@ -18,8 +18,25 @@ local evidenceTypes = {definition = true, placement = true, possible_source = tr
 local applicabilityTypes = {matched = true, unknown = true, incompatible = true}
 
 local function finite(n) return type(n) == "number" and n == n and math.abs(n) < math.huge end
+local function identifierCharacters(value)
+    return not value:find("[%z\1-\31]")
+end
+
 local function identifier(value)
-    return type(value) == "string" and #value > 0 and #value <= 256 and not value:find("[%z\1-\31]")
+    if type(value) ~= "string" or #value == 0 or #value > 256 then return false end
+    local ok, valid = coroutine.resume(coroutine.create(identifierCharacters), value)
+    if not ok then error(valid, 0) end
+    return valid
+end
+
+local function foldAscii(value)
+    return (value:gsub("[A-Z]", function(char) return string.char(char:byte() + 32) end))
+end
+
+local function lower(value)
+    local ok, folded = coroutine.resume(coroutine.create(foldAscii), value)
+    if not ok then error(folded, 0) end
+    return folded
 end
 
 local function arraySize(value, label, work)
@@ -1193,7 +1210,7 @@ function Catalog.buildJob(partitions, previous, options)
                     local value=Text.toBytes(entry.value,limits.textBytes,work)
                     if not value then fallback=true
                     else
-                        value=value:gsub("[A-Z]",function(char) return string.char(char:byte()+32) end)
+                        value=lower(value)
                         if blockBytes+#value+1>16384 then flushBlock() end
                         if blocks.complete then
                             blockStarts[#blockStarts+1]=Data.ordinal(blockBytes+1)
@@ -1217,7 +1234,6 @@ function Catalog.buildJob(partitions, previous, options)
             elseif type(value)=="string" then if value~=id then map[key]={value,id} end
             else value[#value+1]=id end
         end
-        local function lower(value) return value:gsub("[A-Z]",function(char) return string.char(char:byte()+32) end) end
         for index=1,Catalog.count(out) do
             local entity,recordOwner=Catalog.recordAt(out,index,work)
             local id=entity.id
@@ -1251,7 +1267,8 @@ function Catalog.buildJob(partitions, previous, options)
                 end
             end
             out.identityMaxBytes=math.max(out.identityMaxBytes,#id*3)
-            if id:find("[A-Z]") then identity(out.foldedIds,lower(id),id) end
+            local foldedId=lower(id)
+            if foldedId~=id then identity(out.foldedIds,foldedId,id) end
             if entity.kind=="remembered_item" and type(entity.properties.itemId)=="string" then
                 local alias=entity.properties.itemId
                 if alias:sub(1,5)~="item:" then alias="item:"..alias end
@@ -1342,7 +1359,7 @@ function Catalog.buildJob(partitions, previous, options)
                     local gram=block.text:sub(at,at+width-1)
                     local existing=text.gramBlocks[width][gram]
                     if seen[width][gram] then existing.frequency=(existing.frequency or 0)+1
-                    elseif not gram:find("%z") then
+                    elseif not gram:find("\0",1,true) then
                         local bucket=existing
                         local nextCount=bucket and bucket.count or 0
                         local newChunk=nextCount%64==0
@@ -1417,7 +1434,7 @@ function Catalog.explicitRecords(catalog,pulse)
 end
 
 function Catalog.matchingIds(catalog,value,pulse)
-    local folded=value:gsub("[A-Z]",function(char) return string.char(char:byte()+32) end)
+    local folded=lower(value)
     local ids,seen={},{ }
     local function add(id)
         if type(id)=="table" then for _,entry in ipairs(id) do add(entry) end
@@ -1432,7 +1449,7 @@ function Catalog.matchingIds(catalog,value,pulse)
     if not catalog.identityLayers and not catalog.foldedIds then
         for index=1,Catalog.count(catalog) do
             local id=Catalog.idAt(catalog,index)
-            if id:gsub("[A-Z]",function(char) return string.char(char:byte()+32) end)==folded then add(id) end
+            if lower(id)==folded then add(id) end
             if pulse then pulse() end
         end
     end
