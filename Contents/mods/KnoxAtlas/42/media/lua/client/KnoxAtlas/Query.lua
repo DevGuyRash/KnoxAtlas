@@ -502,6 +502,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         .. "|" .. tostring(suppliedLimits.signature or "")
     local job={key="query",priority=30,signature=signature}
     local canceled,done,failure,operations=false,false,boundaryError,0
+    local phase,finalizationOperations="evaluating",0
     local currentIndex=limits.startIndex
     local deferred=suppliedLimits.deferDetails==true
     local includeEntity=suppliedLimits.includeEntity
@@ -522,7 +523,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         if detailPulse then detailPulse();return end
         pendingOperations=pendingOperations+1
         if pendingOperations>=8 or stepRemaining and pendingOperations>=stepRemaining
-            or operations+pendingOperations>=limits.maxOps then
+            or phase=="evaluating" and operations+pendingOperations>=limits.maxOps then
             local charged=pendingOperations;pendingOperations=0
             coroutine.yield(charged)
         elseif stepLimit and pendingOperations%4==0 and stepLimit.clock()>=stepLimit.deadline then
@@ -1438,19 +1439,16 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         result.selectionComplete=result.countExact and not result.selectionTruncated
         if currentIndex<=searchSize() then result.resume={startIndex=currentIndex,catalogSignature=catalog.signature,queryText=text,signature=signature} end
         Candidates.seal(locationState.candidateFacts)
-        result.pending=false
         result.outputKind=outputKind
         if deferred then result.pageCount=math.max(1,math.ceil(matchedBuilder.count()/limits.maxResults)) end
         return result
     end)
-    local finalized=false
+    local completeSelection
     local function finalize()
-        if finalized then return end
-        finalized=true
         if deferred then
-            result.matchIds=matchedBuilder.finish();matchedBuilder=nil;result._matchBuilder=nil
+            result.matchIds=matchedBuilder.finish(spend);matchedBuilder=nil;result._matchBuilder=nil
             result.pageCount=math.max(1,math.ceil(result.matchIds.count/limits.maxResults))
-            visibilitySeen=visibilitySeen.finish();visibilityAllowed=visibilityAllowed.finish()
+            visibilitySeen=visibilitySeen.finish(spend);visibilityAllowed=visibilityAllowed.finish(spend)
             detailContext.matchIds=result.matchIds;detailContext.pending=false
             detailContext.visibility=filterVisibility and {seen=visibilitySeen,allowed=visibilityAllowed} or nil
             local options={}
@@ -1463,40 +1461,68 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             includeEntity=nil;suppliedLimits=options
         end
         visibilityFrozen=true
+        result.selectionComplete=completeSelection
+        result.pending=false
+        for _,facet in pairs(result.facets) do facet.partial=facet.partial or result.partial end
+        return result
+    end
+    local function finishEvaluation()
+        phase="finalizing"
+        completeSelection=result.selectionComplete
+        result.selectionComplete=false
+        worker=JobBoundary.create(finalize)
+    end
+    local function cancel()
+        reason("Search canceled");result.canceled=true;result.countExact=false;result.selectionComplete=false
+        completeSelection=false
     end
     function job.cancel() canceled=true end
     function job.step(maxOps,frameBudget)
         if done then return {done=true,progress=1,result=not failure and result or nil,error=failure} end
-        if failure then done=true; return {done=true,progress=1,error=failure} end
+        if failure and phase=="evaluating" then done=true; return {done=true,progress=1,error=failure} end
         local budget=tonumber(maxOps) or 1024
         if budget~=budget or budget<0 then budget=0 end
         budget=math.floor(math.min(budget,65536))
-        if canceled then done=true; reason("Search canceled"); result.canceled=true; result.countExact=false; result.selectionComplete=false end
+        if canceled then
+            cancel()
+            if phase=="evaluating" then finishEvaluation() end
+        end
         while budget>0 and not done do
-            if canceled then done=true; reason("Search canceled"); result.canceled=true; result.countExact=false; result.selectionComplete=false; break end
-            if operations>=limits.maxOps then
-                done=true; reason("Search reached the operation limit; continue or refine the query"); result.countExact=false; result.selectionComplete=false
-                result.resume={startIndex=currentIndex,catalogSignature=catalog.signature,queryText=text,signature=signature}; break
+            if canceled then
+                cancel()
+                if phase=="evaluating" then finishEvaluation() end
+            end
+            if phase=="evaluating" and operations>=limits.maxOps then
+                reason("Search reached the operation limit; continue or refine the query");result.countExact=false;result.selectionComplete=false
+                result.resume={startIndex=currentIndex,catalogSignature=catalog.signature,queryText=text,signature=signature}
+                finishEvaluation()
             end
             stepLimit=frameBudget
             stepRemaining=frameBudget and frameBudget.clock()>=frameBudget.deadline and 1 or budget
             local ok,value=JobBoundary.resume(worker)
             local charged=type(value)=="number" and value or pendingOperations+1
-            if coroutine.status(worker)=="dead" then pendingOperations=0 end
-            budget,operations=budget-charged,operations+charged
-            if not ok then done,failure=true,"Query evaluation failed: " .. tostring(value)
-            elseif coroutine.status(worker)=="dead" then done=true; result=value end
+            if not ok or coroutine.status(worker)=="dead" then pendingOperations=0 end
+            budget=budget-charged
+            if phase=="evaluating" then operations=operations+charged else finalizationOperations=finalizationOperations+charged end
+            if not ok then
+                failure="Query evaluation failed: " .. tostring(value)
+                result.partial=true;result.countExact=false;result.selectionComplete=false
+                if phase=="evaluating" then finishEvaluation()
+                else
+                    done=true;worker=nil;result.pending=false
+                    if detailContext then detailContext.pending=false end
+                end
+            elseif coroutine.status(worker)=="dead" then
+                result=value
+                if phase=="evaluating" then finishEvaluation() else done=true;worker=nil end
+            end
             if frameBudget and frameBudget.clock()>=frameBudget.deadline then break end
         end
         local progress=searchSize()==0 and 1 or math.min(0.999,currentIndex/math.max(1,searchSize()))
         if done then progress=1 end
-        if done then
-            finalize()
-            result.pending=false
-            for _,facet in pairs(result.facets) do facet.partial=facet.partial or result.partial end
-        end
         result.operations=operations
-        return {done=done,progress=progress,result=not failure and result or nil,error=failure}
+        result.finalizationOperations=finalizationOperations
+        return {done=done,progress=progress,result=not failure and result or nil,error=done and failure or nil}
     end
     return job
 end

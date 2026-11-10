@@ -190,7 +190,8 @@ function Ids.builder(base,pulse,ordered)
         end
         step();return true
     end
-    local function finish()
+    local function finish(finalizationPulse)
+        local function step() if finalizationPulse then finalizationPulse() elseif pulse then pulse() end end
         if finished then JobBoundary.fail("Immutable ID sequence is already complete") end
         if not ordered then
             if #parts>0 then chunks[#chunks+1]=table.concat(parts) end
