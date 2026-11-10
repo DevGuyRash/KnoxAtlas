@@ -1,4 +1,5 @@
 local JobBoundary=require "KnoxAtlas/JobBoundary"
+local Links=require "KnoxAtlas/LocationLinks"
 local Json = require "KnoxAtlas/Json"
 local Text = require "KnoxAtlas/Text"
 local Data = require "KnoxAtlas/CatalogData"
@@ -7,6 +8,7 @@ local NativeLocations=require "KnoxAtlas/NativeLocations"
 local Catalog = {}
 local recordSourceTag={}
 local relationGroupTag={}
+local locationClaimTag={}
 
 local LIMITS = {entities = 80000, records = 160000, relations = 400000, sources = 128,
     claims = 128, aliases = 64, postings = 2000000, points = 240000,
@@ -816,7 +818,7 @@ function Catalog.buildJob(partitions, previous, options)
             return true
         end
         local configuration=assert(Json.encode({metadataMiB=metadataMiB,limits=limits,byteAllowance=resources.budgetBytes,
-            indexReserveBytes=resources.indexReserveBytes,textEncoding="ordinal24-chunks64",representation=resources.representation}))
+            indexReserveBytes=resources.indexReserveBytes,textEncoding="ordinal24-chunks64",membershipEncoding="linkrefs-v2",representation=resources.representation}))
         resources.configuration=configuration
         local coverage={partial=false,gaps={},rejectedSources={},changedPartitions=0,reusedPartitions=0,
             unresolvedRelations=0,droppedEntities=0,droppedRelations=0,truncatedAliases=0,
@@ -1121,6 +1123,35 @@ function Catalog.buildJob(partitions, previous, options)
         out.idSource=RecordIds.concat(ownedIds)
         entityCount=out.idSource.count
         out.postings.text.idSource=out.idSource;out.postings.text.offset=0
+        local linkBuilder=Links.builder(out.idSource,work,resources.indexReserveBytes,previous and previous.locationLinks)
+        for _,segment in ipairs(out.relationSources) do
+            if (segment.kind=="plain" or not segment.kind) and linkBuilder.segment(segment) then
+                for index=1,segment.limit do
+                    local from,to,allowed,kind,claimId,applicability
+                    if segment.kind=="plain" then
+                        local value=segment.records[index]
+                        from,to,kind,allowed=value.from,value.to,value.kind,true
+                    else
+                        from,to,allowed=endpoints(segment.data,index,segment.filter)
+                        if allowed then
+                            kind=Data.scalar(segment.data,index,"kind",work)
+                            local reference=Data.field(segment.data,Data.root(segment.data,index),"claim",work)
+                            if reference then
+                                claimId=Data.field(segment.data,reference,"id",work)
+                                if type(Data.scalarValue(segment.data,claimId))~="string" then claimId=1 end
+                                applicability=Data.field(segment.data,reference,"applicability",work)
+                            else claimId=0 end
+                        end
+                    end
+                    if allowed then linkBuilder.relation(segment,index,from,to,kind,claimId,applicability) end
+                    work()
+                end
+            end
+        end
+        local linkedPlain={}
+        for id,entity in pairs(out.entitiesById) do
+            linkBuilder.record(entity,Catalog.indexOf(out,id));linkedPlain[id]=true;work()
+        end
         local postingBudgetPartial, pointBudgetPartial = false, false
         local currentOrdinal=0
         local function post(index,value,id)
@@ -1190,6 +1221,16 @@ function Catalog.buildJob(partitions, previous, options)
         for index=1,Catalog.count(out) do
             local entity,recordOwner=Catalog.recordAt(out,index,work)
             local id=entity.id
+            local spec,ordinal=RecordIds.locate(out.idSource,index)
+            while spec and spec.parts do
+                local selected
+                for _,part in ipairs(spec.parts) do
+                    if ordinal<=part.count then selected=part;break end
+                    ordinal=ordinal-part.count
+                end
+                spec=selected
+            end
+            if not linkedPlain[id] and (not spec or spec.kind~="native-locations") then linkBuilder.record(entity,index) end
             currentOrdinal=index
             if entity.kind == "remembered_item" and type(entity.properties.itemId) == "string" then
                 local definition = Catalog.resolve(out,"item:"..entity.properties.itemId,work)
@@ -1257,6 +1298,8 @@ function Catalog.buildJob(partitions, previous, options)
             progress = 0.6 + 0.15 * index / math.max(1, Catalog.count(out))
             work()
         end
+        local linkIndex=linkBuilder.finish();linkBuilder=nil
+        if linkIndex and retain("indexes",linkIndex.payload,1024+48*#linkIndex.payload.relations) then out.locationLinks=linkIndex end
         relationCount,coverage.unresolvedRelations,out.missingEndpoints=Catalog.relationCoverage(out,work)
         if coverage.unresolvedRelations > 0 then gap("unresolved relation endpoints") end
         if postingCount >= limits.postings then gap("posting limit reached") end
@@ -1401,7 +1444,17 @@ function Catalog.project(catalog)
         entitiesById=catalog.entitiesById,entityLayers=catalog.entityLayers,recordSources=catalog.recordSources,
         sourceOwners=catalog.sourceOwners,relationSources=catalog.relationSources,coverage=catalog.coverage,
         sources=catalog.sources,_partitions=catalog._partitions,_sourceOrder=catalog._sourceOrder,
-        foldedIds=catalog.foldedIds,idAliases=catalog.idAliases,identityLayers=catalog.identityLayers,identityMaxBytes=catalog.identityMaxBytes}
+        foldedIds=catalog.foldedIds,idAliases=catalog.idAliases,identityLayers=catalog.identityLayers,identityMaxBytes=catalog.identityMaxBytes,
+        locationLinks=catalog.locationLinks}
+end
+
+function Catalog.relationReader(segment,pulse)
+    local read=not segment.kind and Data.reader(segment.data,256,pulse)
+    return function(index)
+        if index<1 or index>segment.limit then return nil end
+        if segment.kind=="plain" then return segment.records[index] end
+        if read then local value=read(index);return relationAllowed(value,segment.filter) and value or nil end
+    end
 end
 
 function Catalog.relationAt(segment,index,pulse)
@@ -1411,6 +1464,62 @@ function Catalog.relationAt(segment,index,pulse)
         local value=Data.reader(segment.data,256,pulse)(index)
         return relationAllowed(value,segment.filter) and value or nil
     end
+end
+
+function Catalog.locationReader(segment,pulse,projection)
+    local read
+    local function original(index)
+        if not read then read=Catalog.relationReader(segment,pulse) end
+        return read(index)
+    end
+    return function(index)
+        if index<1 or index>segment.limit then return nil end
+        if segment.kind then return original(index) end
+        local data=segment.data
+        local from,to,allowed=endpoints(data,index,segment.filter)
+        if not allowed then return nil end
+        local claim,kind
+        if projection then
+            local idReference,appReference
+            idReference,appReference,kind=projection(index)
+            if idReference==1 then
+                local value=original(index)
+                if not value or type(value.claim)~="table" then return value end
+                claim={id=value.claim.id,applicability=value.claim.applicability,_locationClaimTag=locationClaimTag,
+                    segment=segment,position=index,reference=Data.field(data,Data.root(data,index),"claim",pulse)}
+            end
+            if idReference~=0 and idReference~=1 then
+                claim={id=Data.scalarValue(data,idReference),applicability=Data.scalarValue(data,appReference),
+                    _locationClaimTag=locationClaimTag,segment=segment,position=index}
+            end
+        else
+            local root=Data.root(data,index)
+            local reference=Data.field(data,root,"claim",pulse)
+            if reference then
+                local id=Data.scalarValue(data,Data.field(data,reference,"id",pulse))
+                if type(id)~="string" then
+                    local value=original(index)
+                    if not value or type(value.claim)~="table" then return value end
+                    id=value.claim.id
+                end
+                claim={id=id,applicability=Data.scalarValue(data,Data.field(data,reference,"applicability",pulse)),
+                    _locationClaimTag=locationClaimTag,segment=segment,position=index,reference=reference}
+            end
+        end
+        return {from=from,to=to,kind=kind or Data.scalar(data,index,"kind",pulse),claim=claim}
+    end
+end
+
+function Catalog.locationClaimIdentity(claim)
+    if claim.id then return claim.id end
+    if claim._locationClaimTag==locationClaimTag then return claim.reference,claim.segment.data end
+    return claim
+end
+
+function Catalog.locationClaim(claim,pulse)
+    if type(claim)~="table" or claim._locationClaimTag~=locationClaimTag then return claim end
+    if not claim.value then claim.value=Catalog.relationAt(claim.segment,claim.position,pulse).claim end
+    return claim.value
 end
 
 function Catalog.count(catalog) return catalog and catalog.idSource and catalog.idSource.count or 0 end

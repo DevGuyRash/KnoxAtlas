@@ -112,6 +112,38 @@ function Data.endpoint(store,index,field)
     return store.scalars[reference/2]
 end
 
+function Data.field(store,reference,field,pulse)
+    if not reference or reference%2==0 then return nil end
+    local id=(reference-1)/2
+    local node,first=store.nodes[id],1
+    if store.nodeColumns then
+        for _,column in ipairs(store.nodeColumns) do
+            if id>=column.first and id<=column.last then
+                node=column.data;first=Data.number(column.offsets,(id-column.first)*4+1)+1;break
+            end
+            if pulse then pulse() end
+        end
+    end
+    if type(node)~="string" then JobBoundary.fail("Invalid compact catalog node") end
+    local keys=store.schemas[Data.number(node,first)]
+    if type(keys)~="table" then JobBoundary.fail("Invalid compact catalog schema") end
+    for at,key in ipairs(keys) do
+        if key==field then
+            return Data.number(node,first+at*4)
+        end
+        if pulse then pulse() end
+    end
+end
+
+function Data.scalarValue(store,reference)
+    if reference and reference%2==0 then return store.scalars[reference/2] end
+    return nil
+end
+
+function Data.scalar(store,index,field,pulse)
+    return Data.scalarValue(store,Data.field(store,Data.root(store,index),field,pulse))
+end
+
 function Data.reader(store,maximum,pulse)
     local cache,count={},0
     local function decode(reference,depth)

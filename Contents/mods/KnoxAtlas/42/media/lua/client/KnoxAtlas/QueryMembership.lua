@@ -1,6 +1,7 @@
 local Catalog=require "KnoxAtlas/Catalog"
 local Data=require "KnoxAtlas/CatalogData"
 local Native=require "KnoxAtlas/NativeLocations"
+local Links=require "KnoxAtlas/LocationLinks"
 local Membership={}
 local forward={in_container=true,in_room=true,in_building=true,in_area=true,in_route=true,located_at=true,at=true,
     part_of=true,member_of=true,possible_source=true,spawns_in=true,distribution=true,source=true,location=true,
@@ -9,10 +10,43 @@ local reverse={contains=true,has_room=true,has_container=true,has_member=true}
 
 function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEntities)
     local incoming,outgoing,propertyLinks={},{},{}
-    local nativeSources,groups={},{ }
+    local nativeSources,groups,directions={},{ },{}
+    local function noLinks() end
     local initialized=false
+    local indexed=false
+    local shared=catalog.locationLinks
     local partial=false
     local function issue(message) partial=true;gap(message) end
+    local function claimEntries(seen,claim)
+        local key,owner=false,nil
+        if claim then key,owner=Catalog.locationClaimIdentity(claim) end
+        local claims=seen[owner or false]
+        if not claims then claims={};seen[owner or false]=claims end
+        return claims,key
+    end
+    local function rememberClaim(seen,claim)
+        local claims,key=claimEntries(seen,claim)
+        if claims[key] then return false end
+        claims[key]=true
+        return true
+    end
+    local function rememberVisit(seen,visit)
+        local visits=seen[visit.id]
+        if not visits then visits={};seen[visit.id]=visits end
+        local entries,key=claimEntries(visits,visit.claims[1])
+        local state=entries[key]
+        local changed=not state or visit.depth<state.depth
+        if not state then state={depth=visit.depth,pathClaims={}};entries[key]=state
+        elseif changed then state.depth=visit.depth end
+        for _,claim in ipairs(visit.pathClaims) do
+            local claims,pathKey=claimEntries(state.pathClaims,claim)
+            if not claims[pathKey] or visit.depth<claims[pathKey] then
+                claims[pathKey]=visit.depth
+                changed=true
+            end
+        end
+        return changed
+    end
     local function append(map,key,value)
         local list=map[key]
         if not list then list={};map[key]=list end
@@ -28,6 +62,15 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
     local function initialize()
         if initialized then return end
         initialized=true
+        indexed=Links.owns(shared)
+        local flatCount=0
+        for _,segment in ipairs(catalog.relationSources or {}) do
+            if segment.kind=="plain" or not segment.kind then
+                flatCount=flatCount+segment.limit
+                if not Links.hasSegment(shared,segment) then indexed=false end
+            end
+        end
+        if flatCount>limits.maxRelations then indexed=false end
         for _,source in ipairs(catalog.recordSources or {}) do
             local data=source.recordSource.nativeLocations
             if data then nativeSources[#nativeSources+1]=data end
@@ -53,6 +96,23 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
                     if remaining<=0 then break end
                 end
                 groups[#groups+1]={segment=segment,byType=byType,byTarget=byTarget,counts=counts}
+            elseif segment.kind~="native-within" and indexed then
+                directions[segment]={forward=Links.hasKinds(shared,segment,forward),reverse=Links.hasKinds(shared,segment,reverse)}
+                local known={}
+                for kind in pairs(forward) do known[kind]=true end
+                for kind in pairs(reverse) do known[kind]=true end
+                local nextUnknown=Links.unknown(shared,segment,known)
+                local read=Catalog.relationReader(segment,pulse)
+                while true do
+                    local position=nextUnknown();if not position then break end
+                    local relation=read(position)
+                    if relation and (not relation.claim or relation.claim.applicability~="incompatible") then
+                        local target=resolve(relation.to)
+                        local kind=target and target.kind
+                        if kind=="container" or kind=="memory_container" or kind=="room" or kind=="building" or kind=="area" or kind=="route" then issue("An unsupported location relation cannot establish group membership") end
+                    end
+                    pulse()
+                end
             elseif segment.kind~="native-within" then
                 for index=1,segment.limit do
                     relationCount=relationCount+1
@@ -77,6 +137,7 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
             end
             pulse()
         end
+        if indexed then return end
         local nextRecord=Catalog.explicitRecords(catalog,pulse)
         while true do
             local entity=nextRecord();if not entity then break end
@@ -89,20 +150,66 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
             pulse()
         end
     end
-    local function references(values)
+    local function references(values,compact)
         local chunk,offset=1,1
+        local readers=compact and {}
         return function()
             local value=values and values[chunk]
             while value and offset>#value do chunk=chunk+1;offset=1;value=values[chunk] end
             if not value then return end
             local segment,index=Data.number(value,offset),Data.number(value,offset+4);offset=offset+8
             if segment==0 then return propertyLinks[index] end
-            return Catalog.relationAt(catalog.relationSources[segment],index,pulse)
+            local source=catalog.relationSources[segment]
+            if not compact then return Catalog.relationAt(source,index,pulse) end
+            local read=readers[source]
+            if not read then read=Catalog.locationReader(source,pulse);readers[source]=read end
+            return read(index)
         end
     end
+    local function explicitLinks(id,up,compact)
+        if not indexed then return references((up and outgoing or incoming)[id],compact) end
+        local segmentIndex,first,second,read,left,right=0,nil,nil,nil,nil,nil
+        local properties=Links.properties(shared,id,not up,resolve,pulse)
+        local function nextSegment()
+            while segmentIndex<#(catalog.relationSources or {}) do
+                segmentIndex=segmentIndex+1
+                local segment=catalog.relationSources[segmentIndex]
+                local kinds=directions[segment]
+                if kinds and (kinds.forward or kinds.reverse) then
+                    first=kinds.forward and Links.rows(shared,segment,id,not up) or noLinks
+                    second=kinds.reverse and Links.rows(shared,segment,id,up) or noLinks
+                    read=compact and Catalog.locationReader(segment,pulse,Links.claims(shared,segment)) or Catalog.relationReader(segment,pulse)
+                    left,right=first(),second()
+                    return true
+                end
+            end
+            return false
+        end
+        return function()
+            while true do
+                while left or right do
+                    local position,isForward
+                    if left and (not right or left<=right) then position,isForward=left,true;left=first()
+                    else position,isForward=right,false;right=second() end
+                    local relation=read(position)
+                    if relation and relation.from~=relation.to and (not relation.claim or relation.claim.applicability~="incompatible")
+                        and (isForward and forward[relation.kind] or not isForward and reverse[relation.kind]) then return relation end
+                    pulse()
+                end
+                if not nextSegment() then
+                    while true do
+                        local relation=properties();if not relation then return end
+                        if not relation.claim or relation.claim.applicability~="incompatible" then return relation end
+                        pulse()
+                    end
+                end
+            end
+        end
+    end
+
     local function links(id,up)
         initialize()
-        local read=references((up and outgoing or incoming)[id])
+        local read=explicitLinks(id,up,true)
         local nativeIndex,room,roomEnd=0,0,0
         local current,used
         local groupIndex,entryIndex=1,0
@@ -212,29 +319,27 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
     local function members(group)
         initialize()
         local queue={{id=group.id,depth=0,claims=group.claims or {},pathClaims={}}}
-        local head,seen,byId,values=1,{},{},{}
+        local head,seen,byId,values,claimSets=1,{},{},{},{}
         local incomplete=partial
         while head<=#queue do
             pulse()
             if head>limits.maxJoinVisits then incomplete=true;issue("A location join exceeds the visit limit");break end
             local visit=queue[head];head=head+1
-            local key=visit.id.."|"..(visit.claims[1] and (visit.claims[1].id or tostring(visit.claims[1])) or "")
-            if not seen[key] then
-                seen[key]=true
+            if rememberVisit(seen,visit) then
                 local entity=resolve(visit.id)
                 if entity and visible(entity) then
                     local member=byId[visit.id]
                     if not member then
                         if #values>=limits.maxMembers then incomplete=true;issue("Location groups exceed the membership limit");break end
                         member={id=visit.id,claims={},pathClaims={}};byId[visit.id]=member;values[#values+1]=member
+                        claimSets[visit.id]={claims={},pathClaims={}}
                     end
                     for _,field in ipairs({"claims","pathClaims"}) do
-                        local existing={}
-                        for _,claim in ipairs(member[field]) do existing[claim.id or claim]=true end
+                        local existing=claimSets[visit.id][field]
                         for _,claim in ipairs(visit[field]) do
-                            if not existing[claim.id or claim] then
+                            if rememberClaim(existing,claim) then
                                 if #member[field]>=256 then incomplete=true;issue("Location evidence exceeds the per-member limit");break end
-                                member[field][#member[field]+1]=claim
+                                member[field][#member[field]+1]=Catalog.locationClaim(claim,pulse)
                             end
                         end
                     end
@@ -291,9 +396,7 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
         while head<=#queue do
             if head>limits.maxJoinVisits then out.partial=true;issue("A location join exceeds the visit limit");break end
             local visit=queue[head];head=head+1
-            local key=visit.id.."|"..(visit.claims[1] and (visit.claims[1].id or tostring(visit.claims[1])) or "")
-            if not seen[key] then
-                seen[key]=true
+            if rememberVisit(seen,visit) then
                 local existing=out.direct[visit.id] or {};out.direct[visit.id]=existing;existing[#existing+1]=visit
                 for _,source in ipairs(groups) do
                     local indices=source.segment.groups.byFrom[visit.id] or {}
@@ -310,7 +413,7 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
                         pulse()
                     end
                 end
-                local nextLink=references(outgoing[visit.id])
+                local nextLink=explicitLinks(visit.id,true,true)
                 local extra={}
                 for _,data in ipairs(nativeSources) do
                     local ordinal=Native.source(data).indexOf(visit.id)
@@ -350,9 +453,9 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
             matched=true
             for _,entry in ipairs({{values=claims,target=value.claims,seen=seenClaims},{values=path,target=value.pathClaims,seen=seenPath}}) do
                 for _,claim in ipairs(entry.values) do
-                    if not entry.seen[claim.id or claim] then
+                    if rememberClaim(entry.seen,claim) then
                         if #entry.target>=256 then pattern.partial=true;issue("Location evidence exceeds the per-member limit");break end
-                        entry.seen[claim.id or claim]=true;entry.target[#entry.target+1]=claim
+                        entry.target[#entry.target+1]=Catalog.locationClaim(claim,pulse)
                     end
                 end
             end

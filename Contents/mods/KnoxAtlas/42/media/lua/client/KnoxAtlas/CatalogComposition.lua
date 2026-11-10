@@ -1,6 +1,7 @@
 local Catalog=require "KnoxAtlas/Catalog"
 local RecordIds=require "KnoxAtlas/RecordIds"
 local Scheduler=require "KnoxAtlas/Scheduler"
+local Links=require "KnoxAtlas/LocationLinks"
 local Composition={}
 
 function Composition.allowance(private,totalBytes)
@@ -117,6 +118,10 @@ function Composition.job(private,public,options)
         coverage.unresolvedRelations=public.coverage.unresolvedRelations+(private.coverage.unresolvedRelations or 0)
         if resolved then coverage.relationCount,coverage.unresolvedRelations,out.missingEndpoints=Catalog.relationCoverage(out,pulse) end
         if coverage.unresolvedRelations>0 then gap("unresolved relation endpoints") end
+        out.locationLinks=Links.compose(public.locationLinks,private.locationLinks,out.entitiesById,out.idSource,
+            function(id) return Catalog.indexOf(out,id) end,pulse,
+            math.max(0,options.metadataMiB*1048576-private.resources.accountedBytes-public.resources.accountedBytes-bytes))
+        if out.locationLinks then bytes=bytes+2048+Catalog.retainedCost(out.locationLinks.payload,pulse) end
         local privateBytes,publicBytes=private.resources.accountedBytes,public.resources.accountedBytes
         local total=options.metadataMiB*1048576
         if privateBytes+publicBytes+bytes>total then return {compositionBytes=bytes,budgetLimited=true} end

@@ -1219,8 +1219,8 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         if not allowed then return end
         local lists={}
         for _,layer in ipairs(layers) do
-            if layer.partial or not layer.facets or not layer.facets.kind then return end
-            for kind,list in pairs(layer.facets.kind) do
+            if layer.partial or not layer.facets or not layer.facets.kind and layer.idSource.count>0 then return end
+            for kind,list in pairs(layer.facets.kind or {}) do
                 if allowed[fold(tostring(kind))] then lists[#lists+1]=RecordIds.postings(list,layer.idSource,layer.offset) end
                 spend()
             end
