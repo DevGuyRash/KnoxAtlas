@@ -4,6 +4,7 @@ local Text=require 'KnoxAtlas/Text'
 local Versions=require 'KnoxAtlas/GeometryVersions'
 local Data={}
 local viewKey={}
+local ownerKey={}
 local alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 local digits={};for i=1,#alphabet do digits[alphabet:byte(i)]=i-1 end
 local widths={numbers=0,strings=0,points=12,claims=15,claimLists=0,roads=51,nodes=9,edges=24,edgeLists=0,numberLists=0,segmentLists=0,roadLists=0,spatial=6,roadSpatial=6,nodeKeys=6,extraCuts=9,cutPatterns=12,earlierPairs=0,roadOrder=3}
@@ -76,6 +77,8 @@ function Data.scalars(store,scope)
 end
 function Data.open(store,scope)
  scope=scope or {}
+ local nativeKey,nativeBinding=scope.nativeKey,scope.nativeBinding
+ local function token(key)if key==nativeKey then return nativeBinding end end
  local pulse=scope.pulse or function()end
  local scalar=Data.scalars(store,scope)
  local sections=store.sections
@@ -165,8 +168,8 @@ function Data.open(store,scope)
  segmentMeta[viewKey]=function(value)return segment(value[1])end
  local reader={storage=store,column=column,variable=variable,number=number,text=text,point=point,road=road,node=node,edge=edge,segment=segment,list=list,roadIds=roadIds,nodeIds=nodeIds,edgeIds=edgeIds,roadViews=roadViews,segmentViews=segmentViews,findRoad=findRoad,keyText=keyText}
  function reader.registeredZones(count)registeredZones=count end
- roadMeta[viewKey]={owner=reader,kind='road',decode=function(value)return road(value[1])end}
- segmentMeta[viewKey]={owner=reader,kind='segment',decode=function(value)return segment(value[1])end}
+ roadMeta[ownerKey]=function(value)if getmetatable(value)==roadMeta then return reader,value[1],'road',token end end
+ segmentMeta[ownerKey]=function(value)if getmetatable(value)==segmentMeta then return reader,value[1],'segment',token end end
  function reader.source()
   local coverage={};for key,value in pairs(store.sourceCoverage) do coverage[key]=value end
   if registeredZones then coverage.registeredZones=registeredZones end
@@ -309,7 +312,8 @@ function Data.open(store,scope)
    return segment(index)[key]
   end}
   for i,index in ipairs(indices) do projectedRoads[i]=setmetatable({index},roadProjectionMeta);projectedSegments[i]=setmetatable({i},segmentProjectionMeta) end
-  roadProjectionMeta[viewKey]={owner=reader,kind='projectedRoad',decode=function(value)return projectedRoad(value[1])end}
+  roadProjectionMeta[viewKey]=function(value)return projectedRoad(value[1])end
+  roadProjectionMeta[ownerKey]=function(value)if getmetatable(value)==roadProjectionMeta then return reader,value[1],'projectedRoad',token end end
   segmentProjectionMeta[viewKey]=function(value)local own={};for key,item in pairs(segment(indices[value[1]])) do own[key]=item end;own.id=value[1];own.splits=projectedSegments[value[1]].splits;return own end
   local projectedById=setmetatable({},{__index=function(_,id)local index=findRoad(id);return index and chosen[index] and projectedRoad(index) or nil end})
   local projectedSpatialMemo=memo(128)
@@ -464,7 +468,7 @@ function Data.open(store,scope)
   for i=1,sections.spatial.count do result.spatial[text(column('spatial',i,1))]=list('segmentLists',column('spatial',i,2)) end
   return result
  end
- return reader
+ return reader,token
 end
 local function multiply(a,b,modulus)
  local low=b%65536
@@ -483,12 +487,11 @@ end
 function Data.unwrap(value)
  if type(value)~="table" then return value end
  local meta=getmetatable(value);local marker=meta and meta[viewKey]
- if type(marker)=="table" then return marker.decode(value) end
  return type(marker)=="function" and marker(value) or value
 end
 function Data.owner(value)
  if type(value)~="table" then return nil end
- local meta=getmetatable(value);local marker=meta and meta[viewKey]
- if type(marker)=="table" then return marker.owner,value[1],marker.kind end
+ local meta=getmetatable(value);local marker=meta and meta[ownerKey]
+ if type(marker)=="function" then return marker(value) end
 end
 return Data

@@ -14,6 +14,35 @@ local graphToken={}
 local startup
 local liveSources={}
 local pendingWrites={}
+local bindingKey={}
+local readerBindings={}
+local function viewBinding(value)
+    local _,_,_,token=Data.owner(value)
+    return type(token)=="function" and token(bindingKey)
+end
+local function readerBinding(record,identity,data)
+    for binding in pairs(readerBindings) do
+        if binding.identity==identity and binding.data==data and binding.mapSignature==record.mapSignature and Source.sameContext(binding.context,record) then return binding end
+    end
+    return {context=Source.context(record),identity=identity,data=data,mapSignature=record.mapSignature}
+end
+local function readerLease(binding)
+    if not binding or not readerBindings[binding] then return nil end
+    for _,lease in ipairs(leases) do
+        if lease.data==binding.data and lease.identity==binding.identity and lease.mapSignature==binding.mapSignature
+            and Source.sameContext(binding.context,lease.record) and Source.owns(lease.record,lease.identity) then return lease end
+    end
+end
+local function pruneReaderBindings()
+    for _,lease in ipairs(leases) do if not Source.owns(lease.record,lease.identity) then lease.context=nil end end
+    for binding in pairs(readerBindings) do
+        local retained=readerLease(binding)~=nil
+        if not retained then
+            for _,entry in ipairs(liveSources) do if entry.reader and viewBinding(entry.roads[1])==binding and Source.owns(entry.record,entry.identity) then retained=true;break end end
+        end
+        if not retained then binding.context=nil;readerBindings[binding]=nil end
+    end
+end
 local function inputSignature(record,identity)return table.concat({record.signature,identity,Versions.source,Versions.graph},"|")end
 local function geometrySignature(reader,first,second,settings)
     return table.concat({reader.source().geometrySignature,Versions.graph,string.format("%08x%08x",first,second),
@@ -51,11 +80,12 @@ local function adopt(bridge,chosen)
             local retained=false;for _ in pairs(lease.owners) do retained=true;break end
             if not retained then
                 if lease.identity~=chosen.identity or lease.record.navSignature~=chosen.record.navSignature or lease.mapSignature~=chosen.mapSignature then lease.active=false;Source.release(lease.record) end
-                lease.reader.clear();table.remove(leases,index)
+                lease.reader.clear();lease.context=nil;table.remove(leases,index)
             end
         end
     end
     bridge.nativeRoadCacheLease=chosen
+    pruneReaderBindings()
 end
 local function allowed()
     if not ISWorldMap or type(ISWorldMap.IsAllowed)~="function" then return false end
@@ -83,7 +113,7 @@ function Cache.sourceJob(bridge,mapUI,geometryOnly)
         local identity=bridge:mapSourceIdentity()
         local lease
         for _,candidate in ipairs(leases) do
-            if candidate.raw==record.rawSignature and candidate.mapSignature==record.mapSignature and candidate.record.complete==record.complete and Source.sameContext(candidate.context,record) then lease=candidate;break end
+            if candidate.identity==identity and candidate.raw==record.rawSignature and candidate.mapSignature==record.mapSignature and candidate.record.complete==record.complete and Source.sameContext(candidate.context,record) then lease=candidate;break end
         end
         if lease then
             if lease.record~=record then Source.release(lease.record) end
@@ -101,7 +131,8 @@ function Cache.sourceJob(bridge,mapUI,geometryOnly)
             end
         end
         if not value then return {available=false,reason="No compatible native geometry cache.",source=record,identity=identity} end
-        local reader=Data.open(value,{mapSignature=record.mapSignature,registeredZones=record.registeredZones,labelsVerified=record.complete,pulse=pulse})
+        local binding=readerBinding(record,identity,value)
+        local reader=Data.open(value,{mapSignature=record.mapSignature,registeredZones=record.registeredZones,labelsVerified=record.complete,pulse=pulse,nativeKey=bindingKey,nativeBinding=binding})
         local summary
         if fixed then
             check(Builtin.owns(value) and value.invariants.graphDigest=="4e8f965aa1ebd0bdc0bc8db21352c78dae54c92348e4f037887dd5d6e8f756e0","Owned native graph invariant mismatch")
@@ -109,6 +140,7 @@ function Cache.sourceJob(bridge,mapUI,geometryOnly)
         else summary=reader.validate(pulse) end
         local current=await(Source.verifyJob(record,identity),budget)
         if not current or not Source.owns(record,identity) or not allowed() then return {available=false,reason="Native cache authority changed during restoration."} end
+        readerBindings[binding]=true
         lease={reader=reader,data=value,record=record,identity=identity,raw=record.rawSignature,mapSignature=record.mapSignature,summary=summary,owners={[bridge.nativeRoadCacheOwner]=true},fixed=fixed,context=Source.context(record)}
         leases[#leases+1]=lease
         adopt(bridge,lease)
@@ -126,7 +158,9 @@ function Cache.compactSourceJob(bridge,result,record,identity)
         check(Source.owns(record,identity),"Native source changed before column normalization")
         local writer=Writer.new(result,record,pulse)
         local value=writer.sourceColumns()
-        local reader=Data.open(value,{mapSignature=record.mapSignature,registeredZones=record.registeredZones,pulse=pulse})
+        local binding=readerBinding(record,identity,value)
+        local reader=Data.open(value,{mapSignature=record.mapSignature,registeredZones=record.registeredZones,pulse=pulse,nativeKey=bindingKey,nativeBinding=binding})
+        readerBindings[binding]=true
         local compact=reader.source();compact.nativeIdentity=result.nativeIdentity;compact.revision=result.revision
         compact.unlabelledSuffix=result.unlabelledSuffix
         compact.geometrySignature=result.geometrySignature or compact.geometrySignature;compact.sourceState='verified_native_source';compact.labelsVerified=true
@@ -155,8 +189,10 @@ function Cache.compiled(compiler,graph,settings,pulse)
     check(Source.owns(entry.record,entry.identity),"Native source changed before compact publication")
     compiler.writer.setPulse(pulse)
     local value=compiler.writer.finish(graph,nil,nil)
-    local reader=Data.open(value,{mapSignature=entry.record.mapSignature,registeredZones=entry.record.registeredZones,pulse=pulse})
-    local lease={reader=reader,data=value,record=entry.record,identity=entry.identity,raw=entry.record.rawSignature,mapSignature=entry.record.mapSignature,owners={[entry.owner]=true},fixed=false,sourceReaders=entry.reader and {[entry.reader]=true} or nil,context=Source.context(entry.record)}
+    local binding=entry.reader and viewBinding(entry.roads[1]) or readerBinding(entry.record,entry.identity,value)
+    binding.data=value;readerBindings[binding]=true
+    local reader=Data.open(value,{mapSignature=entry.record.mapSignature,registeredZones=entry.record.registeredZones,pulse=pulse,nativeKey=bindingKey,nativeBinding=binding})
+    local lease={reader=reader,data=value,record=entry.record,identity=entry.identity,raw=entry.record.rawSignature,mapSignature=entry.record.mapSignature,owners={[entry.owner]=true},fixed=false,context=Source.context(entry.record)}
     leases[#leases+1]=lease
     adopt(entry.bridge,lease)
     local result=reader.graph();result.settings=settings;result.signature=graph.signature
@@ -235,11 +271,13 @@ function Cache.bind(bridge,store,scheduler)
 end
 function Cache.preparing(bridge)return bridge.nativeRoadCachePreparing==true end
 function Cache.graph(roads,settings,pulse)
-    local reader=roads[1] and Data.owner(roads[1])
+    if not roads[1] then return nil end
+    local reader,_,_,token=Data.owner(roads[1])
     if not reader then return nil end
-    local lease
-    for _,candidate in ipairs(leases) do if candidate.reader==reader or candidate.sourceReaders and candidate.sourceReaders[reader] then lease=candidate;break end end
+    local binding=type(token)=="function" and token(bindingKey)
+    local lease=readerLease(binding)
     if not lease then
+        pruneReaderBindings()
         for _,entry in ipairs(liveSources) do if entry.reader==reader and Source.owns(entry.record,entry.identity) then return nil end end
     end
     if not enabled or not lease or not allowed() or not Source.owns(lease.record,lease.identity) then return false,"Cached native source requires current verification and presentation permission." end
@@ -261,7 +299,7 @@ function Cache.verify(graph,budget)
     if not Cache.fence(graph) then return false end
     local current,failure=await(Source.verifyJob(lease.record,lease.identity),budget)
     if failure or current~=true then
-        lease.active=false;Source.invalidate(lease.identity);return false
+        lease.active=false;Source.invalidate(lease.identity);pruneReaderBindings();return false
     end
     return Cache.fence(graph)
 end
@@ -291,7 +329,7 @@ function Cache.release(bridge)
     for index=#leases,1,-1 do
         local lease=leases[index];if lease.owners[owner] then identities[lease.identity]=true end;lease.owners[owner]=nil
         local retained=false;for _ in pairs(lease.owners) do retained=true;break end
-        if not retained then lease.active=false;lease.reader.clear();Source.release(lease.record);table.remove(leases,index) end
+        if not retained then lease.active=false;lease.reader.clear();lease.context=nil;Source.release(lease.record);table.remove(leases,index) end
     end
     bridge.nativeRoadCacheLease=nil
     for identity in pairs(identities) do
@@ -300,11 +338,14 @@ function Cache.release(bridge)
         if not retained then for _,entry in ipairs(liveSources) do if entry.identity==identity then retained=true;break end end end
         if not retained then Source.invalidate(identity) end
     end
+    pruneReaderBindings()
 end
 function Cache.invalidate()
     if startup then startup.job.cancel();startup=nil end
-    for _,lease in ipairs(leases) do lease.active=false;lease.reader.clear() end
+    for _,lease in ipairs(leases) do lease.active=false;lease.reader.clear();lease.context=nil end
     leases={};graphLeases={};Source.invalidate()
+    for binding in pairs(readerBindings) do binding.context=nil end
+    readerBindings={}
     liveSources={}
     for _,item in ipairs(pendingWrites) do item.job.cancel() end;pendingWrites={}
 end
