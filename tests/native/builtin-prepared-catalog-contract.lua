@@ -19,7 +19,42 @@ local function clone(value)
     for key,item in pairs(value) do out[key]=clone(item) end
     return out
 end
+local function comparisonView(value)
+    if type(value)~="table" or value.locationLinks==nil then return value end
+    local segments,links=value.relationSources,value.locationLinks
+    assert(type(segments)=="table" and type(links)=="table" and type(links.relations)=="table",
+        "Location index comparison requires its declared relation sources")
+    local ordinals,declared={},0
+    for ordinal,segment in pairs(segments) do
+        assert(type(ordinal)=="number" and ordinal%1==0 and ordinal>=1 and ordinal<=#segments,
+            "Declared relation sources must be a complete ordinal array")
+        assert(type(segment)=="table" and ordinals[segment]==nil,
+            "Every relation descriptor must have exactly one declared ordinal")
+        ordinals[segment]=ordinal;declared=declared+1
+    end
+    assert(declared==#segments,"No declared relation source may be omitted")
+    local relations=Json.isArray(links.relations) and Json.array() or {}
+    local indexed=0
+    for segment,index in pairs(links.relations) do
+        local ordinal=assert(ordinals[segment],"Every indexed relation descriptor must belong to the catalog")
+        assert(relations[ordinal]==nil,"An indexed relation ordinal cannot be repeated")
+        relations[ordinal]=index;indexed=indexed+1
+    end
+    local copied=0
+    for ordinal,index in pairs(relations) do
+        assert(links.relations[segments[ordinal]]==index,"Every indexed value must remain bound to its declared source")
+        copied=copied+1
+    end
+    assert(copied==indexed,"No indexed relation value may be omitted")
+    local view=Json.isArray(value) and Json.array() or {}
+    local indexView=Json.isArray(links) and Json.array() or {}
+    for key,item in pairs(value) do view[key]=item end
+    for key,item in pairs(links) do indexView[key]=item end
+    indexView.relations=relations;view.locationLinks=indexView
+    return view
+end
 local function same(expected,actual,path)
+    expected,actual=comparisonView(expected),comparisonView(actual)
     path=path or "catalog"
     assert(type(expected)==type(actual),path.." must preserve its type")
     if type(expected)~="table" then assert(expected==actual,path.." must preserve its value"); return end
