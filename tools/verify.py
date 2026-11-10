@@ -175,6 +175,10 @@ def main():
         for name, command, timeout in checks:
             report["checks"].append(run_check(name, command, evidence, timeout))
         if game:
+            for name in ("native-distance", "native-map-motion", "native-ui-sound"):
+                report["checks"].append(run_check(name, [sys.executable,
+                    str(ROOT / "tests/native" / (name + ".py")), "--game", str(game),
+                    "--evidence", str(evidence / name)], evidence, 240))
             native = list(native_checks)
             native.extend(domain_checks)
             native = [path for path in native if path.name != "catalog_relations.lua"]

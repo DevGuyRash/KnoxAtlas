@@ -40,6 +40,10 @@ python3 tests/native/native-road-derivation.py --runtime /path/to/ProjectZomboid
 
 Successful derivation returns a non-publishing result. Local passive-cache admission stays disabled while whole-application memory and gameplay latency remain unqualified. Native source currency describes an observation window. Detected source mismatches, permission changes, and known map, mod, or context changes still reject work. The proof does not establish a linearizable view of native world state.
 
+The same combined native run checks explored-only road and route visibility with isolated native `WorldMapVisited` flags. A separate exact-rational oracle checks 10,402 directional segments in Lua 5.1 and the pinned Kahlua engine. Its existing 60-second Lua and 180-second native-wrapper limits fit inside the combined verifier's 300-second limit. These are coverage and ownership contracts. They do not establish rendered-client behavior. Overlay publication omits whole unproved lines after its shared 512-cell budget and sets `map.partial`.
+
+The combined native run also checks the reviewed horizontal distance convention, production cluster zoom against the native renderer, and native guidance cue provenance and zero-handle behavior. Each preference runner has a 240-second outer limit. The distance runner has at most 180 seconds of bounded native subprocesses. These checks do not qualify rendered preference changes or audible game output.
+
 To reproduce one native contract, run the narrower entry point.
 
 ```sh
