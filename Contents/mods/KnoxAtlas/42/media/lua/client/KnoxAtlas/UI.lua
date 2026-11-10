@@ -2714,8 +2714,10 @@ local function updateGuidanceSound(state,view)
     state.soundCues=state.soundCues or {}
     local now=getTimestampMs()
     if state.soundCues[key] or state.soundAt and now-state.soundAt<2000 then return end
-    local ok=pcall(function() getSoundManager():playUISound("UISelectListItem") end)
-    if ok then state.soundCues[key]=true; state.soundAt=now else state.soundFailed=true end
+    local ok,handle=pcall(function() return getSoundManager():playUISound("UISelectListItem") end)
+    state.soundAt=now
+    if not ok then state.soundFailed=true
+    elseif type(handle)=="number" and handle~=0 then state.soundCues[key]=true end
 end
 
 function UI.attach(map,app)

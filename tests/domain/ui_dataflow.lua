@@ -849,7 +849,7 @@ end)
 
 test("native guidance cues are optional, deduplicated, and stop when guidance pauses",function()
     local sounds={}
-    getSoundManager=function() return {playUISound=function(_,sound) sounds[#sounds+1]=sound end} end
+    getSoundManager=function() return {playUISound=function(_,sound) sounds[#sounds+1]=sound;return #sounds end} end
     local view={plan={stops={}},execution={id="trip",status="active",calculationSignature="route"},guidance={maneuver={kind="left",distanceFromStart=100,distanceTiles=100,edgeId="left"}},settings={values=Settings.defaults()},capabilities={guidanceSound=true}}
     local app={playerNum=0,view=function() return view end,dispatch=function() return true end}
     now=50000; local detach=UI.install(app)
@@ -866,6 +866,27 @@ test("native guidance cues are optional, deduplicated, and stop when guidance pa
     view.settings.values["navigation.sound"]=false
     view.guidance.maneuver={kind="u_turn",distanceFromStart=220,distanceTiles=10,edgeId="return"}; now=65000; UI.update(app); assert(#sounds==3)
     detach(); getSoundManager=nil
+end)
+
+test("zero native sound handles remain pending with bounded retries and errors stop further attempts",function()
+    local attempts,handle=0,0
+    getSoundManager=function() return {playUISound=function()
+        attempts=attempts+1
+        if handle=="error" then error("native sound unavailable") end
+        return handle
+    end} end
+    local view={plan={stops={}},execution={id="muted-trip",status="active"},guidance={maneuver={kind="left",distanceTiles=30,edgeId="left"}},settings={values=Settings.defaults()},capabilities={guidanceSound=true}}
+    view.settings.values["navigation.sound"]=true
+    local app={playerNum=0,view=function() return view end,dispatch=function() return true end}
+    now=70000;local detach=UI.install(app)
+    assert(attempts==1,"A native zero return is an attempt, not a sound instance")
+    now=71999;UI.update(app);assert(attempts==1,"Muted cues cannot retry on every frame")
+    handle=42;now=72000;UI.update(app);assert(attempts==2,"An unmuted maneuver can retry after the throttle")
+    now=75000;UI.update(app);assert(attempts==2,"A successful sound instance consumes the maneuver cue")
+    view.guidance.maneuver={kind="arrive",distanceTiles=10,stopId="depot"};handle="error"
+    UI.update(app);assert(attempts==3)
+    now=80000;UI.update(app);assert(attempts==3,"A native exception cannot repeat every update")
+    detach();getSoundManager=nil
 end)
 
 test("visible native symbols reserve space before a drawing tool is selected",function()

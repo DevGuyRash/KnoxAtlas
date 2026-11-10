@@ -319,6 +319,15 @@ getPlayerMiniMap=function() return nil end
     local actions={"controls.open","controls.search","controls.recenter","controls.stop","controls.mark"}
     for i,key in ipairs(actions) do set(app,key,"Alt+F"..(i+9)) end
     local uninstall=UI.install(app)
+    local originalSound=getSoundManager;local cues=0
+    getSoundManager=function() return {playUISound=function(_,cue) assert(cue=="UISelectListItem");cues=cues+1;return cues end} end
+    bridge.flags.guidanceSound=true;set(app,"navigation.sound",true)
+    app:view().execution={id="settings-sound",status="active"};app:view().guidance={maneuver={kind="left",distanceTiles=20,edgeId="left"}};now=6000;UI.update(app)
+    effect("navigation.sound","enabled native guidance starts one nearby maneuver cue",cues,1)
+    now=9000;UI.update(app);effect("navigation.sound","a successful native sound handle deduplicates the maneuver",cues,1)
+    set(app,"navigation.sound",false);app:view().execution={id="settings-sound",status="active"};app:view().guidance={maneuver={kind="arrive",distanceTiles=10,stopId="depot"}};now=12000;UI.update(app)
+    effect("navigation.sound","muting prevents the pending arrival cue",cues,1)
+    getSoundManager=originalSound
     handler(10);effect("controls.open","the rebound shortcut toggles the Atlas workspace",work.active,false)
     handler(10);effect("controls.open","the same shortcut reopens the workspace",work.active,true)
     handler(11);effect("controls.search","the rebound shortcut focuses the native search entry",work.search.focused,true)

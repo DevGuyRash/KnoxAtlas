@@ -3779,9 +3779,7 @@
     }
   ],
   "consumerPolicy": "Every supported shipped setting requires at least one observed downstream consumer effect. Expected effects are fixed in settings-effects.lua, settings-consumers.lua, and settings-bootstrap.lua from PRD sections 13 and 17/T03, the fixed preference contract, and independently authored fixture inputs. Value echo, serialization alone, and synthetic capability enablement do not qualify a consumer.",
-  "unsupportedConsumers": {
-    "navigation.sound": "The supported game capability gate reports no verified native guidance sound."
-  },
+  "unsupportedConsumers": {},
   "consumerEffects": [
     "map.reveal",
     "map.orientation",
@@ -3812,6 +3810,7 @@
     "navigation.autoZoom",
     "navigation.maneuverSize",
     "navigation.units",
+    "navigation.sound",
     "navigation.arrivalRadius",
     "navigation.rerouteDistance",
     "navigation.rerouteDelay",
