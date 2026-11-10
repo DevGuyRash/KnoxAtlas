@@ -405,9 +405,14 @@ end
 local function atPath(value,path)
     if type(value)~="table" then return nil end
     if value[path]~=nil then return value[path] end
-    for part in path:gmatch("[^.]+") do
-        if type(value)~="table" then return nil end
-        value=value[part]
+    local first=1
+    while first<=#path do
+        local last=path:find(".",first,true) or #path+1
+        if last>first then
+            if type(value)~="table" then return nil end
+            value=value[path:sub(first,last-1)]
+        end
+        first=last+1
     end
     return value
 end
