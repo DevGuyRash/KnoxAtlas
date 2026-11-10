@@ -432,6 +432,53 @@ test("map overlays and interval previews remain below child sheets and detach re
     Overlay.draw,Overlay.drawEdit=originalDraw,originalEdit; Workspace.layout=originalLayout
 end)
 
+test("modal wheels leave native map zoom unchanged and ordinary map wheels resume after closing",function()
+    local originalLayout=Workspace.layout; Workspace.layout=function() end
+    local _,app=workspace({settings={values=Settings.defaults()}})
+    local map=element(0,0,1280,720); local zoom=10
+    local nativeWheel=function(_,delta) zoom=zoom-delta; return true end
+    map.onMouseWheel=nativeWheel
+    local detach=UI.attach(map,app); local work=map.children[1]; work.releaseFocus=function() end
+    assert(map:onMouseWheel(1) and zoom==9,"a bare map wheel must reach native zoom")
+    work.sheet={}
+    assert(map:onMouseWheel(7) and zoom==9,"a modal wheel must not change the background map")
+    work.sheet=nil
+    assert(map:onMouseWheel(-1) and zoom==10,"closing a modal must restore native map wheel behavior")
+    work.active=false; work.sheet={}
+    assert(map:onMouseWheel(1) and zoom==9,"Atlas off must preserve native map wheel behavior")
+    detach(); assert(map.onMouseWheel==nativeWheel)
+    map.knoxAtlasMini=true
+    local detachMini=UI.attach(map,app)
+    assert(map.onMouseWheel==nativeWheel and map:onMouseWheel(1) and zoom==8,"the minimap must retain its native wheel callback")
+    detachMini(); Workspace.layout=originalLayout
+end)
+
+test("empty map space forwards right buttons while sheets and native tools keep their input",function()
+    local originalLayout=Workspace.layout; Workspace.layout=function() end
+    local _,app=workspace({settings={values=Settings.defaults()},map={floor=0}})
+    local map=element(0,0,1280,720); local calls=0; local handled=false; local options={}
+    map.mapAPI={uiToWorldX=function(_,x) return x+100 end,uiToWorldY=function(_,_,y) return y+200 end}
+    map.getAbsoluteX=function() return 0 end; map.getAbsoluteY=function() return 0 end
+    local nativeRight=function(_,x,y) calls=calls+1; assert(x==50 and y==60); return handled end
+    map.onRightMouseUp=nativeRight
+    local previousContext=ISContextMenu
+    ISContextMenu={get=function() return {addOption=function(_,title,work,action,point) options[#options+1]={title=title,work=work,action=action,point=point} end} end}
+    local detach=UI.attach(map,app); local work=map.children[1]; work.releaseFocus=function() end
+    assert(work:onRightMouseDown()==false and work:onRightMouseUp()==false,"empty workspace must let the native map receive both right-button phases")
+    assert(map:onRightMouseUp(50,60) and calls==1 and #options==1)
+    assert(options[1].title=="Add Atlas waypoint here" and options[1].point.x==150 and options[1].point.y==260)
+    work.sheet={}
+    assert(work:onRightMouseDown() and work:onRightMouseUp(),"a sheet must consume background right buttons before native map dispatch")
+    work.sheet=nil; handled=true
+    assert(map:onRightMouseUp(50,60) and calls==2 and #options==1,"a handled native context must retain priority")
+    handled=false; map.symbolsUI={currentTool={}}
+    assert(map:onRightMouseUp(50,60)==false and calls==3 and #options==1,"an active native drawing tool must not gain an Atlas menu")
+    map.symbolsUI=nil; work.active=false
+    assert(map:onRightMouseUp(50,60)==false and calls==4 and #options==1,"Atlas off must not add a map context option")
+    detach(); assert(map.onRightMouseUp==nativeRight)
+    ISContextMenu=previousContext; Workspace.layout=originalLayout
+end)
+
 test("reviewed JSON copies exactly and each repeated export reopens its review",function()
     local text='{"schema":1,"kind":"plan","name":"Home","point":{"x":10818.5,"y":9436.5}}'
     local view={exportText=text,settings={values=Settings.defaults()}}

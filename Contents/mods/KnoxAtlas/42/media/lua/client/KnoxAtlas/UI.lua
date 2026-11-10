@@ -2603,6 +2603,8 @@ function Workspace:onMouseDown() return false end
 function Workspace:onMouseUp() return false end
 function Workspace:onMouseMove() return false end
 function Workspace:onMouseWheel() return false end
+function Workspace:onRightMouseDown() return self.sheet~=nil end
+function Workspace:onRightMouseUp() return self.sheet~=nil end
 function Workspace:onJoypadDown(key,data)
     if key==Joypad.BButton then setJoypadFocus(data.player,self.map)
     else ISPanelJoypad.onJoypadDown(self,key,data) end
@@ -2779,6 +2781,7 @@ function UI.attach(map,app)
             return result
         end)
         wrap("onMouseWheel",function(original,self,...)
+            if state.workspace.active and state.workspace.sheet then return true end
             manualZoom(state)
             if original then return original(self,...) end
         end)
