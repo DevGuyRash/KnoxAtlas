@@ -90,6 +90,7 @@ local function bridgeFixture(records, profile)
     function bridge:visibleInventorySample() return nil end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
+    function bridge:explorationGrid() return 1,"fixture-unit-grid" end
     function bridge:readModFile(mod, path) return self.files[mod .. "/" .. path], self.files[mod .. "/" .. path] == nil and "not_found" or nil end
     function bridge:catalogJob()
         return completedJob("local-catalog", {sourceId="local_game", signature="native-" .. self.mapRevision,
@@ -2261,6 +2262,24 @@ test("Cold exploration filtering runs inside the budgeted job",function()
     assert(job); local result=job.step(1)
     assert(not result.done); assert(probes<=1,"A single operation cannot filter the whole network")
     settle(state.app); equal(state.app.scheduler.failed,0)
+end)
+
+test("Exploration permission changes reject ready previews and terminate pending graph requests",function()
+    local state=withRoads(world());createPlan(state)
+    local grid=state.bridge.explorationGrid
+    assert(state.app:calculate(nil,true,copy(state.app.plan)));settle(state.app)
+    local preview=state.app.preview
+    equal(preview.status,"ready")
+    state.bridge.explorationGrid=function() return nil,"fixture-map-disallowed" end
+    rejected(state.app,{type="applyPreview",previewId=preview.id})
+    equal(state.app.preview,preview,"A rejected preview must preserve the review")
+    state.bridge.explorationGrid=grid
+    assert(state.app:calculate(nil,true,copy(state.app.plan)))
+    equal(state.app.routeRequests["route-preview"].phase,"graph")
+    state.bridge.explorationGrid=function() return nil,"fixture-map-disallowed" end
+    settle(state.app)
+    equal(state.app.routeRequests["route-preview"],nil,"A revoked graph request must finish")
+    equal(state.app.preview.status,"conflict");equal(state.app.graphBuild,nil)
 end)
 
 test("Append saved stops is an explicit preview preserving draft intent and remapping every owning identity",function()

@@ -1512,6 +1512,7 @@ local function uiAppFixture(options)
     function bridge:visibleInventorySample() return nil end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
+    function bridge:explorationGrid() return 1,"fixture-unit-grid" end
     function bridge:readModFile() return nil,"not_found" end
     function bridge:catalogJob()
         return {key="ui-fixture-catalog",priority=5,signature="ui-empty",cancel=function() end,step=function()

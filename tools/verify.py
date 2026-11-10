@@ -169,6 +169,7 @@ def main():
         checks.extend(("domain-" + path.stem, [lua, str(path)], 120)
                       for path in domain_checks)
         checks.append(("regex-oracle", [sys.executable, str(ROOT / "tests/domain/regex_oracle.py")], 180))
+        checks.append(("exploration-oracle", [sys.executable, str(ROOT / "tests/domain/exploration_oracle.py")], 90))
         checks.append(("vanilla-exporter", [sys.executable, str(ROOT / "tests/domain/vanilla_sources.py")]
                        + (["--game", str(game)] if game else []), 120))
         for name, command, timeout in checks:
@@ -197,6 +198,12 @@ def main():
                 "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],
                 "--check", str(ROOT / "tests/native/native-route-association.lua"),
                 "--evidence", str(evidence / "native-route-association")], evidence, 180))
+            report["checks"].append(run_check("native-road-exploration", [sys.executable,
+                str(ROOT / "tests/native/native-exploration.py"), "--game", str(game),
+                "--evidence", str(evidence / "native-road-exploration")], evidence, 120))
+            report["checks"].append(run_check("native-exploration-oracle", [sys.executable,
+                str(ROOT / "tests/domain/exploration_oracle.py"), "--game", str(game),
+                "--evidence", str(evidence / "native-exploration-oracle")], evidence, 300))
             report["checks"].append(run_check("native-private-storage", [sys.executable,
                 str(ROOT / "tests/native/storage-physical.py"), "--game", str(game),
                 "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],

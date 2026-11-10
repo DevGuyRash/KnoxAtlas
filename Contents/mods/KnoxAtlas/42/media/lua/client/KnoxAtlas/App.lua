@@ -20,6 +20,7 @@ local BuiltinSnapshots=require "KnoxAtlas/BuiltinSnapshots"
 local Json=require "KnoxAtlas/Json"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Text=require "KnoxAtlas/Text"
+local Exploration=require "KnoxAtlas/Exploration"
 local App={}
 App.__index=App
 
@@ -166,6 +167,9 @@ local function routeRequestSettings(app,plan)
     for key,value in pairs(settingSnapshot(app.settings)) do if key:sub(1,11)~="navigation." then values[key]=value end end
     for key,value in pairs((plan or app.plan or {}).settings or {}) do if key:sub(1,11)~="navigation." then values[key]=value end end
     values.mapReveal=app.settings["map.reveal"]
+    if values.mapReveal~="full" then
+        values.explorationCellSize,values.explorationBasis=app.bridge:explorationGrid()
+    end
     return assert(Json.encode(values))
 end
 
@@ -1361,13 +1365,16 @@ function App:buildGraph(plan,priority)
     end
     local options={inferCrossings=preference(self,"route.inferConnectivity",plan),inputSignature=self.roadGeometrySignature or self.scope.maps..":"..#self.roads,
         maxSegments=100000}
-    local input=assert(Json.encode({geometry=options.inputSignature,reveal=self.settings["map.reveal"],inferCrossings=options.inferCrossings,maxSegments=options.maxSegments}))
+    local cellSize,explorationBasis=self.bridge:explorationGrid()
+    local input=assert(Json.encode({geometry=options.inputSignature,reveal=self.settings["map.reveal"],inferCrossings=options.inferCrossings,maxSegments=options.maxSegments,
+        explorationBasis=explorationBasis,explorationCellSize=cellSize}))
     if self.graphBuild and self.graphBuild.input==input then
         if priority then self.graphBuild.requested=true; self.scheduler:prioritize("route-graph",priority) end
         return
     end
     local source=self.roads
-    local build={input=input,geometry=self.roadGeometrySignature,reveal=self.settings["map.reveal"],requested=priority~=nil}
+    local build={input=input,geometry=self.roadGeometrySignature,reveal=self.settings["map.reveal"],requested=priority~=nil,
+        scope=self.scope,scopeId=self.scope.id,maps=self.scope.maps,explorationBasis=explorationBasis,cellSize=cellSize}
     self.graphBuild=build
     local job=Scheduler.job("route-graph",priority or 30,input,function(pulse,currentBudget)
         local roads,ids={},{}
@@ -1385,10 +1392,7 @@ function App:buildGraph(plan,priority)
         for _,road in ipairs(source) do
             local visible=true
             if build.reveal~="full" then
-                for _,p in ipairs(road.points) do
-                    pulse()
-                    if not self.bridge:isExplored(p) then visible=false; break end
-                end
+                visible=Exploration.known(road.points,cellSize,self.bridge,pulse)
             end
             if visible then
                 roads[#roads+1]=road; ids[#ids+1]=road.id
@@ -1412,14 +1416,23 @@ function App:buildGraph(plan,priority)
         end
     end)
     self.scheduler:submit(job,function(result,error)
+        local currentCellSize,currentBasis=self.bridge:explorationGrid()
         if self.graphBuild~=build then
             if result and result.graph~=self.graph then Routing.releaseGraph(result.graph) end
+            return
+        end
+        if self.scope~=build.scope or self.scope.id~=build.scopeId or self.scope.maps~=build.maps
+            or not self.running or self.erasingProfile or self.purgeFailed or self.profileChangeRequested
+            or self.settings["map.reveal"]~=build.reveal or currentBasis~=build.explorationBasis or currentCellSize~=build.cellSize then
+            if result and result.graph~=self.graph then Routing.releaseGraph(result.graph) end
+            self.graphBuild=nil;self:_failGraphRequests("Map exploration context changed. Recalculate the route.")
             return
         end
         self.graphBuild=nil
         if error then self:_error("Road graph",error); self:_failGraphRequests(error); return end
         if self.graph and self.graph~=result.graph then Routing.releaseGraph(self.graph) end
         self.graph=result.graph; self.graphGeometry=build.geometry; self.graphReveal=build.reveal
+        self.graph.coverage.explorationBasis=build.reveal=="full" and "full_atlas" or build.explorationBasis
         self.graphInput=build.input; self.graphRoadIds=result.ids; self.graphSource=source
         local requested=self:_resumeGraphRequests(true)
         if not result.unchanged and not requested and not build.requested and self.plan then self:calculate(self.execution and {kind="remaining"} or nil,false) end
@@ -2051,12 +2064,16 @@ function App:publish()
         end
     end
     local visibleRoads,partial=self:_visibleRoads(self:_viewport(),math.min(200,self.settings["performance.overlayCap"] or 2000))
+    local cellSize,explorationBasis=self.bridge:explorationGrid()
+    local explorationBudget={remaining=512}
+    local fullAtlas=self.settings["map.reveal"]=="full"
+    local function geometryKnown(points)
+        return fullAtlas or Exploration.known(points,cellSize,self.bridge,nil,explorationBudget)
+    end
+    map.explorationBasis=fullAtlas and "full_atlas" or explorationBasis
     map.partial=partial
     for _,road in ipairs(visibleRoads) do
-        local visible=self.settings["map.reveal"]=="full"
-        if not visible then
-            visible=true; for _,p in ipairs(road.points) do if not self.bridge:isExplored(p) then visible=false; break end end
-        end
+        local visible=geometryKnown(road.points)
         if visible then
             map.roads[#map.roads+1]={id=road.id,geometry=road.points,label=road.name,explored=visible,
                 anchor={mapSignature=road.mapSignature,sourceId=road.sourceId,geometry=road.points,
@@ -2065,20 +2082,22 @@ function App:publish()
     end
     local function lines(calculation,target)
         for _,leg in ipairs(calculation and calculation.legs or {}) do
-            local explored=true
-            for _,p in ipairs(leg.geometry or {}) do if not self.bridge:isExplored(p) then explored=false; break end end
-            target[#target+1]={id=leg.id,geometry=leg.geometry,explored=explored}
+            if not fullAtlas and explorationBudget.remaining<=0 then explorationBudget.exhausted=true; break end
+            if geometryKnown(leg.geometry) then target[#target+1]={id=leg.id,geometry=leg.geometry,explored=true} end
         end
     end
     lines(self.calculation,map.route); lines(self.preview and self.preview.calculation,map.previewRoute)
     if self.inspector then
-        if self.inspector.road then map.highlight={{geometry=self.inspector.road.geometry or self.inspector.road.points,explored=true}}
+        if self.inspector.road then
+            local geometry=self.inspector.road.geometry or self.inspector.road.points
+            if geometryKnown(geometry) then map.highlight={{geometry=geometry,explored=true}} end
         elseif self.inspector.leg then lines({legs={self.inspector.leg}},map.highlight)
         elseif self.inspector.stop then
             local stop=self.inspector.stop
             for _,leg in ipairs(self.calculation and self.calculation.legs or {}) do if leg.toStopId==stop.id then lines({legs={leg}},map.highlight) end end
         end
     end
+    map.partial=map.partial or explorationBudget.exhausted or not fullAtlas and not cellSize
     local plan=self.plan and copy(self.plan)
     if plan then plan.calculation=self.calculation; plan.dirty=self.planDirty end
     local guidance=self.guidance

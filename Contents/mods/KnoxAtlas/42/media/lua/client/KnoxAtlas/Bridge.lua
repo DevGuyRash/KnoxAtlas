@@ -702,6 +702,13 @@ function Bridge:isExplored(p)
     return ok and value==true
 end
 
+function Bridge:explorationGrid()
+    if self.build~="42.22.2" then return nil,"unsupported-native-known-build:"..tostring(self.build) end
+    if not WorldMapVisited then return nil,"native-known-unavailable" end
+    if ISWorldMap and ISWorldMap.IsAllowed and not ISWorldMap.IsAllowed() then return nil,"native-map-disallowed" end
+    return 32,"native-known-42.22.2-grid32-v1"
+end
+
 local function vehicleDefinition(bridge, name, script)
     local generation=bridge.build.."|"..bridge.modSignature.."|"..name.."|"..tostring(call(script,"getScriptVersion") or "unknown")
     bridge.vehicleDefinitions=bridge.vehicleDefinitions or {}

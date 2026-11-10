@@ -29,6 +29,7 @@ local function fixture()
     function bridge:visibleInventorySample() end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
+    function bridge:explorationGrid() return 1,"fixture-unit-grid" end
     function bridge:catalogJob() return done("local-catalog",{sourceId="local_game",signature="native-fixture",
         manifest={sourceClass="local",lineageId="game"},records=self.records,relations={}}) end
     function bridge:readModFile() return nil,"not_found" end

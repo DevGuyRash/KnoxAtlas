@@ -43,6 +43,7 @@ local function start(current,previous)
     function bridge:wallNow() return 1000 end
     function bridge:rules() return rules end
     function bridge:capabilities() return {} end
+    function bridge:explorationGrid() return 1,"fixture-unit-grid" end
     function bridge:catalogJob() return {key="local",signature="empty",step=function() return {done=true,result={sourceId="local_game",signature="empty",records={},relations={}}} end} end
     function bridge:readModFile() return nil,"not_found" end
     function bridge:shutdown() end

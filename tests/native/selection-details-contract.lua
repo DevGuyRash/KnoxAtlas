@@ -89,6 +89,7 @@ local function bridgeFixture(records, profile)
     function bridge:visibleInventorySample() return nil end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
+    function bridge:explorationGrid() return 1,"fixture-unit-grid" end
     function bridge:readModFile(mod, path) return self.files[mod .. "/" .. path], self.files[mod .. "/" .. path] == nil and "not_found" or nil end
     function bridge:catalogJob()
         return completedJob("local-catalog", {sourceId="local_game", signature="native-" .. self.mapRevision,
