@@ -80,7 +80,33 @@ local defaultUnits = {["observed.age"]="game_hours", ["memory.age"]="game_hours"
 local facetFields = {"kind", "category", "source", "map", "mod", "region", "floor", "evidence", "applicability", "memory.state"}
 
 local function fold(value)
-    return (value:gsub("[A-Z]", function(char) return string.char(char:byte() + 32) end))
+    local lowered=value:lower()
+    if lowered==value then return value end
+    local ascii=#lowered==#value
+    if ascii then
+        for first=1,#value,64 do
+            local last=math.min(first+63,#value)
+            local bytes,lowerBytes={value:byte(first,last)},{lowered:byte(first,last)}
+            for index,byte in ipairs(bytes) do
+                if byte>127 or byte>=65 and byte<=90 and lowerBytes[index]~=byte+32 then ascii=false;break end
+            end
+            if not ascii then break end
+        end
+    end
+    if ascii then return lowered end
+    local parts,first=nil,1
+    for index=1,#value do
+        local byte=value:byte(index)
+        if byte>=65 and byte<=90 then
+            parts=parts or {}
+            parts[#parts+1]=value:sub(first,index-1)
+            parts[#parts+1]=string.char(byte+32)
+            first=index+1
+        end
+    end
+    if not parts then return value end
+    parts[#parts+1]=value:sub(first)
+    return table.concat(parts)
 end
 
 local function quote(value)
