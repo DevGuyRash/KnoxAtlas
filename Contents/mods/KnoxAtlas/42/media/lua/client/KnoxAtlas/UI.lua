@@ -326,6 +326,7 @@ local function layoutGuidance(owner,panel,buttons,view,maxHeight)
     flowButtons(buttons,panel.width-10,10,bodyHeight+12,6)
     local body=panel.atlasGuidanceBody
     if not body then
+        panel.onMouseWheel=function() return true end
         body=Body:new(8,4,panel.width-76,bodyHeight); body:initialise(); body.background=false
         body:addScrollBars(); body:setWantKeyEvents(true); panel:addChild(body); panel.atlasGuidanceBody=body
         body.onKeyRelease=function(target,key)
@@ -2909,7 +2910,10 @@ function UI.attach(map,app)
             return result
         end)
         wrap("onMouseWheel",function(original,self,...)
-            if state.workspace.active and state.workspace.sheet then return true end
+            local work=state.workspace; local guidance=work.guidance
+            if work.active and work.sheet then return true end
+            if work.active and self:isReallyVisible() and not (self.symbolsUI and self.symbolsUI.currentTool)
+                and guidance and guidance:isReallyVisible() and guidance:isMouseOver() then return true end
             manualZoom(state)
             if original then return original(self,...) end
         end)

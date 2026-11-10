@@ -343,7 +343,7 @@ function Element:getScrollHeight() return self.scrollHeight or self.height end
 function Element:getYScroll() return self.scroll or 0 end
 function Element:setYScroll(value) self.scroll=value end
 function Element:setWantKeyEvents(value) self.wantKeyEvents=value end
-function Element:setWantMouseEvents() end
+function Element:setWantMouseEvents(value) self.wantMouseEvents=value end
 function Element:autoGenerateJoypadButtonsLists() end
 function Element:addChild(child) self.children[#self.children+1]=child; child.parent=self end
 function Element:removeChild(child) for i=#self.children,1,-1 do if self.children[i]==child then table.remove(self.children,i) end end end
@@ -1467,6 +1467,131 @@ test("registered guidance roots route and consume only hovered overflow keys and
     assert(registrations==0,"the fresh install must also unregister its shortcut callback")
     getCore,ISWorldMap_instance,getTextOrNull=oldCore,oldMap,oldText
     ISPanelJoypad.onKeyRelease,ISPanelJoypad.isKeyConsumed=oldRelease,oldConsumed
+end)
+
+test("native wheel trees keep guidance reading separate from map zoom",function()
+    local oldMap,oldText=ISWorldMap_instance,getTextOrNull
+    local oldInitialise=Workspace.initialise
+    local oldHover=Element.isMouseOver
+    local mouseX,mouseY=0,0
+    Element.isMouseOver=function(self)
+        local x,y=self:getAbsoluteX(),self:getAbsoluteY()
+        return mouseX>=x and mouseX<x+self.width and mouseY>=y and mouseY<y+self.height
+    end
+    local managed={}
+    Element.addToUIManager=function(self) managed[self]=true end
+    Element.removeFromUIManager=function(self) managed[self]=nil end
+    Events={OnKeyPressed={Add=function() end,Remove=function() end}}
+    getPlayerScreenWidth=function() return 1920 end; getPlayerScreenHeight=function() return 1080 end
+    getPlayerScreenLeft=function() return 0 end; getPlayerScreenTop=function() return 0 end
+    ISWorldMap_instance=nil
+    local view={mode="Navigate",plan={stops={}},execution={status="paused"},guidance={warning="Guidance paused. Resume after reviewing the route."},settings={values=Settings.defaults()}}
+    local _,app=workspace(view)
+    local detachCompact=UI.install(app); local compact
+    for panel in pairs(managed) do compact=panel end
+    local map=element(31,47,1920,1080)
+    local zoomCalls=0
+    local function resetMap()
+        if nativeWheelMap then map.mapAPI=nativeWheelMap()
+        else
+            local zoom=18
+            map.mapAPI={zoomAt=function(_,x,y,delta) zoom=zoom-math.floor(delta)*0.5 end,
+                getZoomF=function() return zoom end,getCenterWorldX=function() return 1000 end,getCenterWorldY=function() return 2000 end}
+        end
+    end
+    local nativeWheel=KnoxAtlasNativeMapWheel or function(self,delta) self.mapAPI:zoomAt(self:getMouseX(),self:getMouseY(),delta); return true end
+    map.getMouseX=function(self) return mouseX-self:getAbsoluteX() end
+    map.getMouseY=function(self) return mouseY-self:getAbsoluteY() end
+    local originalWheel=function(self,delta) zoomCalls=zoomCalls+1; return nativeWheel(self,delta) end
+    map.onMouseWheel=originalWheel
+    Workspace.initialise=function(self) self:createChildren() end
+    local detachMap=UI.attach(map,app); local work=map.children[1]
+    Workspace.initialise=oldInitialise
+    work.releaseFocus=function() end
+    work:layout(); work:sync()
+    local hud,body=work.guidance,work.guidance.atlasGuidanceBody
+    assert(work.wantMouseEvents==false,"the workspace must retain its transparent general mouse policy")
+    local function portableTree(root,delta)
+        for index=#root.children,1,-1 do
+            local child=root.children[index]
+            if child.visible~=false and child:isMouseOver() and portableTree(child,delta) then return root.wantMouseEvents~=false end
+        end
+        return root.onMouseWheel and root:onMouseWheel(delta)==true or false
+    end
+    local function wheel(root,x,y,delta)
+        mouseX,mouseY=x,y
+        if nativeWheelDispatch then return nativeWheelDispatch(root,x,y,delta) end
+        if root.visible==false or not root:isMouseOver() then return false end
+        return portableTree(root,delta)
+    end
+    local function at(target,x,y) return target:getAbsoluteX()+x,target:getAbsoluteY()+y end
+    local function unchanged(target,root,x,y,delta,expectedScroll)
+        resetMap(); zoomCalls=0
+        assert(map.mapAPI:getZoomF()==18 and map.mapAPI:getCenterWorldX()==1000 and map.mapAPI:getCenterWorldY()==2000,
+            "the independent native map control must start at zoom 18 and center 1000,2000, got "..map.mapAPI:getZoomF().." "..map.mapAPI:getCenterWorldX().." "..map.mapAPI:getCenterWorldY())
+        assert(wheel(root,x,y,delta),"a hovered HUD must consume its wheel at the registered root")
+        assert(map.mapAPI:getZoomF()==18 and map.mapAPI:getCenterWorldX()==1000 and map.mapAPI:getCenterWorldY()==2000 and zoomCalls==0,"HUD input must leave native map target zoom and center unchanged, got "..map.mapAPI:getZoomF().." "..map.mapAPI:getCenterWorldX().." "..map.mapAPI:getCenterWorldY().." calls "..zoomCalls)
+        assert(target:getYScroll()==expectedScroll,"the native tree must deliver each text wheel exactly once")
+    end
+    local x,y=at(body,100,50)
+    assert(body:getScrollHeight()==body.height,"the retained fitting-content failure must be represented")
+    unchanged(body,map,x,y,1,0)
+    unchanged(body,map,x,y,0,0)
+    local compactBody=compact.atlasGuidanceBody
+    x,y=at(compactBody,100,50); unchanged(compactBody,compact,x,y,1,0)
+    local fullFooter=work.guidanceButtons[2]
+    x,y=at(fullFooter,4,4); unchanged(body,map,x,y,1,0)
+    app.action=nil; fullFooter:forceClick(); assert(app.action.type=="pauseTrip","the full-map footer must retain its click action")
+    getTextOrNull=function(key)
+        if key=="UI_KnoxAtlas_Final_approach_bearing__No_drivable_road_is_confirmed_" then return string.rep("Guidance overflow ",300) end
+    end
+    view.guidance={finalGuidance={distanceTiles=20}}; work:sync()
+    body=hud.atlasGuidanceBody; assert(body:getScrollHeight()>body.height,"the overflow control must contain more text than the viewport")
+    body:setYScroll(0); x,y=at(body,100,50)
+    unchanged(body,map,x,y,1,-36)
+    unchanged(body,map,x,y,0.25,-45)
+    unchanged(body,map,x,y,0,-45)
+    unchanged(body,map,x,y,-0.5,-27)
+    x,y=at(fullFooter,4,4); unchanged(body,map,x,y,1,-27)
+    local function nativeZoom(x,y)
+        resetMap(); zoomCalls=0
+        assert(wheel(map,x,y,1) and zoomCalls==1 and map.mapAPI:getZoomF()==17.5,"one outside wheel must reach the stock map callback and native half-step target zoom")
+    end
+    nativeZoom(map.x+20,map.y+map.height-20)
+    hud:setVisible(false); nativeZoom(at(body,100,50)); hud:setVisible(true)
+    body:setVisible(false); x,y=at(body,100,50); unchanged(body,map,x,y,1,-27); body:setVisible(true)
+    work.active=false; work:setVisible(false); nativeZoom(at(body,100,50)); work.active=true; work:setVisible(true)
+    map.symbolsUI={currentTool={}}; work:sync(); assert(hud.visible==false); nativeZoom(at(body,100,50)); map.symbolsUI=nil; work:sync()
+    map:setVisible(false); resetMap(); zoomCalls=0
+    assert(not wheel(map,0,0,1) and zoomCalls==0,"a hidden root must not claim input")
+    map:setVisible(true)
+    work.opened=function() end; work.updateDialogs=function() end
+    UI.update(app); compactBody=compact.atlasGuidanceBody
+    compactBody:setYScroll(0); x,y=at(compactBody,100,50)
+    unchanged(compactBody,compact,x,y,1,-36)
+    unchanged(compactBody,compact,x,y,0.25,-45)
+    x,y=at(compact.children[2],4,4); unchanged(compactBody,compact,x,y,1,-45)
+    app.action=nil; compact.children[2]:forceClick(); assert(app.action.type=="pauseTrip","compact footer clicks must retain their existing action")
+    assert(not wheel(compact,compact.x-1,compact.y,1),"a compact root must leave input outside its rectangle unclaimed")
+    compact:setVisible(false); assert(not wheel(compact,x,y,1),"a hidden compact root must not claim input"); compact:setVisible(true)
+    assert(UI.attach(map,app)==detachMap and UI.install(app)==detachCompact,"repeated installation must retain the same wheel routing")
+    detachMap(); detachMap(); map.mapAPI=nil
+    assert(map.onMouseWheel==originalWheel and map.children[1]==nil,"map detach must restore the native callback and remove its workspace")
+    nativeZoom(map.x+20,map.y+map.height-20)
+    map.mapAPI=nil
+    Workspace.initialise=function(self) self:createChildren() end
+    local detachAgain=UI.attach(map,app); Workspace.initialise=oldInitialise
+    local fresh=map.children[1]; fresh.releaseFocus=function() end; fresh:sync()
+    body=fresh.guidance.atlasGuidanceBody; body:setYScroll(0); x,y=at(body,100,50)
+    unchanged(body,map,x,y,1,-36)
+    local atlasWheel=map.onMouseWheel
+    local outerWheel=function(self,delta) return atlasWheel(self,delta) end
+    map.onMouseWheel=outerWheel
+    detachAgain(); assert(map.onMouseWheel==outerWheel,"detach must preserve a later wheel wrapper")
+    nativeZoom(x,y)
+    detachCompact(); detachCompact()
+    ISWorldMap_instance,getTextOrNull=oldMap,oldText
+    Element.isMouseOver=oldHover
 end)
 
 test("native guidance cues are optional, deduplicated, and stop when guidance pauses",function()

@@ -2,6 +2,13 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Proxy;
 import zombie.ui.UIManager;
 import zombie.ui.UIElementInterface;
+import zombie.ui.UIElement;
+import zombie.input.Mouse;
+import zombie.Lua.LuaManager;
+import zombie.worldMap.WorldMap;
+import zombie.worldMap.WorldMapRenderer;
+import se.krka.kahlua.converter.KahluaConverterManager;
+import se.krka.kahlua.integration.LuaCaller;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,6 +24,34 @@ import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
 
 public final class KahluaProbe {
+    private static UIElement wheelTree(KahluaTable table, List<Runnable> restore) {
+        UIElement element = new UIElement(table);
+        element.setX(number(table, "x", 0));
+        element.setY(number(table, "y", 0));
+        element.setWidth(number(table, "width", 0));
+        element.setHeight(number(table, "height", 0));
+        element.setVisible(!Boolean.FALSE.equals(table.rawget("visible")));
+        element.setConsumeMouseEvents(!Boolean.FALSE.equals(table.rawget("wantMouseEvents")));
+        for (String method : List.of("isMouseOver", "isReallyVisible")) {
+            Object original = table.rawget(method);
+            restore.add(() -> table.rawset(method, original));
+            table.rawset(method, (JavaFunction) (frame, count) -> frame.push(
+                    method.equals("isMouseOver") ? element.isMouseOver() : element.isReallyVisible()));
+        }
+        Object children = table.rawget("children");
+        if (children instanceof KahluaTable list) {
+            for (int i = 1; list.rawget(i) instanceof KahluaTable child; i++) {
+                element.AddChild(wheelTree(child, restore));
+            }
+        }
+        return element;
+    }
+
+    private static double number(KahluaTable table, String key, double fallback) {
+        Object value = table.rawget(key);
+        return value instanceof Double number ? number : fallback;
+    }
+
     public static void main(String[] args) throws Exception {
         Path moduleRoot = Path.of(args[0]).toAbsolutePath().normalize();
         boolean succeeded = true;
@@ -122,6 +157,63 @@ public final class KahluaProbe {
                     UIManager.getUI().clear();
                     UIManager.getUI().addAll(saved);
                 }
+            });
+            environment.rawset("nativeWheelDispatch", (JavaFunction) (frame, count) -> {
+                KahluaTable root = (KahluaTable) frame.get(0);
+                int x = ((Double) frame.get(1)).intValue();
+                int y = ((Double) frame.get(2)).intValue();
+                double delta = (Double) frame.get(3);
+                try {
+                    var mouseX = Mouse.class.getDeclaredField("x");
+                    var mouseY = Mouse.class.getDeclaredField("y");
+                    mouseX.setAccessible(true);
+                    mouseY.setAccessible(true);
+                    int oldX = mouseX.getInt(null), oldY = mouseY.getInt(null);
+                    var oldThread = UIManager.defaultthread;
+                    var oldCaller = LuaManager.caller;
+                    var saved = new ArrayList<>(UIManager.getUI());
+                    List<Runnable> restore = new ArrayList<>();
+                    try {
+                        mouseX.setInt(null, x);
+                        mouseY.setInt(null, y);
+                        UIManager.defaultthread = thread;
+                        LuaManager.caller = new LuaCaller(new KahluaConverterManager());
+                        UIElement element = wheelTree(root, restore);
+                        UIManager.getUI().clear();
+                        UIManager.getUI().add(element);
+                        return frame.push((element.isPointOver(x, y) || element.isCapture())
+                                && element.onConsumeMouseWheel(delta, x - element.getX(), y - element.getY()));
+                    } finally {
+                        for (Runnable callback : restore) callback.run();
+                        UIManager.getUI().clear();
+                        UIManager.getUI().addAll(saved);
+                        mouseX.setInt(null, oldX);
+                        mouseY.setInt(null, oldY);
+                        UIManager.defaultthread = oldThread;
+                        LuaManager.caller = oldCaller;
+                    }
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException("Cannot set the isolated native wheel pointer", failure);
+                }
+            });
+            environment.rawset("nativeWheelMap", (JavaFunction) (frame, count) -> {
+                var renderer = new WorldMapRenderer();
+                var world = new WorldMap();
+                world.setBoundsInSquares(0, 0, 100000, 100000);
+                renderer.setMap(world, 0, 0, 1920, 1080);
+                renderer.setMaxZoom(24);
+                renderer.setZoom(18);
+                renderer.centerOn(1000, 2000);
+                renderer.updateView();
+                var api = platform.newTable();
+                api.rawset("zoomAt", (JavaFunction) (call, size) -> {
+                    renderer.zoomAt(((Double) call.get(1)).intValue(), ((Double) call.get(2)).intValue(), -((Double) call.get(3)).intValue());
+                    return 0;
+                });
+                api.rawset("getZoomF", (JavaFunction) (call, size) -> call.push((double) renderer.getZoomF()));
+                api.rawset("getCenterWorldX", (JavaFunction) (call, size) -> call.push((double) renderer.getCenterWorldX()));
+                api.rawset("getCenterWorldY", (JavaFunction) (call, size) -> call.push((double) renderer.getCenterWorldY()));
+                return frame.push(api);
             });
             LuaClosure chunk = LuaCompiler.loadstring(Files.readString(Path.of(name)), name, environment);
             Object[] values = thread.pcall(chunk, new Object[0]);

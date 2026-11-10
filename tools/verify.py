@@ -175,7 +175,7 @@ def main():
         for name, command, timeout in checks:
             report["checks"].append(run_check(name, command, evidence, timeout))
         if game:
-            for name in ("native-distance", "native-map-motion", "native-ui-sound"):
+            for name in ("native-distance", "native-map-motion", "native-ui-sound", "native-guidance-wheel"):
                 report["checks"].append(run_check(name, [sys.executable,
                     str(ROOT / "tests/native" / (name + ".py")), "--game", str(game),
                     "--evidence", str(evidence / name)], evidence, 240))
