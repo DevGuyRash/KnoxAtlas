@@ -60,13 +60,7 @@ local function combineFilter(text,predicate,join)
     return {type=join=="OR" and "or" or "and",children={current,predicate}}
 end
 
-local function guidanceLayout(view)
-    local size=values(view)["navigation.maneuverSize"]
-    local font=size=="normal" and UIFont.Small or size=="extra_large" and UIFont.Large or UIFont.Medium
-    local lineHeight=getTextManager():getFontHeight(font)
-    local distanceHeight=getTextManager():getFontHeight(UIFont.Large)
-    return font,lineHeight,distanceHeight,lineHeight*2+distanceHeight+98
-end
+local Body
 
 local function mode(view) return view.mode or "Explore" end
 local function lower(value) return string.lower(clean(value)) end
@@ -285,13 +279,64 @@ local function flowButtons(buttons,width,x,y,gap,rowStart,pause)
     return y+rowHeight
 end
 
-local function layoutGuidance(panel,buttons,view)
-    local _,_,_,height=guidanceLayout(view)
+local function guidanceContent(owner,view,width)
+    local g=view.guidance or {}; local maneuver=g.maneuver or {}
+    local instructions={left="Turn left",right="Turn right",u_turn="Make a U-turn",arrive="Approach the destination",continue="Continue along the route"}
+    local kind=maneuver.vehicleRelativeKind or maneuver.kind
+    local text=maneuver.vehicleRelativeKind and instructions[kind] and label(instructions[kind]) or maneuver.instruction or maneuver.text or instructions[kind] and label(instructions[kind]) or kind or g.warning or label("No active guidance")
+    if maneuver.roadName and maneuver.roadName~="" then text=text.." | "..clean(maneuver.roadName) end
+    if g.reversing then text=label("Reversing").." | "..text end
+    if g.finalGuidance then text=label("Final approach bearing. No drivable road is confirmed.") end
+    local size=values(view)["navigation.maneuverSize"]
+    local font=size=="normal" and UIFont.Small or size=="extra_large" and UIFont.Large or UIFont.Medium
+    local rows={}; local y=2
+    local function append(value,rowFont,color,gap)
+        local height=getTextManager():getFontHeight(rowFont)
+        for _,line in ipairs(lines(value,width,rowFont)) do rows[#rows+1]={text=line,font=rowFont,color=color,y=y}; y=y+height end
+        y=y+gap
+    end
+    append(text,font,C.text,6)
+    append(distance(view,maneuver.distanceTiles or g.finalGuidance and g.finalGuidance.distanceTiles),UIFont.Large,C.accent,8)
+    append((values(view)["navigation.follow"]=="browse" and label("Browse. Recenter to follow.") or label("Follow")).." | "..tostring(owner.tripArrived or 0).."/"..tostring(owner.tripTotal or 0).." "..label("arrived"),UIFont.Small,C.muted,4)
+    local estimates=g.expectedDrivingSeconds and tostring(math.floor(g.expectedDrivingSeconds+0.5)).." "..label("estimated driving seconds")
+        or g.steadyMotionSeconds and tostring(math.floor(g.steadyMotionSeconds+0.5)).." "..label("steady-motion seconds") or label("Driving time unavailable")
+    append(estimates,UIFont.Small,C.muted,2)
+    return rows,y,text
+end
+
+local function guidanceKeyBody(panel,key)
+    if key~=Keyboard.KEY_PRIOR and key~=Keyboard.KEY_NEXT then return end
+    local body=panel and panel.atlasGuidanceBody
+    local core=getCore and getCore()
+    if body and panel:isReallyVisible() and body:isReallyVisible() and body:isMouseOver()
+        and body:getScrollHeight()>body.height and not (core and core:isDoingTextEntry()) then return body end
+end
+
+local function layoutGuidance(owner,panel,buttons,view,maxHeight)
+    local rows,contentHeight,maneuver=guidanceContent(owner,view,panel.width-104)
+    panel.atlasGuidanceRows=rows
+    buttons[3].atlasTitle=label(values(view)["navigation.sound"] and "Mute" or "Unmute")
+    for _,control in ipairs(buttons) do
+        control.atlasGuidanceWidth=control.atlasGuidanceWidth or control.atlasWidth or control.width
+        control.atlasWidth=math.max(control.atlasGuidanceWidth,getTextManager():MeasureStringX(UIFont.Small,control.atlasTitle)+12)
+    end
     local footerHeight=flowButtons(buttons,panel.width-10,10,0,6)
-    local rowHeight=buttons[1].height
-    panel:setHeight(height+footerHeight-rowHeight)
-    panel.atlasFooterHeight=footerHeight
-    flowButtons(buttons,panel.width-10,10,panel.height-footerHeight-8,6)
+    local bodyHeight=math.min(contentHeight,math.max(1,maxHeight-footerHeight-20))
+    panel:setHeight(bodyHeight+footerHeight+20)
+    flowButtons(buttons,panel.width-10,10,bodyHeight+12,6)
+    local body=panel.atlasGuidanceBody
+    if not body then
+        body=Body:new(8,4,panel.width-76,bodyHeight); body:initialise(); body.background=false
+        body:addScrollBars(); body:setWantKeyEvents(true); panel:addChild(body); panel.atlasGuidanceBody=body
+        body.onKeyRelease=function(target,key)
+            if not guidanceKeyBody(panel,key) then return false end
+            target:onMouseWheel((key==Keyboard.KEY_PRIOR and -1 or 1)*target.height/36)
+            return true
+        end
+    end
+    body:setWidth(panel.width-76); body:setHeight(bodyHeight); body:setScrollHeight(contentHeight)
+    if body.atlasManeuver~=maneuver then body:setYScroll(0); body.atlasManeuver=maneuver end
+    body:setYScroll(math.min(0,math.max(body.height-contentHeight,body:getYScroll())))
 end
 
 local function entry(parent,text,x,y,w)
@@ -444,7 +489,7 @@ function List:onKeyRelease(key)
     if key==Keyboard.KEY_RETURN then self:activate(self.rows[self.cursor],false,false); return true end
 end
 
-local Body=ISPanelJoypad:derive("KnoxAtlasFormBody")
+Body=ISPanelJoypad:derive("KnoxAtlasFormBody")
 function Body:prerender() ISPanelJoypad.prerender(self); self:setStencilRect(1,1,self.width-2,self.height-2) end
 function Body:render() self:clearStencilRect() end
 function Body:onMouseWheel(delta) self:setYScroll(math.min(0,math.max(self.height-self:getScrollHeight(),self:getYScroll()-delta*36))); return true end
@@ -2275,25 +2320,22 @@ end
 
 function Workspace:drawGuidance(panel)
     ISPanelJoypad.prerender(panel)
-    local view=self.app:view(); local g=view.guidance or {}; local maneuver=g.maneuver or {}
-    local instructions={left="Turn left",right="Turn right",u_turn="Make a U-turn",arrive="Approach the destination",continue="Continue along the route"}
-    local kind=maneuver.vehicleRelativeKind or maneuver.kind
-    local text=maneuver.vehicleRelativeKind and instructions[kind] and label(instructions[kind]) or maneuver.instruction or maneuver.text or instructions[kind] and label(instructions[kind]) or kind or g.warning or label("No active guidance")
-    if maneuver.roadName and maneuver.roadName~="" then text=text.." | "..clean(maneuver.roadName) end
-    if g.reversing then text=label("Reversing").." | "..text end
-    if g.finalGuidance then text=label("Final approach bearing. No drivable road is confirmed.") end
-    local font,lineHeight,distanceHeight=guidanceLayout(view)
-    local textHeight=lineHeight*2
-    panel:setStencilRect(8,4,panel.width-76,panel.height-(panel.atlasFooterHeight or 28)-16)
-    local instructionLines=lines(text,panel.width-90,font)
-    for i=1,math.min(2,#instructionLines) do panel:drawText(instructionLines[i],14,6+(i-1)*lineHeight,C.text[1],C.text[2],C.text[3],1,font) end
-    local d=maneuver.distanceTiles or g.finalGuidance and g.finalGuidance.distanceTiles
-    panel:drawText(distance(view,d),14,textHeight+12,C.accent[1],C.accent[2],C.accent[3],1,UIFont.Large)
-    panel:drawText((values(view)["navigation.follow"]=="browse" and label("Browse. Recenter to follow.") or label("Follow")).." | "..tostring(self.tripArrived or 0).."/"..tostring(self.tripTotal or 0).." "..label("arrived"),14,textHeight+distanceHeight+20,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
-    local estimates=g.expectedDrivingSeconds and tostring(math.floor(g.expectedDrivingSeconds+0.5)).." "..label("estimated driving seconds")
-        or g.steadyMotionSeconds and tostring(math.floor(g.steadyMotionSeconds+0.5)).." "..label("steady-motion seconds") or label("Driving time unavailable")
-    panel:drawText(fitText(estimates,panel.width-90),14,textHeight+distanceHeight+40,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
-    panel:clearStencilRect()
+    local view=self.app:view(); local g=view.guidance or {}
+    local body=panel.atlasGuidanceBody
+    local target=body or panel
+    local rows=body and panel.atlasGuidanceRows or guidanceContent(self,view,panel.width-104)
+    if body then
+        local focus=panel.joyfocus
+        if focus and ownsJoypadFocus(panel,focus) and body:getScrollHeight()>body.height then
+            body.joyfocus=focus; body:doRightJoystickScrolling(0,getTextManager():getFontHeight(UIFont.Small)); body.joyfocus=nil
+        end
+        body:setStencilRect(1,1,body.width-2,body.height-2)
+    end
+    for _,row in ipairs(rows) do
+        local color=row.color
+        target:drawText(row.text,body and 6 or 14,row.y+(body and 0 or 4),color[1],color[2],color[3],1,row.font)
+    end
+    if body then body:clearStencilRect() end
     local bearing=g.relativeBearingDegrees
     if bearing then
         local orientation=values(view)["map.orientation"]
@@ -2584,7 +2626,7 @@ function Workspace:sync()
     self.left:setVisible(not toolActive and currentMode~="navigate" and not self.resultsCollapsed)
     self.right:setVisible(not toolActive and currentMode~="navigate" and (planning or view.inspector~=nil))
     self.tray:setVisible(not toolActive and (currentMode~="navigate" or (selecting.count or 0)>0))
-    layoutGuidance(self.guidance,self.guidanceButtons,view)
+    layoutGuidance(self,self.guidance,self.guidanceButtons,view,math.max(1,self.height-140-self.header.y-self.header.height-8))
     self.guidance:setY(self.height-140-self.guidance.height)
     self.muteButton:setEnable((view.capabilities or {}).guidanceSound==true)
     self.muteButton:setTitle(label(values(view)["navigation.sound"] and "Mute" or "Unmute"))
@@ -2970,7 +3012,19 @@ function UI.attach(map,app)
             if zoom then api:setZoom(zoom) end
             return result
         end)
+        local function guidanceBody(key)
+            local work=state.workspace
+            if work and work.active and map:isReallyVisible() and not work.sheet and not work:hasTextFocus()
+                and not (map.symbolsUI and map.symbolsUI.currentTool) then return guidanceKeyBody(work.guidance,key) end
+        end
+        wrap("isKeyConsumed",function(original,self,key)
+            if guidanceBody(key) then return true end
+            if original then return original(self,key) end
+            return false
+        end)
         wrap("onKeyRelease",function(original,self,key)
+            local body=guidanceBody(key)
+            if body then body:onKeyRelease(key); return end
             local work=state.workspace
             if work and work.active then
                 if work:keyboard(key) then return end
@@ -3199,7 +3253,7 @@ function UI.update(app)
             compact.tripArrived=0; compact.tripTotal=#(plan.stops or {})
             for _,stop in ipairs(plan.stops or {}) do if (execution.reached or {})[stop.id] then compact.tripArrived=compact.tripArrived+1 end end
             local width=math.min(440,getPlayerScreenWidth(player)-24)
-            compact.panel:setWidth(width); layoutGuidance(compact.panel,compact.buttons,view)
+            compact.panel:setWidth(width); layoutGuidance(compact,compact.panel,compact.buttons,view,getPlayerScreenHeight(player)-24)
             compact.panel:setX(getPlayerScreenLeft(player)+(getPlayerScreenWidth(player)-width)/2)
             compact.panel:setY(getPlayerScreenTop(player)+12)
             local sound=(view.capabilities or {}).guidanceSound==true
@@ -3234,6 +3288,20 @@ function UI.install(app)
     local compact={app=app}
     compact.panel=ISPanelJoypad:new(12,12,440,190); compact.panel:initialise(); paint(compact.panel)
     compact.panel.prerender=function(panel) Workspace.drawGuidance(compact,panel) end
+    local oldKeyRelease,oldKeyConsumed=compact.panel.onKeyRelease,compact.panel.isKeyConsumed
+    local ownKeyRelease,ownKeyConsumed=rawget(compact.panel,"onKeyRelease"),rawget(compact.panel,"isKeyConsumed")
+    local oldWantKeyEvents=compact.panel.wantKeyEvents
+    local keyRelease=function(panel,key)
+        local body=installs[app]==state and guidanceKeyBody(panel,key)
+        if body then return body:onKeyRelease(key) end
+        if oldKeyRelease then return oldKeyRelease(panel,key) end
+    end
+    local keyConsumed=function(panel,key)
+        if installs[app]==state and guidanceKeyBody(panel,key) then return true end
+        if oldKeyConsumed then return oldKeyConsumed(panel,key) end
+        return false
+    end
+    compact.panel.onKeyRelease=keyRelease; compact.panel.isKeyConsumed=keyConsumed; compact.panel:setWantKeyEvents(true)
     compact.panel:setVisible(false); compact.panel:addToUIManager()
     local recenter=function()
         app:dispatch({type="recenter"})
@@ -3280,8 +3348,12 @@ function UI.install(app)
         end)
     end
     state.detach=function()
+        if installs[app]~=state then return end
         Events.OnKeyPressed.Remove(state.key)
         compact.panel:removeFromUIManager()
+        if compact.panel.onKeyRelease==keyRelease then compact.panel.onKeyRelease=ownKeyRelease end
+        if compact.panel.isKeyConsumed==keyConsumed then compact.panel.isKeyConsumed=ownKeyConsumed end
+        if compact.panel.wantKeyEvents==true then compact.panel:setWantKeyEvents(oldWantKeyEvents) end
         if state.optionsHost then state.optionsHost:closeSheet(); state.optionsHost=nil end
         local pending={}; for map,attachment in pairs(attached) do if attachment.app==app then pending[#pending+1]=map end end
         for _,map in ipairs(pending) do attached[map].detach() end

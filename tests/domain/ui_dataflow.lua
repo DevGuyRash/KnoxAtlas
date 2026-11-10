@@ -21,7 +21,7 @@ UIFont={Small=1,Medium=2,Large=3}
 getTextManager=function() return {MeasureStringX=function(_,_,text) return #text*7 end,getFontHeight=function() return 16 end} end
 
 local fixtureScreenWidth,fixtureScreenHeight=1280,720
-getCore=function() return {getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
+getCore=function() return {isDoingTextEntry=function() return false end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
 getText=function(key) assert(key=="IGUI_GamePaused"); return "- Game Paused -" end
 local UI=require "KnoxAtlas/UI"
 local Overlay=require "KnoxAtlas/MapOverlay"
@@ -342,7 +342,7 @@ function Element:setScrollHeight(value) self.scrollHeight=value end
 function Element:getScrollHeight() return self.scrollHeight or self.height end
 function Element:getYScroll() return self.scroll or 0 end
 function Element:setYScroll(value) self.scroll=value end
-function Element:setWantKeyEvents() end
+function Element:setWantKeyEvents(value) self.wantKeyEvents=value end
 function Element:setWantMouseEvents() end
 function Element:autoGenerateJoypadButtonsLists() end
 function Element:addChild(child) self.children[#self.children+1]=child; child.parent=self end
@@ -1195,6 +1195,7 @@ test("compact guidance remains available without creating a world map and detach
     local keyHandler
     Events={OnKeyPressed={Add=function(handler) keyHandler=handler end,Remove=function(handler) if keyHandler==handler then keyHandler=nil end end}}
     getPlayerScreenWidth=function() return 1280 end
+    getPlayerScreenHeight=function() return 720 end
     getPlayerScreenLeft=function() return 0 end
     getPlayerScreenTop=function() return 0 end
     ISWorldMap.IsAllowed=function() return false end
@@ -1210,6 +1211,262 @@ test("compact guidance remains available without creating a world map and detach
     view.settings.values["navigation.compact"]=false; UI.update(app); assert(panel.visible==false)
     detach(); local remaining=0; for _ in pairs(managed) do remaining=remaining+1 end
     assert(remaining==0 and keyHandler==nil,"detaching must remove the compact panel and key handler")
+end)
+
+
+test("guidance measures every native text row above its fixed actions and scrolls overflow locally",function()
+    local originalManager,originalText,originalPre=getTextManager,getTextOrNull,ISPanelJoypad.prerender
+    local originalOpen=UI.open
+    local native={
+        {height=26,advance={4,5,7,11,10,15,12,4,5,5,9,10,5,5,5,7,10,10,10,10,10,10,10,10,10,10,5,5,10,10,10,8,15,11,11,11,12,9,9,12,13,6,5,11,9,16,13,13,10,13,11,9,10,13,11,16,11,10,10,5,7,5,10,7,5,10,10,8,10,10,6,10,11,5,5,10,5,16,11,10,10,10,7,8,7,11,9,14,9,9,8,6,9,6,10},width={2,4,6,11,9,14,13,3,5,5,9,9,4,6,4,7,9,6,9,9,10,9,9,10,9,9,4,4,9,9,9,8,14,12,10,10,11,8,8,11,11,6,6,10,8,14,12,13,9,13,10,9,10,11,11,17,11,11,10,5,7,5,9,8,5,9,9,8,9,9,8,9,9,3,6,9,3,15,9,10,9,9,7,8,7,9,10,14,10,10,8,7,3,6,9}},
+        {height=33,advance={5,6,9,14,12,19,16,5,7,7,12,12,6,7,6,8,12,12,12,12,12,12,12,12,12,12,6,6,12,12,12,10,19,14,14,14,16,12,11,16,16,8,6,14,12,20,17,17,13,17,14,12,12,16,13,20,14,13,12,7,8,7,12,9,7,13,13,11,13,12,8,13,14,6,6,13,6,21,14,13,13,13,9,10,9,14,12,18,12,12,10,8,12,8,12},width={2,4,8,14,11,18,16,4,6,6,11,11,5,6,4,9,12,8,12,11,13,11,12,12,12,12,4,5,11,11,11,10,18,15,12,12,14,10,10,14,13,7,7,13,10,17,14,15,11,15,13,11,13,13,15,21,14,14,12,6,9,6,12,10,6,11,12,10,12,12,9,12,11,4,7,12,4,18,11,12,12,12,8,10,9,11,13,18,12,13,10,8,3,8,11}},
+        {height=40,advance={7,7,12,17,15,23,19,6,8,8,14,15,7,8,7,10,15,15,15,15,15,15,15,15,15,15,7,7,15,15,15,12,23,17,17,16,19,14,14,19,20,9,8,17,14,24,21,21,16,21,17,14,15,19,16,25,17,16,15,8,10,8,15,11,8,15,16,13,16,15,10,16,17,7,7,15,7,25,17,16,16,16,11,13,10,17,14,22,14,14,12,10,14,10,15},width={2,5,9,17,14,22,19,4,8,8,14,14,6,8,5,11,14,9,14,14,15,13,14,14,14,14,5,6,14,13,14,12,22,19,15,15,17,12,12,17,16,9,9,16,12,21,17,19,14,19,15,13,15,16,18,26,17,17,15,7,11,7,14,12,8,13,14,12,14,14,12,14,14,5,8,14,4,22,14,15,14,14,10,12,11,14,16,22,15,16,12,10,4,10,14}},
+    }
+    local function measure(font,text)
+        local data=native[font]; local result=0
+        for i=1,#text do local index=text:byte(i)-31; result=result+(i==#text and data.width[index] or data.advance[index]) end
+        return result
+    end
+    getTextManager=function() return {MeasureStringX=function(_,font,text) return measure(font,text) end,getFontHeight=function(_,font) return native[font].height end} end
+    ISPanelJoypad.prerender=function() end
+    assert(measure(UIFont.Small,"Background jobs 5 | Completed 130 | Failed 2")==368)
+    assert(measure(UIFont.Medium,"Background jobs 5 | Completed 130 | Failed 2")==467)
+    assert(measure(UIFont.Large,"Background jobs 5 | Completed 130 | Failed 2")==573)
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    Events={OnKeyPressed={Add=function() end,Remove=function() end}}
+    local screenWidth,screenHeight=1920,1080
+    getPlayerScreenWidth=function() return screenWidth end; getPlayerScreenHeight=function() return screenHeight end
+    getPlayerScreenLeft=function() return 31 end; getPlayerScreenTop=function() return 47 end
+    local prefs=Settings.defaults()
+    local paused="Guidance paused. Resume after reviewing the route."
+    local view={revision=1,plan={stops={{id="home"}}},execution={status="paused",reached={}},guidance={warning=paused},settings={values=prefs},capabilities={guidanceSound=true}}
+    local _,app=workspace(view)
+    local opened=0; UI.open=function(target) assert(target==app); opened=opened+1; return true end
+    local detach=UI.install(app); local panel
+    for candidate in pairs(managed) do panel=candidate end
+    local events={}; local clip
+    local function recorder(target)
+        target.setStencilRect=function(_,x,y,w,h) clip={x=x,y=y,width=w,height=h} end
+        target.clearStencilRect=function() clip=nil end
+        target.drawText=function(self,text,x,y,r,g,b,a,font)
+            events[#events+1]={text=text,x=x,y=y+self:getYScroll(),width=measure(font,text),height=native[font].height,clip=clip}
+        end
+    end
+    recorder(panel)
+    local function frame()
+        events={}; local body=panel.atlasGuidanceBody
+        if body then recorder(body) end
+        panel:prerender(); return body
+    end
+    local body=frame()
+    assert(panel.visible and panel.width==440 and panel.x==771 and panel.y==59,"compact guidance must retain the player's viewport anchoring")
+    assert((body or panel):getScrollHeight()==(body or panel).height and (body or panel):getYScroll()==0,"the reviewed paused guidance must fit without overflow")
+    local last
+    for _,event in ipairs(events) do
+        assert(event.clip and event.x>=event.clip.x and event.x+event.width<=event.clip.x+event.clip.width,"native glyphs must fit within the text viewport")
+        assert(event.y>=event.clip.y and event.y+event.height<=event.clip.y+event.clip.height,"every paused guidance line must remain fully visible")
+        assert(not last or last.y+last.height<=event.y,"native text lines must not overlap")
+        last=event
+    end
+    assert(last.text=="Driving time unavailable" and body.y+last.y+last.height<panel.children[1].y,"the final estimate must remain above the action row")
+    for index,control in ipairs({panel.children[1],panel.children[2],panel.children[3],panel.children[4]}) do
+        assert(control.y>=body.y+body.height and control.y+control.height<=panel.height-8,"guidance actions must remain outside the text viewport")
+        assert(measure(UIFont.Small,control.title)<=control.width-12,"native action text must remain readable")
+        app.action=nil; control:forceClick()
+        assert(app.action and app.action.type==({"recenter","pauseTrip","setSetting","setMode"})[index],"resizing guidance must preserve every existing action")
+    end
+    assert(opened==1 and app.action.mode=="Navigate")
+    for _,dimensions in ipairs({{1280,720},{1920,1080},{3440,1440}}) do
+        screenWidth,screenHeight=dimensions[1],dimensions[2]
+        for _,fontSize in ipairs({"normal","large","extra_large"}) do
+            prefs["navigation.maneuverSize"]=fontSize; UI.update(app); body=frame()
+            assert(panel.height<=screenHeight-24 and body:getScrollHeight()==body.height,"ordinary native guidance must fit every supported maneuver font without scrolling")
+            for _,event in ipairs(events) do assert(event.y>=1 and event.y+event.height<=body.height-1,"scaled native guidance text must fit completely above its actions") end
+        end
+    end
+    prefs["navigation.maneuverSize"]="large"
+    local full=renderableWorkspace(view); full.width=1280; full.height=720; full.map.width=1280; full.map.height=720; full.map.pinned=true
+    view.mode="Navigate"; full:layout(); full:sync()
+    local fullBody=full.guidance.atlasGuidanceBody
+    assert(full.guidance.visible and full.guidance.y>=full.header.y+full.header.height+8,"full-map guidance must fit below its native header at 720 pixels")
+    assert(fullBody:getScrollHeight()==fullBody.height,"the full-map paused text must fit without overflow")
+    full.map.symbolsUI={currentTool={}}; full:layout(); full:sync(); assert(full.guidance.visible==false,"native drawing tools must hide the complete guidance HUD")
+    full.map.symbolsUI=nil; full:layout(); full:sync(); assert(full.guidance.visible and full.guidance.atlasGuidanceBody==fullBody,"returning from native drawing must restore the same HUD content")
+    assert(full.map.width==1280 and full.map.height==720 and full.map.pinned,"text reflow must preserve native map geometry and pin state")
+    screenWidth,screenHeight=1280,720
+    local long=string.rep("Veuillez continuer vers la destination apres verification de la route. ",18)
+    getTextOrNull=function(key) if key=="UI_KnoxAtlas_Final_approach_bearing__No_drivable_road_is_confirmed_" then return long end end
+    view.guidance={finalGuidance={distanceTiles=20}}; view.execution.status="active"; prefs["navigation.follow"]="browse"; prefs["navigation.maneuverSize"]="extra_large"
+    UI.update(app); body=frame()
+    assert(panel.height<=696 and body:getScrollHeight()>body.height,"long localized guidance must fit the 720-pixel viewport through native overflow")
+    local controlY=panel.children[1].y; local mapZoom=10; local mapX=20
+    local function wheel(target,delta)
+        if not target:onMouseWheel(delta) then mapZoom=mapZoom-delta; mapX=mapX+delta end
+    end
+    wheel(body,10000); frame()
+    assert(mapZoom==10 and mapX==20 and body:getYScroll()==body.height-body:getScrollHeight(),"overflow wheels must be consumed without changing the map")
+    last=events[#events]
+    assert(last.text=="Driving time unavailable" and last.y>=1 and last.y+last.height<=body.height-1,"scrolling to the end must reveal the complete final text line")
+    assert(panel.children[1].y==controlY and panel.children[1].y+panel.children[1].height<=panel.height-8,"scrolling text must never move or hide footer actions")
+    panel.children[2]:forceClick(); assert(app.action.type=="pauseTrip")
+    local oldPrior,oldNext=Keyboard.KEY_PRIOR,Keyboard.KEY_NEXT; Keyboard.KEY_PRIOR=201; Keyboard.KEY_NEXT=209
+    body.isMouseOver=function() return false end
+    local scroll=body:getYScroll(); assert(body:onKeyRelease(Keyboard.KEY_PRIOR)==false and body:getYScroll()==scroll,"keys outside HUD text must remain available to the map")
+    body.isMouseOver=function() return true end
+    local oldCore=getCore; getCore=function() return {isDoingTextEntry=function() return true end} end
+    assert(body:onKeyRelease(Keyboard.KEY_PRIOR)==false and body:getYScroll()==scroll,"HUD hover must not consume keys during native text entry")
+    getCore=oldCore
+    assert(body:onKeyRelease(Keyboard.KEY_PRIOR) and body:getYScroll()>scroll,"Page Up must reach preceding overflow text while hovering the HUD")
+    assert(body:onKeyRelease(Keyboard.KEY_NEXT) and body:getYScroll()==scroll,"Page Down must reach the final overflow text while hovering the HUD")
+    Keyboard.KEY_PRIOR,Keyboard.KEY_NEXT=oldPrior,oldNext
+    local joystick=0
+    body.doRightJoystickScrolling=function(target,dx,dy)
+        joystick=joystick+1; assert(target.joyfocus==panel.joyfocus and dx==0 and dy==26)
+        if KnoxAtlasNativeJoystickScroll then
+            local oldY,oldX,oldManager=getJoypadAimingAxisY,getJoypadAimingAxisX,UIManager
+            getJoypadAimingAxisY=function() return -1 end; getJoypadAimingAxisX=function() return 0 end
+            UIManager={getMillisSinceLastRender=function() return 33.3 end}
+            KnoxAtlasNativeJoystickScroll(target,dx,dy)
+            getJoypadAimingAxisY,getJoypadAimingAxisX,UIManager=oldY,oldX,oldManager
+        else target:onMouseWheel(-1) end
+    end
+    panel.joyfocus={id=0,focus={}}; frame(); assert(joystick==0,"another native panel's controller focus must not scroll guidance")
+    panel.joyfocus.focus=panel; scroll=body:getYScroll(); frame()
+    assert(joystick==1 and body:getYScroll()>scroll and body.joyfocus==nil,"focused HUD text must use native right-stick scrolling without retaining child focus")
+    panel.joyfocus=nil
+    local scrollAfter=body:getYScroll(); UI.update(app); assert(body:getYScroll()==scrollAfter,"a no-op refresh must preserve reading position")
+    view.guidance={maneuver={kind="arrive",instruction="You have arrived at the destination.",distanceTiles=0}}; prefs["navigation.follow"]="follow"; prefs["navigation.maneuverSize"]="normal"
+    UI.update(app); body=frame()
+    assert(body:getYScroll()==0 and body:getScrollHeight()==body.height,"a new arrival maneuver must show its beginning without stale overflow")
+    assert(events[1].text=="You have arrived at the destination." and events[#events].text=="Driving time unavailable")
+    prefs["navigation.compact"]=false; UI.update(app); assert(panel.visible==false)
+    detach(); local remaining=0; for _ in pairs(managed) do remaining=remaining+1 end; assert(remaining==0)
+    getTextManager,getTextOrNull,ISPanelJoypad.prerender,UI.open=originalManager,originalText,originalPre,originalOpen
+end)
+
+test("registered guidance roots route and consume only hovered overflow keys and restore native input",function()
+    local oldPrior,oldNext=Keyboard.KEY_PRIOR,Keyboard.KEY_NEXT; Keyboard.KEY_PRIOR=201; Keyboard.KEY_NEXT=209
+    local oldCore,oldMap,oldText=getCore,ISWorldMap_instance,getTextOrNull
+    local oldRelease,oldConsumed=ISPanelJoypad.onKeyRelease,ISPanelJoypad.isKeyConsumed
+    local originalLayout=Workspace.layout
+    local nativeCompact=0
+    ISPanelJoypad.onKeyRelease=function() nativeCompact=nativeCompact+1; return "native compact" end
+    ISPanelJoypad.isKeyConsumed=function(_,key) return key==777 end
+    getCore=function() return {isDoingTextEntry=function() return false end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
+    getTextOrNull=function(key)
+        if key=="UI_KnoxAtlas_Final_approach_bearing__No_drivable_road_is_confirmed_" then return string.rep("Guidance overflow ",300) end
+    end
+    ISWorldMap_instance=nil
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local registrations=0
+    Events={OnKeyPressed={Add=function() registrations=registrations+1 end,Remove=function() registrations=registrations-1 end}}
+    getPlayerScreenWidth=function() return 1280 end; getPlayerScreenHeight=function() return 720 end
+    getPlayerScreenLeft=function() return 0 end; getPlayerScreenTop=function() return 0 end
+    local view={mode="Navigate",plan={stops={}},execution={status="active"},guidance={finalGuidance={distanceTiles=20}},settings={values=Settings.defaults()}}
+    local _,app=workspace(view)
+    local detach=UI.install(app); local compact
+    for panel in pairs(managed) do compact=panel end
+    assert(UI.install(app)==detach and registrations==1,"repeated install must retain one root and one shortcut callback")
+    local body=compact.atlasGuidanceBody
+    body.isMouseOver=function() return true end
+    local function dispatch(root,key,phase)
+        if nativeKeyDispatch then return nativeKeyDispatch(root,key,phase or "release") end
+        if root.visible==false or not root.wantKeyEvents then return false end
+        local callback=phase=="press" and root.onKeyPress or phase=="repeat" and root.onKeyRepeat or not phase and root.onKeyRelease
+        if callback then callback(root,key) end
+        return root.isKeyConsumed and root:isKeyConsumed(key)==true or false
+    end
+    local function reaches(root,target)
+        target:setYScroll(-target.height*2)
+        local before=target:getYScroll()
+        assert(dispatch(root,Keyboard.KEY_PRIOR,"press") and dispatch(root,Keyboard.KEY_PRIOR,"repeat") and target:getYScroll()==before,"hovered overflow must consume native press and repeat without an extra release action")
+        assert(dispatch(root,Keyboard.KEY_PRIOR) and target:getYScroll()>before,"registered root must deliver and consume Page Up")
+        assert(dispatch(root,Keyboard.KEY_NEXT) and math.abs(target:getYScroll()-before)<0.001,"registered root must deliver and consume Page Down")
+    end
+    local function passes(root,target,key,consumed)
+        target:setYScroll(-200)
+        assert(dispatch(root,key)==(consumed==true) and target:getYScroll()==-200,"out-of-scope keys must preserve native consumption and never scroll guidance")
+    end
+    reaches(compact,body)
+    local beforeNative=nativeCompact
+    passes(compact,body,Keyboard.KEY_UP); assert(nativeCompact==beforeNative+1,"unhandled gameplay keys must reach the inherited compact callback")
+    passes(compact,body,777,true)
+    body.isMouseOver=function() return false end; passes(compact,body,Keyboard.KEY_PRIOR)
+    body.isMouseOver=function() return true end
+    getCore=function() return {isDoingTextEntry=function() return true end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end; passes(compact,body,Keyboard.KEY_PRIOR)
+    getCore=function() return {isDoingTextEntry=function() return false end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
+    compact:setVisible(false); passes(compact,body,Keyboard.KEY_PRIOR); compact:setVisible(true)
+    body:setVisible(false); passes(compact,body,Keyboard.KEY_PRIOR); body:setVisible(true)
+    local overflow=body:getScrollHeight(); body:setScrollHeight(body.height); passes(compact,body,Keyboard.KEY_PRIOR); body:setScrollHeight(overflow)
+    compact.joyfocus={id=0,focus=compact.children[1]}; reaches(compact,body); compact.joyfocus=nil
+
+    local full=renderableWorkspace(view); full.active=true; full:layout(); full:sync()
+    local map=full.map; map.playerNum=0; map:setWantKeyEvents(true)
+    local nativeMap=0
+    local nativeRelease=function() nativeMap=nativeMap+1; return "native map" end
+    local nativeConsumed=function(_,key) return key==777 end
+    map.onKeyRelease=nativeRelease; map.isKeyConsumed=nativeConsumed
+    Workspace.layout=function() end
+    local detachMap=UI.attach(map,app); local work=map.children[1]
+    Workspace.layout=originalLayout
+    for key,value in pairs(full) do if key~="app" then work[key]=value end end
+    work.app=app; work.releaseFocus=function() end; work.updateDialogs=function() end
+    local fullBody=work.guidance.atlasGuidanceBody
+    fullBody.isMouseOver=function() return true end
+    assert(fullBody:getScrollHeight()>fullBody.height,"full-map control must have real measured overflow")
+    assert(UI.attach(map,app)==detachMap,"repeated map attachment must retain its original wrappers")
+    reaches(map,fullBody)
+    local beforeMap=nativeMap
+    passes(map,fullBody,Keyboard.KEY_UP); assert(nativeMap==beforeMap+1,"unhandled gameplay keys must reach the native map callback")
+    passes(map,fullBody,777,true)
+    fullBody.isMouseOver=function() return false end; passes(map,fullBody,Keyboard.KEY_PRIOR); fullBody.isMouseOver=function() return true end
+    getCore=function() return {isDoingTextEntry=function() return true end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end; passes(map,fullBody,Keyboard.KEY_PRIOR)
+    getCore=function() return {isDoingTextEntry=function() return false end,getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
+    work.search.isFocused=function() return true end; passes(map,fullBody,Keyboard.KEY_PRIOR); work.search.isFocused=function() return false end
+    work.sheet={}; passes(map,fullBody,Keyboard.KEY_PRIOR); work.sheet=nil
+    map.symbolsUI={currentTool={}}; passes(map,fullBody,Keyboard.KEY_PRIOR); map.symbolsUI=nil
+    work.active=false; passes(map,fullBody,Keyboard.KEY_PRIOR); work.active=true
+    work.guidance:setVisible(false); passes(map,fullBody,Keyboard.KEY_PRIOR); work.guidance:setVisible(true)
+    map:setVisible(false); passes(map,fullBody,Keyboard.KEY_PRIOR); map:setVisible(true)
+    local fullOverflow=fullBody:getScrollHeight(); fullBody:setScrollHeight(fullBody.height); passes(map,fullBody,Keyboard.KEY_PRIOR); fullBody:setScrollHeight(fullOverflow)
+    work.joyfocus={id=0,focus=work.guidanceButtons[1]}; reaches(map,fullBody); work.joyfocus=nil
+    ISWorldMap_instance=map; UI.update(app)
+    assert(compact.visible==false,"native full-map visibility must hide the compact root")
+    passes(compact,body,Keyboard.KEY_PRIOR)
+    map:setVisible(false); UI.update(app); assert(compact.visible,"closing the map must restore compact guidance")
+    ISWorldMap_instance=nil; map:setVisible(true)
+    detachMap(); detachMap()
+    assert(map.onKeyRelease==nativeRelease and map.isKeyConsumed==nativeConsumed and map.wantKeyEvents==true,"detach must restore native map callbacks and retain its existing key registration")
+    assert(dispatch(map,777) and map:onKeyRelease(Keyboard.KEY_UP)=="native map","native keyboard input must remain usable after detach")
+    Workspace.layout=function() end
+    local detachAgain=UI.attach(map,app); local attachedWork=map.children[1]; attachedWork.releaseFocus=function() end
+    Workspace.layout=originalLayout
+    local atlasRelease,atlasConsumed=map.onKeyRelease,map.isKeyConsumed
+    local outerRelease=function(self,key) return atlasRelease(self,key) end
+    local outerConsumed=function(self,key) return atlasConsumed(self,key) end
+    map.onKeyRelease=outerRelease; map.isKeyConsumed=outerConsumed
+    detachAgain()
+    assert(map.onKeyRelease==outerRelease and map.isKeyConsumed==outerConsumed and dispatch(map,777),"detach must preserve later wrappers and disable only Atlas behavior inside them")
+    local compactRelease,compactConsumed=compact.onKeyRelease,compact.isKeyConsumed
+    local outerCompactRelease=function(self,key) return compactRelease(self,key) end
+    local outerCompactConsumed=function(self,key) return compactConsumed(self,key) end
+    compact.onKeyRelease=outerCompactRelease; compact.isKeyConsumed=outerCompactConsumed; compact:setWantKeyEvents(false)
+    detach()
+    assert(compact.onKeyRelease==outerCompactRelease and compact.isKeyConsumed==outerCompactConsumed and compact.wantKeyEvents==false,"compact cleanup must retain later callbacks and property changes")
+    compact:setWantKeyEvents(true)
+    passes(compact,body,Keyboard.KEY_PRIOR)
+    assert(dispatch(compact,777),"later compact wrappers must retain native input after Atlas detaches")
+    assert(registrations==0 and managed[compact]==nil,"detach must unregister the compact root and shortcut callback")
+    local detachFresh=UI.install(app); local fresh
+    for panel in pairs(managed) do fresh=panel end
+    assert(fresh~=compact and registrations==1,"a fresh install must create one new compact root")
+    detach()
+    assert(registrations==1 and managed[fresh],"an old detach must not unregister the current installation")
+    detachFresh(); detachFresh()
+    assert(rawget(fresh,"onKeyRelease")==nil and rawget(fresh,"isKeyConsumed")==nil and fresh.wantKeyEvents==nil,"owned compact callbacks and key registration must restore their original state")
+    assert(registrations==0,"the fresh install must also unregister its shortcut callback")
+    getCore,ISWorldMap_instance,getTextOrNull=oldCore,oldMap,oldText
+    ISPanelJoypad.onKeyRelease,ISPanelJoypad.isKeyConsumed=oldRelease,oldConsumed
 end)
 
 test("native guidance cues are optional, deduplicated, and stop when guidance pauses",function()

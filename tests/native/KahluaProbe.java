@@ -1,4 +1,7 @@
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Proxy;
+import zombie.ui.UIManager;
+import zombie.ui.UIElementInterface;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -86,6 +89,39 @@ public final class KahluaProbe {
                     }
                 }
                 return frame.push(modules.get(module));
+            });
+            environment.rawset("nativeKeyDispatch", (JavaFunction) (frame, count) -> {
+                KahluaTable root = (KahluaTable) frame.get(0);
+                int key = ((Double) frame.get(1)).intValue();
+                String phase = count > 2 ? (String) frame.get(2) : "release";
+                var saved = new ArrayList<>(UIManager.getUI());
+                UIElementInterface element = (UIElementInterface) Proxy.newProxyInstance(
+                        UIElementInterface.class.getClassLoader(), new Class<?>[]{UIElementInterface.class},
+                        (proxy, method, arguments) -> switch (method.getName()) {
+                            case "isVisible" -> !Boolean.FALSE.equals(root.rawget("visible"));
+                            case "isWantKeyEvents" -> Boolean.TRUE.equals(root.rawget("wantKeyEvents"));
+                            case "onConsumeKeyPress", "onConsumeKeyRepeat", "onConsumeKeyRelease" -> {
+                                String callbackName = method.getName().replace("onConsume", "on");
+                                Object callback = root.rawget(callbackName);
+                                if (callback != null) thread.call(callback, root, (double) key, null);
+                                Object consumed = root.rawget("isKeyConsumed");
+                                yield consumed != null && Boolean.TRUE.equals(thread.call(consumed, root, (double) key, null));
+                            }
+                            default -> throw new AssertionError("Unexpected native dispatch call " + method.getName());
+                        });
+                try {
+                    UIManager.getUI().clear();
+                    UIManager.getUI().add(element);
+                    return frame.push(switch (phase) {
+                        case "press" -> UIManager.onKeyPress(key);
+                        case "repeat" -> UIManager.onKeyRepeat(key);
+                        case "release" -> UIManager.onKeyRelease(key);
+                        default -> throw new IllegalArgumentException("Unknown key phase " + phase);
+                    });
+                } finally {
+                    UIManager.getUI().clear();
+                    UIManager.getUI().addAll(saved);
+                }
             });
             LuaClosure chunk = LuaCompiler.loadstring(Files.readString(Path.of(name)), name, environment);
             Object[] values = thread.pcall(chunk, new Object[0]);

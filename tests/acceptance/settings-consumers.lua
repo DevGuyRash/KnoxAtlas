@@ -210,7 +210,7 @@ getPlayerMiniMap=function() return nil end
     local UI=require "KnoxAtlas/UI"
     local now=0
     getTimestampMs=function() return now end
-    getPlayerScreenWidth=function() return 1280 end;getPlayerScreenLeft=function() return 0 end;getPlayerScreenTop=function() return 0 end
+    getPlayerScreenWidth=function() return 1280 end;getPlayerScreenHeight=function() return 720 end;getPlayerScreenLeft=function() return 0 end;getPlayerScreenTop=function() return 0 end
     local function attachedApp()
         local app,bridge=fixture();settle(app)
         bridge.call=function(object,name,...) if object and object[name] then return object[name](object,...) end end
