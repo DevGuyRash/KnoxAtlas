@@ -31,11 +31,11 @@
     },
     "pkszth-provenance.json": {
       "bytes": 3329,
-      "sha256": "84281dcf297a32e3ef3349b92824a7a7f95798ffabe00ae12f744bcac737c2f2"
+      "sha256": "0c44e6e759e7184a926e54d66c64ed9459d3fb7d487eac0c6e8579bf5cd21d2a"
     },
     "pkszth.json": {
-      "bytes": 1997733,
-      "sha256": "ae126e063164488a2f4635e6f55b188d3b69481ceda3e4060c99f16cfb72c072"
+      "bytes": 1504254,
+      "sha256": "6a9c7af123e3c0faac3f732c9942fe3b055d33b5a01c2714eda5352c86649d76"
     },
     "provenance.json": {
       "bytes": 4728,

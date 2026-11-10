@@ -64,6 +64,16 @@ def json_bytes(value):
     return (json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
+def record_json_bytes(records):
+    lines = []
+    for record in records:
+        line = json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+        if len(line.encode("utf-8")) > 8192:
+            line = json_bytes(record).decode("utf-8").rstrip("\n")
+        lines.append(line)
+    return ('{"records":[\n' + ",\n".join(lines) + "\n]}\n").encode("utf-8")
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("Redirect refused for " + req.full_url)
@@ -183,7 +193,7 @@ def generate(inputs, destination):
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Existing registry repeats a provider identity")
     registry["providers"] = [provider for provider in providers if provider["providerId"] != PROVIDER] + [manifest]
-    files = {"pkszth.json": json_bytes({"records": records}), "manifest.json": json_bytes(registry),
+    files = {"pkszth.json": record_json_bytes(records), "manifest.json": json_bytes(registry),
         "licenses/CC-BY-NC-SA-4.0.txt": b"\n".join(line.rstrip() for line in inputs["CC-BY-NC-SA-4.0.txt"].splitlines()).rstrip() + b"\n",
         "pkszth-NOTICE.txt": NOTICE.encode("utf-8"),
         "licenses/PKSZ-publisher-README.txt": b"\n".join(line.rstrip() for line in inputs["README.md"].splitlines()).rstrip() + b"\n"}

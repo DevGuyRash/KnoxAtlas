@@ -54,6 +54,19 @@ class CommunitySourcesTests(unittest.TestCase):
                       (DEST / "licenses/PKSZ-publisher-README.txt").read_bytes())
         self.assertIn(b"Section 8 -- Interpretation.", (DEST / "licenses/CC-BY-NC-SA-4.0.txt").read_bytes())
 
+    def test_record_rows_preserve_json_values_and_bound_the_installed_native_reader_lines(self):
+        records = [{"id": "reference:unicode", "hint": "Bücherlager\n\"quote\"\\", "floor": None,
+                    "values": [0, False, "中", "𐐀"]}]
+        self.assertEqual(json.loads(IMPORTER.record_json_bytes(records)), {"records": records})
+        self.assertEqual(json.loads(IMPORTER.record_json_bytes([])), {"records": []})
+        grouped = [{"rows": [{"hint": "x" * 100} for _ in range(150)]}]
+        encoded = IMPORTER.record_json_bytes(grouped)
+        self.assertEqual(json.loads(encoded), {"records": grouped})
+        self.assertLess(max(map(len, encoded.splitlines())), 8192)
+        installed = (DEST / "pkszth.json").read_bytes()
+        self.assertEqual(len(installed.splitlines()), 796)
+        self.assertLess(max(map(len, installed.splitlines())), 8192)
+
     def test_missing_floor_duplicates_and_sentinel_preserve_published_meaning(self):
         rows = b"""-- comments are data
 cordListCD = error

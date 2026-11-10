@@ -54,6 +54,8 @@ python3 tests/native/run.py --game /path/to/ProjectZomboid/projectzomboid --evid
 
 The payload has an independently specified size and content. A successful round trip does not qualify every payload up to the configured 64 MiB private limit or establish gameplay frame-time performance. Public cached payloads retain their 8 MiB limit. Preserve the command, heap, timeout, source hashes, and output with a capacity result.
 
+For bounded native game-loop capture, use the separate [QA performance observer](../tests/native/game-performance.md). Synthetic calibration, matched gameplay CPU, GPU presentation, and individual Atlas jobs remain separate evidence.
+
 ## Check the bundled base-game snapshot
 
 Run the exporter fixtures independently when changing the literal parser or normalization.
