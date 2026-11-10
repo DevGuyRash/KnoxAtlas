@@ -142,6 +142,10 @@ function Text.fromBytes(text, maxBytes, yield)
     return fromBytes(text, maxBytes, yield, Text.nativeUtf16)
 end
 
+local function classifyAscii(text)
+    return not text:find("[^%z\1-\127]")
+end
+
 function Text.toBytes(text, maxBytes, yield)
     if not Text.nativeUtf16 then return fromBytes(text, maxBytes, yield, false) end
     local valid, failure = check(text, maxBytes)
@@ -150,7 +154,9 @@ function Text.toBytes(text, maxBytes, yield)
     local at, start, bytes, ticks = 1, 1, 0, 0
     while at <= #text do
         local last = math.min(at + 8191, #text)
-        if not text:sub(at, last):find("[^%z\1-\127]") then
+        local ok, isAscii = coroutine.resume(coroutine.create(classifyAscii), text:sub(at, last))
+        if not ok then error(isAscii, 0) end
+        if isAscii then
             local width = last - at + 1
             bytes, at, ticks = bytes + width, last + 1, ticks + width
             if maxBytes and bytes > maxBytes then return nil, "text byte limit exceeded" end
