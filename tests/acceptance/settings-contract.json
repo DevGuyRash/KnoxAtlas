@@ -406,8 +406,8 @@
         }
       ],
       "unsupported": {
-        "capability": "animatedTransitions",
-        "reason": "Atlas already uses instant junction zoom and panel changes. There is no animation to reduce."
+        "capability": false,
+        "reason": "No individual capability gate. Preference remains editable without game capabilities; downstream unavailable behavior requires its consumer scenario."
       }
     },
     {
@@ -3780,7 +3780,6 @@
   ],
   "consumerPolicy": "Every supported shipped setting requires at least one observed downstream consumer effect. Expected effects are fixed in settings-effects.lua, settings-consumers.lua, and settings-bootstrap.lua from PRD sections 13 and 17/T03, the fixed preference contract, and independently authored fixture inputs. Value echo, serialization alone, and synthetic capability enablement do not qualify a consumer.",
   "unsupportedConsumers": {
-    "map.reducedMotion": "Atlas always uses instant zoom and panel changes. No animated transition exists to reduce.",
     "navigation.sound": "The supported game capability gate reports no verified native guidance sound."
   },
   "consumerEffects": [
@@ -3796,6 +3795,7 @@
     "map.inspectorWidth",
     "map.minimapMarkers",
     "map.minimapRoute",
+    "map.reducedMotion",
     "search.debounceMs",
     "search.fuzzy",
     "search.aliases",

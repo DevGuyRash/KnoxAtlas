@@ -222,6 +222,7 @@ getPlayerMiniMap=function() return nil end
         local map=element(0,0,1280,720)
         map.mapAPI={x=0,y=0,zoom=18,booleans={Isometric=true,HideUnvisited=true},
             getBoolean=function(self,key) return self.booleans[key] end,setBoolean=function(self,key,v) self.booleans[key]=v end,
+            getCenterWorldX=function(self) return self.x end,getCenterWorldY=function(self) return self.y end,
             getZoomF=function(self) return self.zoom end,setZoom=function(self,v) self.zoom=v end,centerOn=function(self,x,y) self.x=x;self.y=y end}
         local detach=UI.attach(map,app);Workspace.layout=original
         local work=map.children[1];work.form=workFor(app).form;work.releaseFocus=function() end
@@ -246,6 +247,18 @@ getPlayerMiniMap=function() return nil end
     effect("map.orientation","north orientation changes the native map projection",map.mapAPI.booleans.Isometric,false)
     uiSet(app,"map.orientation","isometric");map:prerender();map:render()
     effect("map.orientation","isometric orientation restores the native tilted projection",map.mapAPI.booleans.Isometric,true)
+    local Overlay=require "KnoxAtlas/MapOverlay"
+    local originalHit=Overlay.hitTest
+    Overlay.hitTest=function() return {kind="cluster",point={x=400,y=500}} end
+    map.mapAPI.uiToWorldX=function(self,x) return self.x+(x-640)/self.zoom end
+    map.mapAPI.uiToWorldY=function(self,_,y) return self.y+(y-360)/self.zoom end
+    map.mapAPI.zoomAt=function(self) self.targetZoom=self.zoom+0.5 end
+    uiSet(app,"map.reducedMotion",false);map:onMouseUp(150,250)
+    effect("map.reducedMotion","normal cluster click requests native animation without changing displayed zoom",{display=map.mapAPI.zoom,target=map.mapAPI.targetZoom},{display=18,target=18.5})
+    uiSet(app,"map.reducedMotion",true);map:onMouseUp(150,250)
+    effect("map.reducedMotion","reduced cluster click finishes the native half-step immediately",map.mapAPI.zoom,18.5)
+    Overlay.hitTest=originalHit
+    map.mapAPI.zoom=18;map.mapAPI.x=0;map.mapAPI.y=0
     uiSet(app,"map.panelWidth",250);work:layout()
     effect("map.panelWidth","the results panel uses a 250-pixel preference in a wide map",work.left.width,250)
     uiSet(app,"map.inspectorWidth",260);work:layout()

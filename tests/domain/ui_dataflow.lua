@@ -1001,7 +1001,7 @@ test("settings describe their effects and profile selection advertises only glob
     local resolved,origins,errors=Settings.resolve({["privacy.profile"]="Global"},{["privacy.profile"]="World"},{["privacy.profile"]="Session"})
     assert(resolved["privacy.profile"]=="Global" and origins["privacy.profile"]=="global" and #errors==2,"unsupported layers cannot silently replace the profile selector")
     local spec=Settings.byKey["map.reducedMotion"]
-    assert(spec.capability and spec.unsupported:find("no animation",1,true),"an always-instant build must explain why this control has no optional effect")
+    assert(spec.capability==nil and spec.description:find("cluster zoom",1,true) and spec.description:find("perspective transition",1,true),"Reduced motion must describe its actual Atlas effect and native limit")
 end)
 
 test("shortcut changes reject nonexistent native reserved and duplicate bindings",function()

@@ -14,6 +14,7 @@ local Query = require "KnoxAtlas/Query"
 local Regex = require "KnoxAtlas/Regex"
 local Text = require "KnoxAtlas/Text"
 local Distance = require "KnoxAtlas/Distance"
+local MapMotion = require "KnoxAtlas/MapMotion"
 local UI = {}
 local attached = {}
 local installs = {}
@@ -2858,7 +2859,7 @@ function UI.attach(map,app)
             local hit=Overlay.hitTest(self,x,y,app:view())
             if hit and hit.kind=="entity" then app:dispatch({type="inspect",id=hit.id})
             elseif hit and hit.kind=="road" then state.workspace:chooseRoad(nil,hit.candidates)
-            elseif hit and hit.kind=="cluster" then self.mapAPI:centerOn(hit.point.x,hit.point.y); self.mapAPI:zoomAt(x,y,-1) end
+            elseif hit and hit.kind=="cluster" then MapMotion.clusterZoom(self.mapAPI,hit.point,x,y,values(app:view())["map.reducedMotion"]~=false) end
         end
         return result
     end)
