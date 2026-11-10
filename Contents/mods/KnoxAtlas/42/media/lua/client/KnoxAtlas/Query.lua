@@ -1354,6 +1354,8 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             if node.type=="text" then
                 if node.phrase then candidate(fold(node.value),false)
                 else for value in fold(node.value):gmatch("%S+") do candidate(value,suppliedLimits.fuzzy) end end
+            elseif node.type=="predicate" and node.field=="name" and node.op=="=" and node.value.type=="string" then
+                candidate(fold(node.value.value),false)
             elseif node.type=="and" then for _,child in ipairs(node.children) do term(child) end end
         end
         term(ast)
