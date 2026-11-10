@@ -10,6 +10,8 @@ for _,name in ipairs({"ISPanelJoypad","ISButton","ISTextEntryBox","ISComboBox","
     package.preload["ISUI/"..name]=function() return true end
 end
 getTextOrNull=function() end
+getText=function(key) assert(key=="IGUI_GamePaused");return "- Game Paused -" end
+getCore=function() return {getScreenWidth=function() return 1280 end,getScreenHeight=function() return 720 end} end
 Keyboard={KEY_TAB=1,KEY_RETURN=2,KEY_UP=3,KEY_DOWN=4}
 keyBinding={{key="F24",value="FixtureNativeAction"}}
 UIFont={Small=1,Medium=2,Large=3}

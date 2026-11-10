@@ -246,11 +246,38 @@ local function button(parent,text,x,y,w,action,tooltip)
     return b
 end
 
-local function flowButtons(buttons,width,x,y,gap,rowStart)
+-- UIManager paints after panels. Reserve its pause rectangle before pause changes.
+local function nativePauseBounds(panel)
+    local manager,core=getTextManager(),getCore()
+    local width=manager:MeasureStringX(UIFont.Small,getText("IGUI_GamePaused"))+32
+    local height=math.ceil(manager:getFontHeight(UIFont.Small)*1.5)
+    local x=math.floor(core:getScreenWidth()/2)-math.floor(width/2)-panel:getAbsoluteX()
+    local y=math.floor(core:getScreenHeight()/6)-math.floor(height/2)-panel:getAbsoluteY()
+    return {left=x,top=y,right=x+width,bottom=y+height}
+end
+
+local function clearPauseRow(pause,x,y,width,height,gap)
+    if x<pause.right and x+width>pause.left and y<pause.bottom and y+height>pause.top then return pause.bottom+gap end
+    return y
+end
+
+local function sheetBounds(work,desiredHeight)
+    local width=math.min(640,work.width-48)
+    local height=math.min(work.height-100,desiredHeight)
+    local x,y=(work.width-width)/2,(work.height-height)/2
+    y=clearPauseRow(nativePauseBounds(work),x,y,width,height,6)
+    return x,y,width,math.min(height,work.height-y-50)
+end
+
+local function flowButtons(buttons,width,x,y,gap,rowStart,pause)
     local start=rowStart or x; local rowHeight=0
     for _,control in ipairs(buttons) do
         local w=math.min(control.atlasWidth or control.width,width-start)
         if x+w>width and x>start then x=start; y=y+rowHeight+gap; rowHeight=0 end
+        if pause and clearPauseRow(pause,x,y,w,control.height,gap)~=y then
+            if pause.right+gap+w<=width then x=pause.right+gap
+            else x=start; y=math.max(y+rowHeight+gap,pause.bottom+gap); rowHeight=0 end
+        end
         control:setX(x); control:setY(y); control:setWidth(w)
         control:setTitle(fitText(control.atlasTitle or control.title,w-12))
         rowHeight=math.max(rowHeight,control.height); x=x+w+gap
@@ -570,24 +597,24 @@ end
 function Workspace:form(title,fields,actions,description,desiredHeight)
     self:closeSheet()
     self.search:unfocus()
-    local width=math.min(640,self.width-48)
     local lineHeight=getTextManager():getFontHeight(UIFont.Small)+4
     local controlHeight=math.max(28,lineHeight+8)
     local headerHeight=math.max(44,controlHeight+16)
     local footerHeight=controlHeight+14
-    local height=math.min(self.height-100,desiredHeight or math.max(220,headerHeight+footerHeight+64+#fields*(lineHeight+controlHeight+10)))
-    local sheet=ISPanelJoypad:new((self.width-width)/2,(self.height-height)/2,width,height)
+    desiredHeight=desiredHeight or math.max(220,headerHeight+footerHeight+64+#fields*(lineHeight+controlHeight+10))
+    local x,y,width,height=sheetBounds(self,desiredHeight)
+    local sheet=ISPanelJoypad:new(x,y,width,height)
     sheet:initialise(); paint(sheet); self:addChild(sheet); self.sheet=sheet
     local closeWidth=math.min(width/3,math.max(60,getTextManager():MeasureStringX(UIFont.Small,label("Close"))+20))
-    textLabel(sheet,fitText(label(title),width-closeWidth-40),14,10,width-closeWidth-40)
-    button(sheet,"Close",width-closeWidth-12,8,closeWidth,function() self:closeSheet() end)
+    local titleLabel=textLabel(sheet,fitText(label(title),width-closeWidth-40),14,10,width-closeWidth-40)
+    local closeButton=button(sheet,"Close",width-closeWidth-12,8,closeWidth,function() self:closeSheet() end)
     local errorLineHeight=getTextManager():getFontHeight(UIFont.Small)
     local errorHeight=errorLineHeight*2+8
     sheet.errorLines={}
     sheet.render=function(panel)
         ISPanelJoypad.render(panel)
         for i,line in ipairs(panel.errorLines) do
-            panel:drawText(line,14,height-footerHeight-8-errorHeight+(i-1)*errorLineHeight,C.warning[1],C.warning[2],C.warning[3],1,UIFont.Small)
+            panel:drawText(line,14,panel.height-footerHeight-8-errorHeight+(i-1)*errorLineHeight,C.warning[1],C.warning[2],C.warning[3],1,UIFont.Small)
         end
     end
     local body=Body:new(10,headerHeight,width-20,math.max(lineHeight,height-headerHeight-footerHeight-14-errorHeight)); body:initialise(); paint(body)
@@ -661,6 +688,26 @@ function Workspace:form(title,fields,actions,description,desiredHeight)
         local control=children[panel.joypadIndex]
         if control then revealControl(control,panel.body) end
     end
+    sheet.refit=function(panel)
+        local x,y,width,height=sheetBounds(self,desiredHeight)
+        if panel.x==x and panel.y==y and panel.width==width and panel.height==height then return end
+        local widthChange=width-panel.width
+        panel:setX(x); panel:setY(y); panel:setWidth(width); panel:setHeight(height)
+        local closeWidth=math.min(width/3,math.max(60,getTextManager():MeasureStringX(UIFont.Small,label("Close"))+20))
+        titleLabel:setWidth(width-closeWidth-40); titleLabel:setName(fitText(label(title),titleLabel.width))
+        closeButton:setX(width-closeWidth-12); closeButton:setWidth(closeWidth)
+        body:setWidth(width-20); body:setHeight(math.max(lineHeight,height-headerHeight-footerHeight-14-errorHeight))
+        if widthChange~=0 then
+            for _,child in pairs(body:getChildren()) do
+                if child~=body.vscroll and child~=body.hscroll then child:setWidth(child.width+widthChange) end
+            end
+        end
+        body:setYScroll(math.min(0,math.max(body.height-body:getScrollHeight(),body:getYScroll())))
+        local bw=(width-24-(count-1)*6)/math.max(1,count)
+        for i,control in ipairs(panel.actionButtons) do
+            control:setX(12+(i-1)*(bw+6)); control:setY(height-footerHeight); control:setWidth(bw)
+        end
+    end
     sheet.ready=true
     local player=playerNumber and playerNumber(self.app) or self.app.playerNum or 0
     local joypad=JoypadState and JoypadState.players[player+1]
@@ -707,7 +754,7 @@ function Workspace:createChildren()
     self.filterButton=button(self.header,"Filters",self.header.width-82,43,70,function() self:showFilters() end)
     self.suggestButton=button(self.header,"Suggestions",self.header.width-174,43,86,function() self:showSuggestions() end)
     self.scopeChip=button(self.header,"Same entity",12,79,140,function() self:showFilters() end)
-    self.facetButtons={}
+    self.facetButtons={self.scopeChip}
     local facetLabels={kind="Entity type",evidence="Evidence",source="Source",floor="Floor",region="Region"}
     for i,field in ipairs({"kind","evidence","source","floor","region"}) do
         self.facetButtons[#self.facetButtons+1]=button(self.header,facetLabels[field],158+(i-1)*114,79,108,function() self:facetPicker(field) end)
@@ -2561,7 +2608,10 @@ function Workspace:prerender()
         self.lastObservedText=observed; self.pendingText=observed; self.pendingAt=getTimestampMs(); self.querySubmission=nil
     end
     self.searchChanged=false
-    if self.width~=self.map.width or self.height~=self.map.height then
+    local pause=nativePauseBounds(self)
+    local previous=self.pauseBounds
+    if self.width~=self.map.width or self.height~=self.map.height or not previous or
+        pause.left~=previous.left or pause.top~=previous.top or pause.right~=previous.right or pause.bottom~=previous.bottom then
         self:setWidth(self.map.width); self:setHeight(self.map.height); self:layout()
     end
     self.diagnosticLines={}
@@ -2571,7 +2621,11 @@ function Workspace:prerender()
         self.diagnosticLines=lines(text,self.header.width-24)
     end
     local height=#self.diagnosticLines*(getTextManager():getFontHeight(UIFont.Small)+4)
-    if (self.diagnosticsHeight or 0)~=height then self.diagnosticsHeight=height; self:layout() end
+    local width=0
+    for _,line in ipairs(self.diagnosticLines) do width=math.max(width,getTextManager():MeasureStringX(UIFont.Small,line)) end
+    if (self.diagnosticsHeight or 0)~=height or (self.diagnosticsWidth or 0)~=width then
+        self.diagnosticsHeight=height; self.diagnosticsWidth=width; self:layout()
+    end
     if view.revision~=self.lastRevision then self:sync() end
     if self.pendingText~=nil and getTimestampMs()-self.pendingAt>=(values(view)["search.debounceMs"] or 180) then self:runSearch() end
 end
@@ -2582,20 +2636,22 @@ function Workspace:render()
 end
 function Workspace:layout()
     local prefs=values(self.app:view()); local w,h=self.width,self.height
+    self.pauseBounds=nativePauseBounds(self)
     local lw=math.min(prefs["map.panelWidth"] or 300,math.floor(w*0.36)); local rw=math.min(prefs["map.inspectorWidth"] or 330,math.floor(w*0.40))
     local toolActive=self.map.symbolsUI and self.map.symbolsUI.currentTool
     local reserve=symbolsVisible(self.map) and self.map.symbolsUI.width+20 or 0
     self.header:setVisible(not toolActive); self.left:setVisible(not toolActive); self.right:setVisible(not toolActive); self.tray:setVisible(not toolActive)
     if toolActive then self.guidance:setVisible(false) end
     self.header:setX(12); self.header:setWidth(math.min(900,w-reserve-24))
-    local headerBottom=flowButtons(self.headerButtons,self.header.width-12,110,4,6,12)
-    local searchY=headerBottom+8
+    local pause=nativePauseBounds(self.header)
+    local headerBottom=flowButtons(self.headerButtons,self.header.width-12,110,4,6,12,pause)
+    local searchY=clearPauseRow(pause,12,headerBottom+8,self.header.width-24,self.search.height,8)
     self.search:setWidth(self.header.width-190)
     self.search:setY(searchY); self.filterButton:setX(self.header.width-82); self.filterButton:setY(searchY)
     self.suggestButton:setX(self.header.width-174); self.suggestButton:setY(searchY)
-    self.scopeChip:setY(searchY+36)
-    local facetBottom=flowButtons(self.facetButtons,self.header.width-12,158,searchY+36,6,12)
-    self.header:setHeight(facetBottom+8+(self.diagnosticsHeight or 0))
+    local facetBottom=flowButtons(self.facetButtons,self.header.width-12,12,searchY+36,6,12,pause)
+    local diagnosticsY=clearPauseRow(pause,12,facetBottom+4,self.diagnosticsWidth or 0,self.diagnosticsHeight or 0,6)
+    self.header:setHeight(diagnosticsY+4+(self.diagnosticsHeight or 0))
     local trayWidth=math.min(700,w-24)
     self.tray:setWidth(trayWidth); self.selectionMore:setX(trayWidth-90)
     local trayBottom=flowButtons(self.selectionButtons,trayWidth-10,10,36,6)
@@ -2618,6 +2674,7 @@ function Workspace:layout()
     self.routeList:setY(routeTop); self.routeList:setWidth(rw-16); self.routeList:setHeight(math.max(54,self.right.height-56-footerHeight-routeTop))
     self.guidance:setWidth(math.min(420,w-24)); self.guidance:setX((w-self.guidance.width)/2); self.guidance:setY(h-252)
     self.inspectButton:setY(self.right.height-40)
+    if self.sheet then self.sheet:refit() end
     self:autoGenerateJoypadButtonsLists()
     self.lastRevision=-1
 end

@@ -165,6 +165,8 @@ function Element:addChild(child) self.children[#self.children+1]=child; child.pa
 function Element:removeChild(child) for i=#self.children,1,-1 do if self.children[i]==child then table.remove(self.children,i) end end end
 function Element:insertNewLineOfButtons(control) self.joypadButtonsY[#self.joypadButtonsY+1]={control}; self.allJoypadButtons[#self.allJoypadButtons+1]=control end
 function Element:removeListOfButtons(row) for i,value in ipairs(self.joypadButtonsY) do if value==row then table.remove(self.joypadButtonsY,i); break end end end
+function Element:getAbsoluteX() return self.x+(self.parent and self.parent:getAbsoluteX() or 0) end
+function Element:getAbsoluteY() return self.y+(self.parent and self.parent:getAbsoluteY() or 0) end
 local function element(x,y,w,h)
     return setmetatable({x=x or 0,y=y or 0,width=w or 100,height=h or 28,children={},joypadButtonsY={},allJoypadButtons={},joypadIndex=1},{__index=Element})
 end

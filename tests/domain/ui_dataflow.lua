@@ -20,6 +20,9 @@ getTimestampMs=function() return now end
 UIFont={Small=1,Medium=2,Large=3}
 getTextManager=function() return {MeasureStringX=function(_,_,text) return #text*7 end,getFontHeight=function() return 16 end} end
 
+local fixtureScreenWidth,fixtureScreenHeight=1280,720
+getCore=function() return {getScreenWidth=function() return fixtureScreenWidth end,getScreenHeight=function() return fixtureScreenHeight end} end
+getText=function(key) assert(key=="IGUI_GamePaused"); return "- Game Paused -" end
 local UI=require "KnoxAtlas/UI"
 local Overlay=require "KnoxAtlas/MapOverlay"
 local Routing=require "KnoxAtlas/Routing"
@@ -56,7 +59,7 @@ local function workspace(view)
         local ids={};for index=offset+1,math.min(offset+limit,#selectedIds) do ids[#ids+1]=selectedIds[index] end
         return {ids=ids,offset=offset,limit=limit,count=selection.count or 0,token=selection.token,complete=offset+#ids>=(selection.count or 0)}
     end
-    local work=setmetatable({app=app},{__index=Workspace})
+    local work=setmetatable({app=app,x=0,y=0},{__index=Workspace})
     work.form=function(self,title,fields,actions,description)
         local sheet={controls={}}
         for _,field in ipairs(fields) do sheet.controls[field.key]={field=field,control={options={}}} end
@@ -346,6 +349,8 @@ function Element:addChild(child) self.children[#self.children+1]=child; child.pa
 function Element:removeChild(child) for i=#self.children,1,-1 do if self.children[i]==child then table.remove(self.children,i) end end end
 function Element:insertNewLineOfButtons(control) self.joypadButtonsY[#self.joypadButtonsY+1]={control}; self.allJoypadButtons[#self.allJoypadButtons+1]=control end
 function Element:removeListOfButtons(row) for i,value in ipairs(self.joypadButtonsY) do if value==row then table.remove(self.joypadButtonsY,i); break end end end
+function Element:getAbsoluteX() return self.x+(self.parent and self.parent:getAbsoluteX() or 0) end
+function Element:getAbsoluteY() return self.y+(self.parent and self.parent:getAbsoluteY() or 0) end
 local function element(x,y,w,h)
     return setmetatable({x=x or 0,y=y or 0,width=w or 100,height=h or 28,children={},joypadButtonsY={},allJoypadButtons={},joypadIndex=1},{__index=Element})
 end
@@ -652,7 +657,7 @@ local function renderableWorkspace(view)
         return out
     end
     work.headerButtons=controls({80,80,80,80,78,78,90})
-    work.facetButtons=controls({108,108,108,108,108})
+    work.facetButtons=controls({140,108,108,108,108,108});work.facetButtons[1]=work.scopeChip;work.scopeChip.atlasWidth=140
     work.selectionButtons=controls({164,164,164,164})
     work.routeTools=controls({70,80,66,85,98,66,66,70})
     work.guidanceButtons=controls({98,84,84,110}); work.muteButton=work.guidanceButtons[3]
@@ -665,8 +670,7 @@ local function formWorkspace(view)
     return work,work.app
 end
 
-test("native font diagnostics remain below overlapping filter sheets and recover after closing",function()
-    local originalManager=getTextManager
+local function nativeSmallFont()
     -- Measured 42.22.2 media/fonts/EN/2x/zomboidSmall.fnt, SHA-256 5ab7404ee2a1fbd205873dc4e7d33c21d20556315ba0337d5e44018355a5985f.
     local advances={4,5,7,11,10,15,12,4,5,5,9,10,5,5,5,7,10,10,10,10,10,10,10,10,10,10,5,5,10,10,10,8,15,11,11,11,12,9,9,12,13,6,5,11,9,16,13,13,10,13,11,9,10,13,11,16,11,10,10,5,7,5,10,7,5,10,10,8,10,10,6,10,11,5,5,10,5,16,11,10,10,10,7,8,7,11,9,14,9,9,8,6,9,6,10}
     local widths={2,4,6,11,9,14,13,3,5,5,9,9,4,6,4,7,9,6,9,9,10,9,9,10,9,9,4,4,9,9,9,8,14,12,10,10,11,8,8,11,11,6,6,10,8,14,12,13,9,13,10,9,10,11,11,17,11,11,10,5,7,5,9,8,5,9,9,8,9,9,8,9,9,3,6,9,3,15,9,10,9,9,7,8,7,9,10,14,10,10,8,7,3,6,9}
@@ -678,7 +682,13 @@ test("native font diagnostics remain below overlapping filter sheets and recover
         end
         return width
     end
-    getTextManager=function() return {MeasureStringX=function(_,_,text) return measure(text) end,getFontHeight=function() return 26 end} end
+    return {MeasureStringX=function(_,_,text) return measure(text) end,getFontHeight=function() return 26 end},measure
+end
+
+test("native font diagnostics remain below overlapping filter sheets and recover after closing",function()
+    local originalManager=getTextManager
+    local manager,measure=nativeSmallFont()
+    getTextManager=function() return manager end
     assert(measure("Background jobs 5 | Completed 130 | Failed 2")==368,"the fixed native font oracle must reproduce the reviewed glyph width")
     local prefs=Settings.defaults(); prefs["performance.diagnostics"]=true
     local view={revision=1,status="Source ready",mode="Explore",settings={values=prefs},results={rows={}},
@@ -703,6 +713,7 @@ test("native font diagnostics remain below overlapping filter sheets and recover
             if panel.visible==false then return end
             if panel==work.sheet then record(panel,"sheet",nil,0,0,panel.width,panel.height) end
             if work.sheet and panel.parent==work.sheet.body and panel.name then record(panel,"description",panel.name,0,0) end
+            if work.sheet and panel.parent==work.sheet and panel.name then record(panel,"sheetTitle",panel.name,0,0) end
             for _,child in ipairs(panel.children or {}) do render(child) end
             panel:render()
         end
@@ -713,16 +724,17 @@ test("native font diagnostics remain below overlapping filter sheets and recover
     end
     for _=1,2 do
         work:showFilters(); work.sheet.body.clearStencilRect=function() end; frame()
-        local sheet,diagnostics,descriptions
+        local sheet,diagnostics,descriptions,title
         for index,event in ipairs(events) do
             if event.kind=="sheet" then sheet=event; sheet.index=index
             elseif event.kind=="description" then descriptions=descriptions or {}; descriptions[#descriptions+1]=event
+            elseif event.kind=="sheetTitle" then title=event
             elseif event.text=="Background jobs 5 | Completed 130 | Failed 2" then diagnostics=event; diagnostics.index=index end
         end
         assert(sheet and diagnostics and descriptions and #descriptions>1,"the fixture must exercise actual filter controls and visible diagnostics")
-        assert(sheet.x==320 and sheet.y==50 and sheet.width==640 and sheet.height==620,"the native modal must occupy the reviewed 1280 by 720 geometry")
-        assert(diagnostics.x==24 and diagnostics.y==130 and diagnostics.width==368 and diagnostics.height==26,"native font counters must reproduce the reviewed overlapping rectangle")
-        assert(intersects(diagnostics,sheet) and (intersects(diagnostics,descriptions[1]) or intersects(diagnostics,descriptions[2])),"the regression must exercise overlapping modal text rather than disjoint controls")
+        assert(sheet.x==320 and sheet.y==146 and sheet.width==640 and sheet.height==524,"the sheet must fit below the independently measured native pause rectangle")
+        assert(diagnostics.x==24 and diagnostics.y==170 and diagnostics.width==368 and diagnostics.height==26,"native font counters must reproduce the reviewed overlapping rectangle")
+        assert(title and intersects(diagnostics,sheet) and intersects(diagnostics,title),"the regression must exercise overlapping sheet title text rather than disjoint controls")
         assert(diagnostics.index<sheet.index,"the filter sheet must paint over diagnostics at every intersecting glyph")
         work:closeSheet(); frame()
         local found=0
@@ -730,6 +742,163 @@ test("native font diagnostics remain below overlapping filter sheets and recover
         assert(found==1,"closing and reopening a modal must retain the complete diagnostics exactly once")
     end
     detach(); getTextManager=originalManager
+end)
+
+test("native pause geometry leaves Atlas controls and scroll sheets usable without changing the query or map",function()
+    local originalManager,originalPaused,originalUIManager=getTextManager,isGamePaused,UIManager
+    local manager=nativeSmallFont(); getTextManager=function() return manager end
+    UIManager={setShowPausedMessage=function() error("Atlas must preserve the native pause label") end}
+    local function intersects(a,b)
+        return a.x<b.x+b.width and b.x<a.x+a.width and a.y<b.y+b.height and b.y<a.y+a.height
+    end
+    local function rectangle(control)
+        return {x=control:getAbsoluteX(),y=control:getAbsoluteY(),width=control.width,height=control.height}
+    end
+    local function geometry(work)
+        local out={work.header.width,work.header.height,work.left.y,work.left.height}
+        for _,control in ipairs(work.header.children) do
+            out[#out+1]=control.x;out[#out+1]=control.y;out[#out+1]=control.width;out[#out+1]=control.height
+        end
+        return table.concat(out,",")
+    end
+    for _,size in ipairs({{1280,720,559,101},{1920,1080,879,161},{3440,1440,1639,221}}) do
+        fixtureScreenWidth,fixtureScreenHeight=size[1],size[2]
+        local native={x=size[3],y=size[4],width=162,height=39}
+        for _,offset in ipairs({{0,0},{31,47},{400,0,880}}) do
+            for _,symbols in ipairs({false,true}) do
+                for _,diagnostics in ipairs({false,true}) do
+                    local prefs=Settings.defaults();prefs["performance.diagnostics"]=diagnostics
+                    local scope={kind="area",center={x=100,y=200,z=1,mapId="fixture"},radius=100}
+                    local view={revision=1,status="Source ready",mode="Explore",settings={values=prefs},results={rows={}},effectiveQueryScope=scope,
+                        diagnostics={jobs={queued={{},{},{},{},{}},completed=130,failed=2}}}
+                    local _,app=workspace(view)
+                    local mapWidth=offset[3] or size[1]
+                    local map=element(offset[1],offset[2],mapWidth,size[2]);map.pinned=true
+                    if symbols then map.symbolsUI=element(size[1]-378,10,368,666);map.symbolsUI.isVisible=function() return true end end
+                    local originalLayout=Workspace.layout;Workspace.layout=function() end
+                    local detach=UI.attach(map,app);Workspace.layout=originalLayout
+                    local work=map.children[1];work:createChildren();work.releaseFocus=function() end
+                    work.search:setText("kind = room");work.lastObservedText="kind = room";work:layout();work:prerender()
+                    local initial=geometry(work)
+                    for _,paused in ipairs({false,true,true,false}) do
+                        isGamePaused=function() return paused end
+                        work:layout();work:prerender()
+                        assert(geometry(work)==initial,"pause transitions and no-op refresh must preserve every header control position")
+                        for _,control in ipairs(work.header.children) do
+                            assert(not intersects(rectangle(control),native),"native pause label must not cover "..tostring(control.atlasTitle or control.name))
+                        end
+                        local chips={work.scopeChip}
+                        for _,control in ipairs(work.facetButtons) do if control~=work.scopeChip then chips[#chips+1]=control end end
+                        for index,control in ipairs(chips) do
+                            for other=index+1,#chips do assert(not intersects(rectangle(control),rectangle(chips[other])),"scope and facet controls must keep separate hit areas after native pause wrapping") end
+                        end
+                        work.filterButton:forceClick()
+                        local sheet=work.sheet
+                        assert(sheet and not intersects(rectangle(sheet),native),"filter controls must fit below the native pause label")
+                        assert(sheet.y>=0 and sheet.y+sheet.height<=work.height-50,"the shortened sheet must remain inside the map")
+                        assert(sheet.body:getScrollHeight()>sheet.body.height,"filter fields must retain their existing scroll viewport")
+                        work:keyboard(Keyboard.KEY_TAB);work:keyboard(Keyboard.KEY_RETURN)
+                        assert(not work.sheet,"the sheet Close action must remain reachable with the keyboard")
+                        assert(work.search:getText()=="kind = room" and view.effectiveQueryScope==scope,"layout changes must preserve the exact query and scope")
+                    end
+                    assert(map.x==offset[1] and map.y==offset[2] and map.width==mapWidth and map.height==size[2] and map.pinned,"pause avoidance must preserve native geometry and pin state")
+                    if symbols then assert(map.symbolsUI.x==size[1]-378 and map.symbolsUI.y==10 and map.symbolsUI.width==368 and map.symbolsUI.height==666,"pause avoidance cannot move the native Symbols window") end
+                    detach()
+                end
+            end
+        end
+    end
+    fixtureScreenWidth,fixtureScreenHeight=1280,720
+    getTextManager,isGamePaused,UIManager=originalManager,originalPaused,originalUIManager
+end)
+
+test("an open filter sheet refits across native screen changes without replacing its draft controls",function()
+    local originalManager=getTextManager
+    local manager=nativeSmallFont();getTextManager=function() return manager end
+    fixtureScreenWidth,fixtureScreenHeight=1280,720
+    local scope={kind="area",center={x=100,y=200,z=1,mapId="fixture"},radius=100}
+    local selection={entityIds={"kept"},token="same-selection"}
+    local view={revision=1,status="Source ready",mode="Explore",settings={values=Settings.defaults()},results={rows={}},effectiveQueryScope=scope,selection=selection}
+    local _,app=workspace(view)
+    local map=element(0,0,1280,720);map.pinned=true
+    map.symbolsUI=element(900,10,368,666);map.symbolsUI.isVisible=function() return true end
+    local layout=Workspace.layout;Workspace.layout=function() end
+    local detach=UI.attach(map,app);Workspace.layout=layout
+    local work=map.children[1];work:createChildren();work.releaseFocus=function() end
+    work.search:setText("kind = room");work.lastObservedText="kind = room";work:layout();work:prerender()
+    work.filterButton:forceClick()
+    local sheet=work.sheet;local text=sheet.controls.text.control;local choice=sheet.controls.operator.control
+    text:setText('name = "Retained draft"');text.internalText='name = "Retained native buffer"';text.cursorPosition=7;text.selectionStart=2;text.selectionEnd=6;text:focus()
+    choice.selected=3;sheet.body:setYScroll(-64);work.keyboardControl=text;setJoypadFocus(0,sheet)
+    local roadEdit={id="held-road-edit"};work.roadEdit=roadEdit
+    local function frame(sw,sh,mx,my,keepSize)
+        fixtureScreenWidth,fixtureScreenHeight=sw,sh
+        map:setX(mx);map:setY(my)
+        if not keepSize then map:setWidth(sw-mx);map:setHeight(sh-my) end
+        work:prerender()
+        local left,top=math.floor(sw/2)-81,math.floor(sh/6)-19
+        local sx,sy=sheet:getAbsoluteX(),sheet:getAbsoluteY()
+        assert(not (sx<left+162 and sx+sheet.width>left and sy<top+39 and sy+sheet.height>top),"an existing sheet must clear the independently measured native pause rectangle after resize or movement")
+        assert(work.sheet==sheet and sheet.controls.text.control==text and sheet.controls.operator.control==choice,"refitting must retain the open sheet and its existing field controls")
+        assert(text:getText()=='name = "Retained draft"' and text:getInternalText()=='name = "Retained native buffer"' and text.cursorPosition==7 and text.selectionStart==2 and text.selectionEnd==6,"refitting must retain typed input, native buffer, caret, and text selection")
+        assert(choice.selected==3 and text.focused and work.keyboardControl==text and getJoypadFocus(0)==sheet,"refitting must retain choice selection and keyboard and controller ownership")
+        assert(sheet.body:getYScroll()==-64 and sheet.body.height>0 and sheet.body.y+sheet.body.height<sheet.actionButtons[1].y,"refitting must retain scroll and keep fields above the reachable footer")
+        assert(sheet.y>=0 and sheet.y+sheet.height<=work.height-50 and sheet.actionButtons[1].y+sheet.actionButtons[1].height<=sheet.height,"sheet and footer must fit inside the resized map")
+        assert(work.search:getText()=="kind = room" and view.effectiveQueryScope==scope and view.selection==selection and map.pinned and work.roadEdit==roadEdit,"refitting must preserve query, scope, selection, native pin, and modal state")
+        assert(map.symbolsUI.x==900 and map.symbolsUI.y==10 and map.symbolsUI.width==368 and map.symbolsUI.height==666,"refitting cannot move the native Symbols window")
+        local geometry=table.concat({sheet.x,sheet.y,sheet.width,sheet.height,sheet.body.height,sheet.body:getYScroll()},",")
+        work:prerender();work:layout();work:prerender()
+        assert(geometry==table.concat({sheet.x,sheet.y,sheet.width,sheet.height,sheet.body.height,sheet.body:getYScroll()},","),"no-op frames and explicit layout must keep the fitted sheet stable")
+    end
+    frame(1280,720,0,0)
+    frame(1280,720,31,47,true);assert(sheet.x==320 and sheet.y==99 and sheet.height==571,"parent movement alone must refit against the new local native obstacle")
+    frame(1280,720,0,0)
+    frame(1920,1080,0,0);assert(sheet.x==640 and sheet.y==206 and sheet.width==640 and sheet.height==824,"the retained sheet must match native 1080p obstacle placement")
+    frame(1280,720,0,0);assert(sheet.x==320 and sheet.y==146 and sheet.width==640 and sheet.height==524,"the retained sheet must return to its native 720p geometry")
+    frame(1280,720,31,47);frame(1920,1080,286,0);frame(1280,720,0,0)
+    work.keyboardControl=sheet.allJoypadButtons[1];work:keyboard(Keyboard.KEY_RETURN)
+    assert(work.sheet==nil,"Close must still work after repeated retained-sheet refits")
+    detach();fixtureScreenWidth,fixtureScreenHeight=1280,720;getTextManager=originalManager
+end)
+
+test("diagnostics reflow on native text width growth and shrink without invalidating unchanged frames",function()
+    local originalManager=getTextManager
+    -- Measured 42.22.2 media/fonts/EN/1x/zomboidSmall.fnt, SHA-256 6f49fd5dea0f6621eccbb171283b5b1b8877950ba5279fd0391ae1d5b5f0ed41.
+    local advances={3,3,5,8,7,11,9,3,4,4,7,7,3,4,3,5,7,7,7,7,7,7,7,7,7,7,3,3,7,7,7,6,11,8,8,8,9,7,6,9,9,4,4,8,7,11,10,10,7,10,8,7,7,9,8,12,8,7,7,4,5,4,7,5,4,7,8,6,8,7,4,8,8,3,3,7,3,12,8,7,8,8,5,6,5,8,7,10,7,7,6,5,7,5,7}
+    local widths={2,3,5,8,7,11,10,2,4,4,7,7,3,4,3,5,7,5,7,7,8,7,7,7,7,7,3,3,7,7,7,6,11,9,7,8,8,6,6,8,8,5,5,8,6,10,8,9,7,9,7,7,8,8,9,13,8,9,7,4,5,4,7,6,4,7,7,6,7,7,6,7,7,3,4,7,3,11,7,8,7,7,5,6,5,7,8,11,7,8,6,5,2,5,7}
+    local function measure(text)
+        local width=0
+        for i=1,#text do local index=text:byte(i)-31;width=width+(i==#text and widths[index] or advances[index]) end
+        return width
+    end
+    getTextManager=function() return {MeasureStringX=function(_,_,text) return measure(text) end,getFontHeight=function() return 19 end} end
+    assert(measure("Background jobs 0 | Completed 0 | Failed 0")==254 and measure("Background jobs 0 | Completed 130 | Failed 2")==268,"the independent native font values must reproduce same-height width growth")
+    fixtureScreenWidth,fixtureScreenHeight=1280,720
+    local prefs=Settings.defaults();prefs["performance.diagnostics"]=true
+    local view={revision=1,status="Ready",mode="Explore",settings={values=prefs},results={rows={}},diagnostics={jobs={queued={},completed=0,failed=0}}}
+    local _,app=workspace(view)
+    local map=element(286,0,994,720);map.pinned=true
+    local layout=Workspace.layout;Workspace.layout=function() end
+    local detach=UI.attach(map,app);Workspace.layout=layout
+    local work=map.children[1];work:createChildren();work.releaseFocus=function() end;work:layout();work:prerender()
+    work.search:setText("kind = room");work.lastObservedText="kind = room"
+    local function diagnostic()
+        return work.header:getAbsoluteX()+12,work.header:getAbsoluteY()+work.header.height-work.diagnosticsHeight-4,measure(work.diagnosticLines[1]),work.diagnosticsHeight
+    end
+    local x,y,width,height=diagnostic()
+    assert(x==310 and y==118 and width==254 and height==23,"the narrow line must begin clear of the native pause rectangle at 577,106,127,29")
+    local layouts=0
+    work.layout=function(self) layouts=layouts+1;return layout(self) end
+    view.diagnostics.jobs.completed=130;view.diagnostics.jobs.failed=2;work:prerender()
+    x,y,width,height=diagnostic()
+    assert(x==310 and y==141 and width==268 and height==23 and layouts==1,"same-height growth must move all diagnostic glyphs below the native pause rectangle")
+    work:prerender();view.revision=view.revision+1;work:prerender()
+    assert(layouts==1,"unchanged measured inputs and an unrelated revision must not reflow the header")
+    view.diagnostics.jobs.completed=0;view.diagnostics.jobs.failed=0;work:prerender()
+    x,y,width,height=diagnostic()
+    assert(x==310 and y==118 and width==254 and height==23 and layouts==2,"same-height shrink must restore the clear original row")
+    work:prerender();assert(layouts==2 and work.search:getText()=="kind = room" and map.x==286 and map.y==0 and map.pinned,"no-op frames must retain the query and native map state")
+    detach();getTextManager=originalManager
 end)
 
 test("diagnostics wrap within the Atlas header without covering native controls or changing their actions",function()
