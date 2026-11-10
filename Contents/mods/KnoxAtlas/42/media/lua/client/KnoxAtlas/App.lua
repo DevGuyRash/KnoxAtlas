@@ -1333,10 +1333,11 @@ function App:attachMap(mapUI,force)
         local signature=result.signature or self.scope.maps..":"..tostring(self.bridge.mapRevision)
         if result.nativeInputSignature then signature=signature.."|input:"..result.nativeInputSignature end
         if signature==self.nativeRoadSignature then self:buildGraph(); self:publish(); return end
-        self.roadRequest=(self.roadRequest or 0)+1
+        local requests={}
         for _,pending in pairs(self.routeRequests or {}) do
-            if pending.waitingNativeRoads and pending.roadLoadEpoch==request then pending.roadRequest=self.roadRequest end
+            if self:_routeRequestCurrent(pending) then requests[#requests+1]=pending end
         end
+        self.roadRequest=(self.roadRequest or 0)+1
         self.nativeRoads=result.roads; self.nativeRoadSignature=signature; self.nativeRoadRevision=result.revision
         local records={}
         local recordSource=result.recordSource and Catalog.recordSource(result.recordSource)
@@ -1350,7 +1351,19 @@ function App:attachMap(mapUI,force)
         self.partitions.streets={sourceId="local_streets",signature=signature,
             manifest={providerId="local_streets",lineageId=self.scope.maps,sourceClass="local",enabled=true},
             records=records,recordSource=recordSource,relations={},coverage=result.coverage}
-        self.indexDirty=true; self:_queueIndex(); self:_mergeRoads(); self:publish()
+        self.indexDirty=true; self:_queueIndex(); self:_mergeRoads()
+        for _,pending in ipairs(requests) do
+            if self.routeRequests[pending.key]==pending then
+                local replacement={}
+                for key,value in pairs(pending) do replacement[key]=value end
+                replacement.roadRequest=self.roadRequest; replacement.roadLoadEpoch=self.roadLoadEpoch
+                replacement.roadInputs=self.roadInputs; replacement.sourceRoads=roadInput(self,"")
+                replacement.waitingNativeRoads=nil; replacement.graphMembershipChecked=nil; replacement.phase="graph"
+                self.routeRequests[pending.key]=replacement; self.scheduler:cancel(pending.key)
+                self:calculate(replacement.scope,replacement.preview,replacement.candidate,replacement)
+            end
+        end
+        self:publish()
     end)
 end
 
@@ -1661,6 +1674,7 @@ function App:calculate(scope,preview,candidate,request,optimize,details)
         self:publish(); return true
     end
     request.phase="calculation"
+    self.status=preview and "Calculating route preview" or "Calculating route"
     local revision=self.plan and self.plan.revision
     local graphSignature=self.graph.signature
     local contextSignature=self:_routingSignature(nil,plan)
@@ -1690,6 +1704,7 @@ function App:calculate(scope,preview,candidate,request,optimize,details)
                 self.preview.summary=result.label or "Heuristic stop-order preview"
             end
             self.preview.calculation=calculation; self.preview.status=calculation and calculation.feasible and "ready" or "conflict"
+            self.status=calculation and calculation.feasible and "Route preview ready" or "Route preview needs review"
             if (self.preview.kind=="load" or self.preview.kind=="append") and calculation and calculation.choices then self.preview.plan.roads=calculation.choices end
             self.preview.conflicts=request.optimize and result.conflicts or calculation and calculation.conflicts
             self.preview.changedLegIds=calculation and calculation.changedLegIds
@@ -1705,6 +1720,7 @@ function App:calculate(scope,preview,candidate,request,optimize,details)
                 end
             end
             self.calculation=calculation
+            self.status=calculation.feasible and "Route ready" or "Route needs review"
             if not calculation.feasible and self.execution then self.execution.status="paused"; self.dirtyKinds.execution=true end
             if self.pendingTrip and self.execution and self.pendingTrip==self.execution.id then
                 if calculation.feasible then self.execution.status=self.execution.currentStopId and "active" or "finished" end
@@ -2931,6 +2947,10 @@ function App:dispatch(action)
     elseif kind=="rebuildLocal" then
         local admitted,failure=self:_nativeRefreshAdmission()
         if not admitted then self.status=failure;self:publish();return false,failure end
+        for _,key in ipairs({"route-calculate","route-preview"}) do
+            local request=self.routeRequests and self.routeRequests[key]
+            if request then self.scheduler:cancel(key); self:_discardRouteRequest(request) end
+        end
         self.bridge.mapRevision=self.bridge.mapRevision+1
         self:_queueLocalCatalog()
         if self.mapUI then self:attachMap(self.mapUI,true) end
