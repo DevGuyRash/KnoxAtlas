@@ -528,12 +528,12 @@ function Bridge:mapJob(mapUI)
     bridge.nativeRoadCacheMapUI=mapUI
     return Scheduler.job("native-roads",4,self.mapSignature,function(pulse,budget)
         while NativeRoadCache.preparing(bridge) do coroutine.yield({phase="native_cache_preparing",progress=0}) end
-        local primed=(not bridge.nativeRoadSignature or bridge.nativeRoadLabelsReady) and NativeRoadCache.peek(bridge)
+        local primed=NativeRoadCache.peek(bridge)
         if primed then
             primed=NativeRoadCache.verifyPrimed(bridge,budget)
         end
         if primed then
-            bridge.nativeRoadLabelsReady=false
+            bridge.nativeRoadLabelsPendingPublication=false
             if primed.signature~=bridge.nativeRoadSignature then bridge.mapRevision=bridge.mapRevision+1;bridge.nativeRoadSignature=primed.signature end
             primed.revision=bridge.mapRevision
             if primed.labelsVerified==false and mapUI and bridge.nativeRoadCacheScheduler and not bridge.nativeRoadLabelJobPending then
@@ -541,7 +541,7 @@ function Bridge:mapJob(mapUI)
                 bridge.nativeRoadLabelJobPending=true
                 bridge.nativeRoadPendingLabels={job=labels,completed=function(value,failure)
                     bridge.nativeRoadLabelJobPending=false
-                    if not failure and value and value.available and value.labelsVerified then bridge.nativeRoadLabelsReady=true end
+                    if not failure and value and value.available and value.labelsVerified then bridge.nativeRoadLabelsPendingPublication=true end
                 end}
             end
             return primed

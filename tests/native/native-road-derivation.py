@@ -16,7 +16,7 @@ V4_ORACLES = {"RoadZones.lua": "a5fdbaa9d094d02c54ad3980cbd96c23d8b80730e419bf71
 CODEC_HASH = "e86592a3352c070ec134fb210c0b9dae53d80596c11636de609355d84ea9d67a"
 ORACLES = ROOT / "tests/fixtures/native-road-oracles"
 DEFAULT_SCRIPTS = [ROOT / "tests/native" / name for name in (
-    "native-road-derivation.lua", "native-road-source-events.lua",
+    "native-road-derivation.lua", "native-road-source-events.lua", "native-road-refresh-consumer.lua",
     "native-road-modified-derivation.lua", "native-road-codec-boundaries.lua")]
 
 

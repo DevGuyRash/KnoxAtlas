@@ -1,4 +1,5 @@
 nativeRoadSetup()
+WorldMapVisited=nil
 local nativeAllowed=true
 ISWorldMap={IsAllowed=function() return nativeAllowed end}
 getLotDirectories=function() return {"native-lifecycle-fixture"} end
@@ -83,6 +84,57 @@ splitSource=finish(split.bridge:mapJob(splitMapUI))
 split.graph=finish(Routing.graphJob(splitSource.roads,{contentSignature=splitSource.signature,spatialCellSize=128}))
 assert(app.graph~=split.graph and Cache.fence(app.graph) and Cache.fence(split.graph))
 assert(verified(split.graph),"second player's graph must begin with current native authority")
+local function refreshNoop(target,map,expected)
+    local phases={}
+    local job=target.bridge:mapJob(map)
+    local refreshed
+    for _=1,10000 do
+        local state=job.step(1)
+        if state.phase then phases[state.phase]=true end
+        if state.done then assert(not state.error,state.error);refreshed=state.result;break end
+    end
+    assert(refreshed and refreshed.signature==expected.signature and refreshed.labelsVerified==true,"no-op native map refresh preserves complete source and labels")
+    assert(not phases.native_source_nav and not phases.native_source_streets,"unchanged native refresh verifies its lease without reacquiring source geometry")
+    return refreshed
+end
+for _=1,3 do source=refreshNoop(app,mapUI,source);splitSource=refreshNoop(split,splitMapUI,splitSource) end
+local refreshBridge=Bridge.new(1)
+refreshBridge:advance()
+local refreshFiles={}
+local refreshIO={read=function(path)return refreshFiles[path],refreshFiles[path] and nil or "not_found" end,
+    write=function(path,value)refreshFiles[path]=value;return true end,remove=function(path)refreshFiles[path]=nil;return true end}
+local refreshApp=(require "KnoxAtlas/App").new(refreshBridge,assert(Storage.new(refreshIO,refreshBridge:scope("default"))))
+local refreshEpoch=refreshApp.roadLoadEpoch or 0
+refreshApp:attachMap(mapUI,true)
+for _=1,10000 do refreshApp.scheduler:tick(1,1000);if not refreshApp.roadLoadPending and #refreshApp.scheduler.jobs==0 then break end end
+assert(not refreshApp.roadLoadPending and #refreshApp.roads>0,"public App forced no-op refresh returns to accepted geometry")
+assert(refreshApp.roadLoadEpoch==refreshEpoch+1 and refreshApp.nativeRoadSourceState=="verified_native_source")
+assert(not refreshApp.bridge.nativeRoadLabelsPendingPublication,"complete source does not repeatedly notify the App of unchanged labels")
+for _=1,3 do refreshApp:tick() end
+assert(refreshApp.roadLoadEpoch==refreshEpoch+1,"complete labels cannot cause a refresh every App update")
+print("PASS public App forced refresh returns accepted geometry and complete label publication is consumed once")
+local previousPlan,previousReveal=refreshApp.plan,refreshApp.settings["map.reveal"]
+refreshApp.settings["map.reveal"]="full"
+refreshApp.plan=assert(Routing.newPlan({{target={x=180,y=205,z=0,mapId=refreshApp.scope.maps}}},
+    {mode="fixed",point={x=120,y=205,z=0,mapId=refreshApp.scope.maps}},{maxSnapDistance=0.01,alternativeCount=0},refreshApp.scope))
+refreshApp.plan.id="native-noop-refresh-plan"
+refreshApp:attachMap(mapUI,true)
+assert(refreshApp:calculate(nil,true),"a route request waits for its current no-op native refresh")
+local promoted=false
+for _,entry in ipairs(refreshApp.scheduler.jobs) do if entry.job.key=="native-roads" then promoted=entry.job.priority==2 end end
+assert(promoted,"a requested route retains interactive native refresh priority")
+for _=1,10000 do refreshApp.scheduler:tick(1,1000);if #refreshApp.scheduler.jobs==0 then break end end
+assert(refreshApp.preview and refreshApp.preview.status=="ready" and math.abs(refreshApp.preview.calculation.distanceTiles-60)<0.000001,"route waiting on native refresh returns the independently authored 60-tile corridor")
+assert(refreshApp.scheduler.failed==0,"native refresh and queued route publish without errors")
+refreshApp.plan,refreshApp.preview,refreshApp.settings["map.reveal"]=previousPlan,nil,previousReveal
+local publicationEpoch=refreshApp.roadLoadEpoch
+refreshApp.bridge.nativeRoadLabelsPendingPublication=true
+for _=1,10 do refreshApp:tick() end
+assert(refreshApp.roadLoadEpoch==publicationEpoch+1 and not refreshApp.roadLoadPending and not refreshApp.bridge.nativeRoadLabelsPendingPublication,"public App consumes one native label publication without a refresh loop")
+assert(refreshApp.scheduler.failed==0,"native label publication completes without scheduler errors")
+refreshApp:shutdown()
+assert(Cache.fence(app.graph) and verified(app.graph) and Cache.fence(split.graph) and verified(split.graph),"isolated App refresh cleanup preserves both original owners")
+print("PASS native no-op refresh preserves route priority and completes a 60-tile preview; one label publication produces one App refresh")
 local stockBridgeNew,stockIngameState=Bridge.new,isIngameState
 local bootstrapOwners={}
 Bridge.new=function(...)

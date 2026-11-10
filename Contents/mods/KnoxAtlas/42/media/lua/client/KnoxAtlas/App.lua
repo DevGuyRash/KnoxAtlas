@@ -1926,7 +1926,7 @@ function App:tick()
     local factor=self.settings["performance.preset"]=="low_overhead" and 0.5 or 1
     self.scheduler:tick((self.settings["performance.batchMs"] or 1)*factor,math.max(1,math.floor((self.settings["performance.maxOps"] or 1000)*factor)))
     if self.bridge.submitRoadCacheJobs then self.bridge:submitRoadCacheJobs(self.scheduler) end
-    if self.bridge.nativeRoadLabelsReady and self.mapUI and not self.roadLoadPending then self:attachMap(self.mapUI,true) end
+    if self.bridge.nativeRoadLabelsPendingPublication and self.mapUI and not self.roadLoadPending then self:attachMap(self.mapUI,true) end
     self:_queueIndex()
     if self.mapUI and not self.roadLoadPending and #self.roads==0 and self.mapRetries<20 and clock.sessionMs-(self.lastRoadCheck or 0)>1500 then
         self.mapRetries=self.mapRetries+1; self:attachMap(self.mapUI)
