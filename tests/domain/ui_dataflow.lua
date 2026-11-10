@@ -432,6 +432,76 @@ test("map overlays and interval previews remain below child sheets and detach re
     Overlay.draw,Overlay.drawEdit=originalDraw,originalEdit; Workspace.layout=originalLayout
 end)
 
+test("Full Atlas presentation precedes native draw queues and survives ordinary close and save",function()
+    local originalLayout=Workspace.layout; Workspace.layout=function() end
+    local prefs=Settings.defaults(); prefs["map.reveal"]="full"; prefs["map.orientation"]="north"
+    local view={settings={values=prefs},capabilities={fullAtlas=true},map={position={x=150,y=250}},
+        execution={status="active"},guidance={maneuver={kind="left",distanceTiles=60}}}
+    local _,app=workspace(view)
+    local map=element(31,47,1280,720); map.playerNum=0; map.hideUnvisitedAreas=true; map.pinned=true
+    local writes,saves,queued={},{},{}
+    map.mapAPI={booleans={HideUnvisited=true,Isometric=true},zoom=18,x=150,y=250,
+        getBoolean=function(self,key) return self.booleans[key] end,
+        setBoolean=function(self,key,value) assert(type(value)=="boolean"); self.booleans[key]=value; writes[#writes+1]={key,value} end,
+        getZoomF=function(self) return self.zoom end,setZoom=function(self,value) self.zoom=value end,
+        getCenterWorldX=function(self) return self.x end,getCenterWorldY=function(self) return self.y end,
+        centerOn=function(self,x,y) self.x=x; self.y=y end}
+    local api=map.mapAPI
+    local nativeSave=function(self)
+        saves[#saves+1]={hide=api:getBoolean("HideUnvisited"),field=self.hideUnvisitedAreas,isometric=api:getBoolean("Isometric"),zoom=api:getZoomF()}
+        return "saved"
+    end
+    local nativeClose=function(self) assert(self:saveSettings()=="saved"); self:setVisible(false); return "closed" end
+    map.saveSettings=nativeSave; map.close=nativeClose
+    local detach=UI.attach(map,app); local work=map.children[1]
+    work.releaseFocus=function() end; work.updateDialogs=function() end
+    local previousMap=ISWorldMap_instance; ISWorldMap_instance=map
+    local function queue(expected)
+        queued[#queued+1]=api:getBoolean("HideUnvisited")
+        assert(queued[#queued]==expected,"the native draw must see the intended reveal value before Lua prerender")
+        local count=#writes; map:prerender()
+        assert(#writes==count,"Lua prerender must not change native presentation after its draw was queued")
+    end
+    assert(api:getBoolean("HideUnvisited")==false and map.hideUnvisitedAreas==false,"attachment must apply Full Atlas before the first native draw")
+    queue(false); UI.update(app)
+    assert(api:getZoomF()==19.25 and api:getBoolean("Isometric")==false)
+    for _=1,4 do
+        assert(map:close()=="closed")
+        local saved=saves[#saves]
+        assert(saved.hide==false and saved.field==false,"native save does not persist reveal and must retain Full Atlas")
+        assert(saved.isometric==true and saved.zoom==18,"native save must receive the original projection and browse zoom")
+        assert(api:getBoolean("Isometric")==false and api:getZoomF()==19.25,"saving must preserve the displayed Atlas projection and navigation zoom")
+        assert(api:getBoolean("HideUnvisited")==false and map.hideUnvisitedAreas==false)
+        map:setVisible(true); queue(false); UI.update(app)
+    end
+    assert(map.x==31 and map.y==47 and map.width==1280 and map.height==720 and map.pinned and api.x==150 and api.y==250,"closing and saving must retain map geometry, pin state, and viewport")
+    work:setActive(false)
+    assert(api:getBoolean("HideUnvisited")==true and map.hideUnvisitedAreas==true and api:getBoolean("Isometric")==true and api:getZoomF()==18)
+    queue(true); work:setActive(true); queue(false)
+    prefs["map.reveal"]="explored"; UI.update(app); queue(true)
+    prefs["map.reveal"]="full"; UI.update(app); queue(false)
+    view.capabilities.fullAtlas=false; UI.update(app); queue(true)
+    view.capabilities.fullAtlas=true; UI.update(app); queue(false)
+    detach(); detach()
+    assert(api:getBoolean("HideUnvisited")==true and map.hideUnvisitedAreas==true and api:getBoolean("Isometric")==true and api:getZoomF()==18)
+    assert(map.saveSettings==nativeSave and map.close==nativeClose)
+    ISWorldMap_instance=previousMap; Workspace.layout=originalLayout
+end)
+
+test("presentation restores native false reveal and an absent Lua field without changing native save",function()
+    local originalLayout=Workspace.layout; Workspace.layout=function() end
+    local prefs=Settings.defaults(); prefs["map.reveal"]="full"; prefs["map.orientation"]="native"
+    local _,app=workspace({settings={values=prefs}})
+    local map=element(0,0,1280,720); local flags={HideUnvisited=false,Isometric=false}
+    map.mapAPI={getBoolean=function(_,key) return flags[key] end,setBoolean=function(_,key,value) assert(type(value)=="boolean"); flags[key]=value end}
+    map.saveSettings=function() assert(flags.HideUnvisited==false and flags.Isometric==false); return "saved" end
+    local detach=UI.attach(map,app); map.children[1].releaseFocus=function() end
+    assert(map.hideUnvisitedAreas==false and map:saveSettings()=="saved")
+    detach()
+    assert(flags.HideUnvisited==false and flags.Isometric==false and map.hideUnvisitedAreas==nil,"detaching must restore both native and Lua values exactly")
+    Workspace.layout=originalLayout
+end)
+
 test("modal wheels leave native map zoom unchanged and ordinary map wheels resume after closing",function()
     local originalLayout=Workspace.layout; Workspace.layout=function() end
     local _,app=workspace({settings={values=Settings.defaults()}})

@@ -20,6 +20,8 @@ local attached = {}
 local installs = {}
 local playerNumber
 local updateSearchVisibility
+local presentation
+local restorePresentation
 local optionsApp
 local locationRequest=0
 local C={base={0.075,0.10,0.13},raised={0.13,0.17,0.21},line={0.31,0.39,0.45},text={0.94,0.94,0.91},muted={0.67,0.74,0.78},accent={0.29,0.78,0.83},warning={0.99,0.78,0.31}}
@@ -502,6 +504,10 @@ function Workspace:closeSheet()
 end
 function Workspace:setActive(active)
     self.active=active; self:setVisible(active)
+    local state=attached[self.map]
+    if state then
+        if active then presentation(state,self.app:view()) else restorePresentation(state) end
+    end
     if active then self:layout() else self:releaseFocus() end
     updateSearchVisibility(self.app)
 end
@@ -2617,24 +2623,30 @@ function Workspace:onJoypadDown(key,data)
     else ISPanelJoypad.onJoypadDown(self,key,data) end
 end
 
-local function presentation(state,view)
+presentation=function(state,view)
     local map=state.map; local prefs=values(view)
     if not map.mapAPI then return end
     local on=state.enabled and (not state.workspace or state.workspace.active)
     local full=on and prefs["map.reveal"]=="full" and (view.capabilities or {}).fullAtlas~=false
     local orientation=on and prefs["map.orientation"] or "native"
-    if full and state.originalHide==nil then state.originalHide=map.mapAPI:getBoolean("HideUnvisited") end
-    if full then map.mapAPI:setBoolean("HideUnvisited",false)
-    elseif state.originalHide~=nil then map.mapAPI:setBoolean("HideUnvisited",state.originalHide); state.originalHide=nil end
+    if full and state.originalHide==nil then state.originalHide={value=map.mapAPI:getBoolean("HideUnvisited"),field=map.hideUnvisitedAreas} end
+    if full then map.hideUnvisitedAreas=false; map.mapAPI:setBoolean("HideUnvisited",false)
+    elseif state.originalHide~=nil then
+        map.hideUnvisitedAreas=state.originalHide.field
+        map.mapAPI:setBoolean("HideUnvisited",state.originalHide.value); state.originalHide=nil
+    end
     if orientation=="north" or orientation=="isometric" then
         if state.originalIso==nil then state.originalIso=map.mapAPI:getBoolean("Isometric") end
         map.mapAPI:setBoolean("Isometric",orientation=="isometric")
     elseif state.originalIso~=nil then map.mapAPI:setBoolean("Isometric",state.originalIso); state.originalIso=nil end
 end
 
-local function restorePresentation(state)
+restorePresentation=function(state)
     local api=state.map.mapAPI
-    if api and state.originalHide~=nil then api:setBoolean("HideUnvisited",state.originalHide); state.originalHide=nil end
+    if api and state.originalHide~=nil then
+        state.map.hideUnvisitedAreas=state.originalHide.field
+        api:setBoolean("HideUnvisited",state.originalHide.value); state.originalHide=nil
+    end
     if api and state.originalIso~=nil then api:setBoolean("Isometric",state.originalIso); state.originalIso=nil end
     local navigation=state.navigation
     if api and navigation and navigation.zoomApplied and navigation.zoomBase then api:setZoom(navigation.zoomBase) end
@@ -2741,7 +2753,6 @@ function UI.attach(map,app)
         state.toggle=button(toggleParent,"Atlas",toggleX,panel and 0 or map.height-44,80,function()
             if panel and panel.joyfocus then work:setActive(true); work:focus(panel.joyfocus.player)
             else work:setActive(not work.active) end
-            if not work.active then restorePresentation(state) end
         end,label("Toggle Atlas. Native map notes remain available."))
         if panel then
             state.togglePanel=panel; state.toggleExtra=88
@@ -2798,7 +2809,7 @@ function UI.attach(map,app)
     wrap("prerender",function(original,self,...)
         if original then original(self,...) end
         if not state.enabled then return end
-        local view=app:view(); presentation(state,view)
+        local view=app:view()
         if state.toggle and not state.togglePanel then state.toggle:setY(self.height-44) end
         if not state.workspace or state.workspace.active then
             local ok,err=pcall(Overlay.draw,self,view)
@@ -2876,13 +2887,22 @@ function UI.attach(map,app)
             return true
         end)
         wrap("close",function(original,self,...)
-            state.workspace:releaseFocus(); restorePresentation(state)
+            state.workspace:releaseFocus()
             local result=original and original(self,...)
             updateSearchVisibility(app)
             return result
         end)
         wrap("saveSettings",function(original,self,...)
-            restorePresentation(state); local result=original and original(self,...); return result
+            local api=self.mapAPI
+            local isometric
+            if state.originalIso~=nil then isometric=api:getBoolean("Isometric"); api:setBoolean("Isometric",state.originalIso) end
+            local navigation=state.navigation
+            local zoom=navigation and navigation.zoomApplied and navigation.zoomBase and api:getZoomF()
+            if zoom then api:setZoom(navigation.zoomBase) end
+            local result=original and original(self,...)
+            if isometric~=nil then api:setBoolean("Isometric",isometric) end
+            if zoom then api:setZoom(zoom) end
+            return result
         end)
         wrap("onKeyRelease",function(original,self,key)
             local work=state.workspace
@@ -2924,6 +2944,7 @@ function UI.attach(map,app)
         if owner and owner[mapKey]==map then owner[mapKey]=nil end
         updateSearchVisibility(app)
     end
+    presentation(state,app:view())
     updateSearchVisibility(app)
     return state.detach
 end
@@ -3081,6 +3102,7 @@ function UI.update(app)
     local view=app:view()
     for _,state in pairs(attached) do
         if state.app==app then
+            presentation(state,view)
             local visible=state.map:isReallyVisible()
             if visible and not state.visible and state.workspace and state.workspace.active then state.workspace:opened() end
             state.visible=visible
@@ -3168,7 +3190,7 @@ function UI.install(app)
         if core and core.isDoingTextEntry and core:isDoingTextEntry() or work and work:hasTextFocus() or state.optionsHost and state.optionsHost.active and state.optionsHost:hasTextFocus() then return end
         local function matches(setting) return shortcut(prefs[setting],key,setting,prefs) end
         if matches("controls.open") then
-            if work and map:isVisible() then work:setActive(not work.active); if not work.active then restorePresentation(attached[map]) end
+            if work and map:isVisible() then work:setActive(not work.active)
             else UI.open(app) end
             return
         end
