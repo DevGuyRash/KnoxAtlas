@@ -269,6 +269,7 @@ function Bridge:capabilities()
     return {clientLua=true,build=self.build,multiplayer=global("isClient")==true,
         nativeMap=allowed,fullAtlas=allowed,privateFiles=type(getFileReader)=="function" and type(getFileWriter)=="function",
         snapshotPacks=type(getModFileReader)=="function",https=false,guidanceSound=type(getSoundManager)=="function",
+        distanceConversion=self.build=="42.22.2",
         observationSynchronization=global("isClient")==true and "stabilization_heuristic" or "local",
         clock=self.clockQuality or "unprobed",coverage=self.coverage or {},diagnostics=self.diagnostics,
         vehicleFuel=self.fuelObserver and {definitionVerified=self.fuelObserver.definitionKnown,

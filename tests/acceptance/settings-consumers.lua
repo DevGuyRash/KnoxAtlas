@@ -237,10 +237,10 @@ getPlayerMiniMap=function() return nil end
     work.routeTools=controls({70,80,66,85,98,66,66,70})
     work.guidanceButtons=controls({98,84,84,110}); work.muteButton=work.guidanceButtons[3]
 
-        return app,work,map,detach
+        return app,work,map,detach,bridge
     end
     local function uiSet(app,key,value) set(app,key,value);UI.update(app) end
-    local app,work,map,detach=attachedApp()
+    local app,work,map,detach,bridge=attachedApp()
     work.active=true
     uiSet(app,"map.orientation","north");map:prerender();map:render()
     effect("map.orientation","north orientation changes the native map projection",map.mapAPI.booleans.Isometric,false)
@@ -290,6 +290,12 @@ getPlayerMiniMap=function() return nil end
     effect("navigation.maneuverSize","normal maneuver instructions use the native small font",fonts[1],UIFont.Small)
     uiSet(app,"navigation.maneuverSize","extra_large");app:view().guidance={maneuver={instruction="Turn left",distanceTiles=30}};fonts={};work:drawGuidance(work)
     effect("navigation.maneuverSize","extra-large maneuver instructions use a larger native font",fonts[1],UIFont.Large)
+    bridge.flags.distanceConversion=true;app:publish()
+    local drawn={};work.drawText=function(_,text) drawn[#drawn+1]=text end
+    uiSet(app,"navigation.units","metric");app:view().guidance={maneuver={instruction="Turn left",distanceTiles=1250}};drawn={};work:drawGuidance(work)
+    effect("navigation.units","1250 native horizontal tiles display as 1.3 kilometers",drawn[2],"1.3 km")
+    uiSet(app,"navigation.units","imperial");app:view().guidance={maneuver={instruction="Turn left",distanceTiles=1609.344}};drawn={};work:drawGuidance(work)
+    effect("navigation.units","1609.344 native horizontal tiles display as one international mile",drawn[2],"1.0 mi")
     local managed={};local handler
     Element.addToUIManager=function(self) managed[self]=true end
     Element.removeFromUIManager=function(self) managed[self]=nil end

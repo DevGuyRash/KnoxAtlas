@@ -925,7 +925,7 @@
       ],
       "unsupported": {
         "capability": "distanceConversion",
-        "reason": "Physical distance conversion is unavailable. Guidance uses native tiles."
+        "reason": "This game build has no verified horizontal distance conversion. Guidance uses native tiles."
       },
       "options": [
         "tiles",
@@ -3781,7 +3781,6 @@
   "consumerPolicy": "Every supported shipped setting requires at least one observed downstream consumer effect. Expected effects are fixed in settings-effects.lua, settings-consumers.lua, and settings-bootstrap.lua from PRD sections 13 and 17/T03, the fixed preference contract, and independently authored fixture inputs. Value echo, serialization alone, and synthetic capability enablement do not qualify a consumer.",
   "unsupportedConsumers": {
     "map.reducedMotion": "Atlas always uses instant zoom and panel changes. No animated transition exists to reduce.",
-    "navigation.units": "Physical distance conversion remains unverified. Native tile guidance is the supported unit.",
     "navigation.sound": "The supported game capability gate reports no verified native guidance sound."
   },
   "consumerEffects": [
@@ -3812,6 +3811,7 @@
     "navigation.recenterSeconds",
     "navigation.autoZoom",
     "navigation.maneuverSize",
+    "navigation.units",
     "navigation.arrivalRadius",
     "navigation.rerouteDistance",
     "navigation.rerouteDelay",

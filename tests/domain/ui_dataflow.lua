@@ -604,6 +604,35 @@ local function formWorkspace(view)
     return work,work.app
 end
 
+test("guidance, route legs, alternatives, and previews share selected distance presentation",function()
+    local leg={id="leg-a",fromStopId="origin",toStopId="a",distanceTiles=1609.344,edges={}}
+    local view={mode="Plan",plan={name="Unit route",stops={{id="a"}},calculation={legs={leg},distanceTiles=1609.344,alternatives={{distanceTiles=1609.344}}}},
+        guidance={maneuver={kind="left",distanceTiles=1609.344},remainingDistanceTiles=1609.344},
+        settings={values=Settings.defaults()},capabilities={distanceConversion=true}}
+    local work=renderableWorkspace(view)
+    local oldPrerender=ISPanelJoypad.prerender;ISPanelJoypad.prerender=function() end
+    work.setStencilRect=function() end;work.clearStencilRect=function() end
+    for _,row in ipairs({{"tiles","1609 tiles"},{"metric","1.6 km"},{"imperial","1.0 mi"}}) do
+        view.settings.values["navigation.units"]=row[1]
+        local drawn={};work.drawText=function(_,text) drawn[#drawn+1]=text end
+        work:drawGuidance(work);assert(drawn[2]==row[2],"Compact and full-map guidance must use the selected distance")
+        work:showNavigation();assert(work.dialog.description:find("Remaining distance "..row[2],1,true))
+        work:editLeg({leg=leg});assert(work.dialog.description:find("Distance "..row[2],1,true))
+        local alternatives;work.browser=function(_,_,rows) alternatives=rows end
+        work:showAlternatives();assert(alternatives[1].subtitle:find(row[2],1,true))
+        view.preview={status="ready",calculation={distanceTiles=3218.688},plan=view.plan}
+        work:previewActions();assert(work.dialog.description:find("Distance "..row[2].." > ",1,true))
+        view.preview=nil;work:sync();assert(work.routeList.rows[1].subtitle:find(row[2],1,true))
+    end
+    view.capabilities.distanceConversion=false
+    local drawn={};work.drawText=function(_,text) drawn[#drawn+1]=text end
+    work:drawGuidance(work);assert(drawn[2]=="1609 tiles","Unknown builds cannot silently adopt a physical conversion")
+    view.guidance.maneuver.distanceTiles=nil;drawn={};work:drawGuidance(work)
+    assert(drawn[2]=="Distance unavailable","An unknown maneuver distance cannot become zero")
+    assert(leg.distanceTiles==1609.344 and view.plan.calculation.distanceTiles==1609.344,"Presentation must not mutate route distances")
+    ISPanelJoypad.prerender=oldPrerender
+end)
+
 test("nested browser editors transfer controller focus before panel callbacks catch up",function()
     local oldState,oldSet,oldA=JoypadState,setJoypadFocus,Joypad.AButton
     local work,app=formWorkspace({settings={values=Settings.defaults()}}); work.active=true

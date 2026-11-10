@@ -13,6 +13,7 @@ local Overlay = require "KnoxAtlas/MapOverlay"
 local Query = require "KnoxAtlas/Query"
 local Regex = require "KnoxAtlas/Regex"
 local Text = require "KnoxAtlas/Text"
+local Distance = require "KnoxAtlas/Distance"
 local UI = {}
 local attached = {}
 local installs = {}
@@ -37,6 +38,11 @@ end
 
 local function values(view)
     return view.settings and (view.settings.values or view.settings) or Settings.defaults()
+end
+
+local function distance(view,tiles)
+    local text,unit=Distance.format(tiles,values(view)["navigation.units"],(view.capabilities or {}).distanceConversion==true)
+    return text and text.." "..label(unit) or label("Distance unavailable")
 end
 
 local function filterJoin(view)
@@ -341,7 +347,7 @@ function List:activate(row,navigate,checkbox)
     elseif self.kind=="route" then
         if row.kind=="return" then
             local p=row.returnStop.target or {}
-            w:form("Return to origin",{},{{label="Close",run=function() end}},label("This is a derived return leg. It is not an additional editable destination.").."\n"..clean(p.x)..", "..clean(p.y).." | "..label("Floor").." "..clean(p.z).."\n"..label("Distance in tiles").." "..clean(row.returnLeg and row.returnLeg.distanceTiles))
+            w:form("Return to origin",{},{{label="Close",run=function() end}},label("This is a derived return leg. It is not an additional editable destination.").."\n"..clean(p.x)..", "..clean(p.y).." | "..label("Floor").." "..clean(p.z).."\n"..label("Distance").." "..distance(w.app:view(),row.returnLeg and row.returnLeg.distanceTiles))
         elseif row.kind=="road" then w:editRoad(row.road,row.leg)
         elseif row.kind=="leg" then w:editLeg(row)
         else w:editStop(row.stop,row.stopIndex) end
@@ -1643,7 +1649,7 @@ function Workspace:editLeg(row)
             local rows={}; for _,road in ipairs(roads) do rows[#rows+1]={id=road.id,name=road.mode.." "..clean(road.anchor and road.anchor.sourceId),subtitle=road.direction.." | "..(road.binding or "matched"),road=road} end
             self:browser("This leg's road choices",rows,function(r) self:editRoad(r.road,leg) end); return false
         end},{label="Alternatives",run=function() self:showAlternatives(leg.id); return false end}},
-        label("From").." "..clean(leg.fromStopId).."\n"..label("To").." "..clean(leg.toStopId).."\n"..label("Distance").." "..clean(leg.distanceTiles).." tiles\n"..
+        label("From").." "..clean(leg.fromStopId).."\n"..label("To").." "..clean(leg.toStopId).."\n"..label("Distance").." "..distance(self.app:view(),leg.distanceTiles).."\n"..
         label("Estimated driving seconds").." "..clean(leg.expectedSeconds or "Unavailable").."\n"..label("Estimated fuel").." "..clean(leg.fuel or "Unavailable").."\n"..
         label("Approach only requires a known retained join and keeps the selected section and downstream geometry."))
 end
@@ -1652,7 +1658,7 @@ function Workspace:showAlternatives(legId)
     local plan=self.app:view().plan or {}; local calculation=plan.calculation or {}; local rows={}
     for i,alternative in ipairs(calculation.alternatives or {}) do
         rows[#rows+1]={id=alternative.id or tostring(i),name=label("Candidate").." "..tostring(i),
-            subtitle=clean(alternative.distanceTiles).." tiles | "..clean(alternative.expectedSeconds or "Unknown").." "..label("seconds").." | "..clean(alternative.fuel or "Unknown").." "..label("fuel"),alternative=alternative,index=i}
+            subtitle=distance(self.app:view(),alternative.distanceTiles).." | "..clean(alternative.expectedSeconds or "Unknown").." "..label("seconds").." | "..clean(alternative.fuel or "Unknown").." "..label("fuel"),alternative=alternative,index=i}
     end
     if #rows==0 then self:form("Route alternatives",{},{{label="Close",run=function() end}},label("The bounded search did not produce a distinct feasible candidate for this snapshot. This does not prove that no other route exists.")); return end
     self:browser("Route alternatives",rows,function(row)
@@ -2180,7 +2186,7 @@ end
 
 function Workspace:showNavigation()
     local view=self.app:view(); local g=view.guidance or {}; local e=view.execution or {}
-    local linesText=label("Trip status").." "..clean(e.status or g.status or "No active trip").."\n"..label("Remaining distance").." "..clean(g.remainingDistanceTiles or "Unknown").." tiles\n"..
+    local linesText=label("Trip status").." "..clean(e.status or g.status or "No active trip").."\n"..label("Remaining distance").." "..distance(view,g.remainingDistanceTiles).."\n"..
         clean(g.warning).."\n"..label("Arrival does not confirm that an inspection or acquisition objective is complete.")
     local fuelUnits=g.fuelUnits or g.departureEstimate and g.departureEstimate.fuelUnits
     linesText=linesText.."\n"..travelDescription({expectedSeconds=g.expectedDrivingSeconds,expectedFuel=g.expectedFuel,fuelUnits=fuelUnits,
@@ -2221,8 +2227,7 @@ function Workspace:drawGuidance(panel)
     local instructionLines=lines(text,panel.width-90,font)
     for i=1,math.min(2,#instructionLines) do panel:drawText(instructionLines[i],14,6+(i-1)*lineHeight,C.text[1],C.text[2],C.text[3],1,font) end
     local d=maneuver.distanceTiles or g.finalGuidance and g.finalGuidance.distanceTiles
-    local distance=d and tostring(math.floor(d+0.5)).." tiles" or label("Distance unavailable")
-    panel:drawText(distance,14,textHeight+12,C.accent[1],C.accent[2],C.accent[3],1,UIFont.Large)
+    panel:drawText(distance(view,d),14,textHeight+12,C.accent[1],C.accent[2],C.accent[3],1,UIFont.Large)
     panel:drawText((values(view)["navigation.follow"]=="browse" and label("Browse. Recenter to follow.") or label("Follow")).." | "..tostring(self.tripArrived or 0).."/"..tostring(self.tripTotal or 0).." "..label("arrived"),14,textHeight+distanceHeight+20,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
     local estimates=g.expectedDrivingSeconds and tostring(math.floor(g.expectedDrivingSeconds+0.5)).." "..label("estimated driving seconds")
         or g.steadyMotionSeconds and tostring(math.floor(g.steadyMotionSeconds+0.5)).." "..label("steady-motion seconds") or label("Driving time unavailable")
@@ -2254,8 +2259,9 @@ function Workspace:previewActions()
     local old=self.app:view().plan and self.app:view().plan.calculation or {}
     local candidate=preview.plan or {}
     local description=label("Status").." "..clean(preview.status).."\n"..clean(preview.summary).."\n"..label("Route").." "..clean(candidate.name).."\n"..label("Changed legs").." "..table.concat(preview.changedLegIds or {},", ")
-    for _,metric in ipairs({{"distanceTiles","Distance in tiles"},{"expectedSeconds","Estimated driving seconds"},{"fuel","Estimated fuel"}}) do
+    for _,metric in ipairs({{"distanceTiles","Distance"},{"expectedSeconds","Estimated driving seconds"},{"fuel","Estimated fuel"}}) do
         local before,after=old[metric[1]],calculation[metric[1]]
+        if metric[1]=="distanceTiles" then before=distance(self.app:view(),before);after=distance(self.app:view(),after) end
         description=description.."\n"..label(metric[2]).." "..clean(before or "Unavailable").." > "..clean(after or "Unavailable")
     end
     if preview.kind=="load" and not preview.calculation then description=description.."\n"..label("Resolve coordinate review and current feasibility before applying this candidate.") end
@@ -2422,7 +2428,7 @@ function Workspace:sync()
         for i,stop in ipairs(plan and plan.stops or {}) do
             local roadCount=0; for _,road in ipairs(plan.roads or {}) do if road.toStopId==stop.id then roadCount=roadCount+1 end end
             local leg=legs[stop.id]
-            if leg then routeRows[#routeRows+1]={id=leg.id,kind="leg",label=label("Travel leg"),subtitle=clean(leg.distanceTiles).." tiles | "..tostring(roadCount).." "..label("road choices"),leg=leg,insertIndex=i} end
+            if leg then routeRows[#routeRows+1]={id=leg.id,kind="leg",label=label("Travel leg"),subtitle=distance(view,leg.distanceTiles).." | "..tostring(roadCount).." "..label("road choices"),leg=leg,insertIndex=i} end
             for _,road in ipairs(plan.roads or {}) do
                 if road.toStopId==stop.id then routeRows[#routeRows+1]={id=road.id,kind="road",name=label(road.mode).." | "..clean(road.label or road.anchor and road.anchor.contextSignature or road.id),
                     subtitle=label(road.direction).." | "..label(road.binding or "Needs review"),road=road,leg=leg} end
@@ -2440,7 +2446,7 @@ function Workspace:sync()
         if calculation.returnStop then
             local stop=calculation.returnStop; local leg=legs[stop.id]
             routeRows[#routeRows+1]={id=leg and leg.id or stop.id,kind="return",name=label("Return to origin"),
-                subtitle=label("Derived return leg. Read only.").." | "..clean(leg and leg.distanceTiles).." tiles",returnLeg=leg,returnStop=stop}
+                subtitle=label("Derived return leg. Read only.").." | "..distance(view,leg and leg.distanceTiles),returnLeg=leg,returnStop=stop}
         end
         self.routeList:setRows(routeRows)
         self.inspectButton.onclick=function() self:previewActions() end
