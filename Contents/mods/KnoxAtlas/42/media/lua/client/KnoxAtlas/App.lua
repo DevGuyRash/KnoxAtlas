@@ -66,6 +66,10 @@ local function entityPoint(entity)
     return p
 end
 
+local function incompleteEmptyLocations(row)
+    return row and row.locationsComplete==false and #(row.locations or {})==0 and #(row.locationCandidates or {})==0
+end
+
 local function directLocationRow(entity)
     if not entity then return end
     local p=entityPoint(entity)
@@ -946,7 +950,7 @@ function App:_rememberPreparedDetails(values,scope,epoch,policy,order)
     self._preparedOrder=kept
     for _,id in ipairs(order or keys(values)) do
         local value=values[id]
-        if value then
+        if value and not incompleteEmptyLocations(value.row) then
             if value.inspector then self._preparedContext.inspector=value.inspector
             elseif not self:selectionContains(id) then self._preparedContext.result=self.results end
             if not self._preparedRows[id] then self._preparedOrder[#self._preparedOrder+1]=id end
@@ -1017,8 +1021,11 @@ function App:ensureSelectionDetails(ids,completed,jobKey)
                 local child=context._pageFactory(nil,batch,false,visibilityRequest)
                 while true do
                     local state=child.step(64,currentBudget())
-                    if state.error then error(state.error) end
+                    if state.error then JobBoundary.fail(state.error) end
                     if state.done then
+                        if state.result.selectionComplete==false then
+                            JobBoundary.fail("Location preparation reached its query limits. Prepare fewer selected results or inspect them individually.")
+                        end
                         for _,row in ipairs(state.result.rows) do
                             if row.visibilityWindow then row.visibilityWindow.finishedSessionMs=self.bridge:clock().sessionMs end
                             found[row.id]={row=row,context=context,entity=selectable(self,row.id,context._catalog,{[row.id]=row})};pulse()
@@ -1095,7 +1102,12 @@ function App:prepareSelectionDetails(action)
         local rows={}
         for _,id in ipairs(ids) do
             if not found[id] then state.status="error";state.error="A requested entity has no retained location details";state.rows={};self:publish();return end
-            rows[#rows+1]=found[id].row
+            local row=found[id].row
+            if incompleteEmptyLocations(row) then
+                state.status="error";state.error="Some selected results have incomplete location coverage. Prepare fewer selected results or inspect them individually."
+                state.rows={};self:publish();return
+            end
+            rows[#rows+1]=row
         end
         state.status="ready";state.rows=rows;state.preparedCount=#rows;self:publish()
     end,"selection-prepare")

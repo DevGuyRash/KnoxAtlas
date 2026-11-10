@@ -2940,6 +2940,83 @@ test("Held source versions defer refresh and clearing reuses identical native co
     equal(state.app:view().selection.count,0)
     state.app:shutdown()
 end)
+
+test("Incomplete bounded location preflight reports a refinement error",function()
+    local Native=require "KnoxAtlas/NativeLocations"
+    local Scheduler=require "KnoxAtlas/Scheduler"
+    local geometry=Native.builder("fixture-map","fixture-native",nil,10001)
+    geometry.beginBuilding("building:fixture-map:1",0,0,30000,30)
+    for index=1,10000 do geometry.addRoom("room:fixture-map:"..index,"kitchen",index*2,20,0,1) end
+    geometry.endBuilding({"kitchen"})
+    local recordSource=Catalog.recordSource(geometry.finish("heavy-native-geometry"))
+    local records,relations,ids={},{},{}
+    for index=1,100 do
+        local id="item:heavy:"..index
+        ids[index]=id;records[#records+1]=entity(id,"Heavy definition "..index,nil,"definition")
+        relations[#relations+1]={id=id..":class",from=id,to="location_class:heavy",kind="possible_source"}
+    end
+    records[#records+1]={id="location_class:heavy",kind="location_class",name="Kitchen selector",properties={selector="room_type",targetKind="room",roomType="kitchen"}}
+    local groups=Catalog.relationGroups({version=1,count=10000,nativeSourceId="local_game",nativeSignature="heavy-native-geometry",
+        byFrom={["location_class:heavy"]={1}},groups={{from="location_class:heavy",roomType="kitchen",count=10000,
+            prefix="fixture-class-room:",applicability="matched",certainty="class_match_not_container_presence",conditions={}}}})
+    local bridge=bridgeFixture()
+    bridge.telemetry=function() return nil end
+    function bridge:catalogJob()
+        return Scheduler.job("local-catalog",5,"heavy-native-fixture",function()
+            return {sourceId="local_game",signature="heavy-native-fixture",manifest={sourceClass="local",lineageId="fixture-native"},
+                recordSource=recordSource,records=records,relations=relations,relationGroups=groups,
+                coverage={state="complete",definitions="complete",locations="complete"}}
+        end)
+    end
+    local io=fixtureIO()
+    local app=App.new(bridge,store(io,bridge:scope()),{global={["library.autosaveSeconds"]=3600}})
+    local function settled()
+        for _=1,500000 do app:tick();if #app.scheduler.jobs==0 and not app.nativePending and not app.searchPending then return end end
+        error("The bounded heavy fixture did not settle")
+    end
+    action(app,{type="query",text="kind = item"});settled()
+    equal(app.results.total,100);equal(app.results.selectionComplete,true)
+    action(app,{type="selectAll"});settled()
+    local context=app:_selectedContext(ids[100])
+    equal(context,require("KnoxAtlas/Query").context(app.results));equal(context._direct,nil)
+    action(app,{type="prepareSelectionDetails",ids=ids,requestId="heavy-bounded-preflight"});settled()
+    local details=app:view().selection.details
+    local located,unresolved=0,0
+    for _,row in ipairs(details.rows or {}) do
+        if #(row.locationCandidates or {})>0 or #(row.locations or {})>0 then located=located+1
+        elseif row.locationsComplete==false then unresolved=unresolved+1 end
+    end
+    print("HEAVY_BOUNDED_PREFLIGHT",details.status,details.preparedCount,located,unresolved,details.error)
+    assert(details.status=="error","An incomplete preflight must report an explicit refinement error instead of ready")
+    assert(details.error:find("fewer",1,true) or details.error:find("individually",1,true),"The error must say how to refine the bounded request")
+    equal(app:view().selection.count,100)
+    action(app,{type="prepareSelectionDetails",ids={ids[100]},requestId="refined-one-result"});settled()
+    local refined=app:view().selection.details
+    equal(refined.status,"ready");equal(refined.preparedCount,1)
+    assert(#refined.rows[1].locationCandidates>0,"The suggested one-result refinement must produce actual candidates")
+    action(app,{type="clearSelection"});equal(app:view().selection.count,0)
+    app:shutdown()
+end)
+
+test("A bounded child query becomes a recoverable preparation refinement error",function()
+    local Query=require "KnoxAtlas/Query"
+    local state=world()
+    action(state.app,{type="query",text="kind = item"});settle(state.app)
+    action(state.app,{type="select",ids={"item:Tool.Tool"}})
+    local context=state.app:_selectedContext("item:Tool.Tool")
+    local original=context._pageFactory
+    context._pageFactory=function(_,ids)
+        return Query.searchJob(context._catalog,context.queryAst,context.scope,{selectionIds=ids,maxResults=100,maxOps=1})
+    end
+    action(state.app,{type="prepareSelectionDetails",ids={"item:Tool.Tool"},requestId="bounded-child-query"});settle(state.app)
+    local details=state.app:view().selection.details
+    equal(details.status,"error");assert(details.error:find("query limits",1,true) and details.error:find("fewer",1,true))
+    equal(state.app:view().selection.count,1);equal(state.app.running,true)
+    equal(state.app.settings["performance.maxOps"],1000);equal(state.app.settings["storage.ramMiB"],96)
+    context._pageFactory=original
+    state.app:shutdown()
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
