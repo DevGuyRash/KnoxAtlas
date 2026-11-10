@@ -405,6 +405,15 @@ local function nativeLocations(scope,sourceId,signature)
     end
 end
 
+function Catalog.groupRelation(segment,group,position,native)
+    local target=group.targets and group.targets[position] or native and NativeLocations.roomTypeId(native,group.roomType,position)
+    if not target then return nil end
+    local relationId=group.overrides and group.overrides[position] or group.prefix..position
+    return {id=relationId,from=group.from,to=target,kind="possible_source",domain=group.domain,conditions=group.conditions,
+        claim={id=relationId..":claim",sourceId=segment.sourceId,lineageId=segment.lineageId,evidence="possible_source",
+            certainty=group.certainty or "class_match_not_container_presence",applicability=group.applicability,conditions=group.conditions}}
+end
+
 local function segmentReader(scope,segment,id,pulse)
     if segment.kind=="plain" then
         local index=0
@@ -479,13 +488,8 @@ local function segmentReader(scope,segment,id,pulse)
                 if not group then return nil end
             end
             position=position+1;total=total+1
-            local target=group.targets and group.targets[position] or native and NativeLocations.roomTypeId(native,group.roomType,position)
-            if target then
-                local relationId=group.overrides and group.overrides[position] or group.prefix..position
-                return {id=relationId,from=group.from,to=target,kind="possible_source",domain=group.domain,conditions=group.conditions,
-                    claim={id=relationId..":claim",sourceId=segment.sourceId,lineageId=segment.lineageId,evidence="possible_source",
-                        certainty=group.certainty or "class_match_not_container_presence",applicability=group.applicability,conditions=group.conditions}}
-            end
+            local relation=Catalog.groupRelation(segment,group,position,native)
+            if relation then return relation end
             if pulse then pulse() end
         end
     end
