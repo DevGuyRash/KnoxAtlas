@@ -4,6 +4,7 @@ local RecordIds=require "KnoxAtlas/RecordIds"
 local SelectionRefs=require "KnoxAtlas/SelectionRefs"
 local CatalogComposition=require "KnoxAtlas/CatalogComposition"
 local Query=require "KnoxAtlas/Query"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Routing=require "KnoxAtlas/Routing"
 local Navigation=require "KnoxAtlas/Navigation"
 local Memory=require "KnoxAtlas/Memory"
@@ -73,13 +74,13 @@ local function entityPoint(entity)
 end
 
 local function incompleteEmptyLocations(row)
-    return row and row.locationsComplete==false and #(row.locations or {})==0 and #(row.locationCandidates or {})==0
+    return row and row.locationsComplete==false and #(row.locations or {})==0 and Candidates.count(row.locationCandidates)==0
 end
 
 local function directLocationRow(entity)
     if not entity then return end
     local p=entityPoint(entity)
-    if p or #(entity.locationCandidates or {})>0 then
+    if p or Candidates.count(entity.locationCandidates)>0 then
         return {id=entity.id,entity=entity,name=entity.name,kind=entity.kind,point=p,locations=entity.locations or p and {p} or {},
             locationCandidates=entity.locationCandidates or {},locationsComplete=entity.locationsComplete~=false,
             requiresLocationChoice=entity.requiresLocationChoice==true,matchedBy={}}
@@ -296,7 +297,7 @@ local function selectable(app,id,catalog,rows)
     if not rows and not row and app.selectedRows then row=app.selectedRows[id] end
     local entity=row and row.entity or Catalog.resolve(catalog or app.catalog,id)
     if not entity then return nil end
-    if not row or not row.locationCandidates or #row.locationCandidates==0 and #(row.locations or {})==0 and row.locationsComplete~=false then return entity end
+    if not row or not row.locationCandidates or Candidates.count(row.locationCandidates)==0 and #(row.locations or {})==0 and row.locationsComplete~=false then return entity end
     local value={}
     for key,item in pairs(entity) do value[key]=item end
     value.locationCandidates=row.locationCandidates; value.locations=row.locations
@@ -332,7 +333,7 @@ local function routeLocation(app,id,p,locationId)
     locationId=locationId or pinnedLocation
     if not locationId and row and row.locationsComplete==false then return nil,nil,"Choose a location with its source identity while location coverage is incomplete." end
     local matched
-    for _,candidate in ipairs(candidates) do
+    for _,candidate in Candidates.iter(candidates) do
         local q=candidate.point
         if q and q.x==p.x and q.y==p.y and q.z==p.z and (not q.mapId or q.mapId==p.mapId)
             and (not locationId or candidate.locationId==locationId) then
@@ -340,7 +341,7 @@ local function routeLocation(app,id,p,locationId)
             matched=candidate.locationId
         end
     end
-    if #candidates>0 and not matched then return nil,nil,"Choose a location from the retained result before routing." end
+    if Candidates.count(candidates)>0 and not matched then return nil,nil,"Choose a location from the retained result before routing." end
     if locationId and not matched then
         local direct=entity and entityPoint(entity)
         local location=locationId==pinnedLocation and Catalog.resolve(catalog,locationId)
@@ -601,7 +602,7 @@ end
 
 function App:_setEntityInspector(entity,row,context,matchedBy,evidence)
     if not entity then self.inspector=nil;self.inspectorLocation=nil;return end
-    self.inspector={kind="entity",entity=entity,matchedBy=copy(matchedBy or row and row.matchedBy),evidence=copy(evidence or row and row.evidence)}
+    self.inspector={kind="entity",entity=entity,matchedBy=copy(matchedBy or row and row.matchedBy),evidence=copy(Candidates.evidence(evidence or row and row.evidence))}
     row=row or directLocationRow(entity)
     self.inspector.locationsPrepared=row~=nil and not row.detailsPending
     self.inspector.visibilityBasis=row and row.visibilityBasis
@@ -620,7 +621,7 @@ function App:_inspectedDetails(id)
     if value.id~=id or self.inspector.detailsPending then return end
     if value.context and value.context._pageFactory and Query.contains(value.context,id) then return value end
     if not row or self.inspector.detailsError then return end
-    if row.point or #(row.locationCandidates or {})>0 then return value end
+    if row.point or Candidates.count(row.locationCandidates)>0 then return value end
 end
 
 function App:_publishCatalog(catalog)
@@ -2038,7 +2039,7 @@ function App:publish()
         local value=marker(entity,self:selectionContains(id),self.bridge)
         if value and not seen[value.id] then map.markers[#map.markers+1]=value; seen[value.id]=true end
         if entity and not value then
-            for _,candidate in ipairs(entity.locationCandidates or {}) do
+            for _,candidate in Candidates.iter(entity.locationCandidates) do
                 local p=candidate.point
                 local key=p and id..":"..p.x..":"..p.y..":"..tostring(p.z)
                 if p and not seen[key] and #map.markers<cap then

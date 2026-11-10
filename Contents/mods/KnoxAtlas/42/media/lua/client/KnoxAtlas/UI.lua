@@ -1,3 +1,4 @@
+local Candidates=require "KnoxAtlas/LocationCandidates"
 require "ISUI/ISPanelJoypad"
 require "ISUI/ISButton"
 require "ISUI/ISTextEntryBox"
@@ -310,7 +311,8 @@ function List:prerender()
         local actionWidth=(self.kind=="results" or self.kind=="memory") and routeActionWidth(self.width)+8 or 10
         self:drawText(fitText(prefix..clean(row.name or row.label or row.id),self.width-x-actionWidth),x,y+6,C.text[1],C.text[2],C.text[3],1,UIFont.Small)
         local subtitle=row.subtitle or label(row.kind or "")
-        if not row.subtitle and row.evidence and row.evidence[1] then subtitle=subtitle.." | "..label(row.evidence[1].evidence or "") end
+        local evidence=Candidates.evidence(row.evidence)
+        if not row.subtitle and evidence and evidence[1] then subtitle=subtitle.." | "..label(evidence[1].evidence or "") end
         if row.detailsPending then subtitle=label("Locations not prepared").." | "..subtitle end
         self:drawText(fitText(subtitle,self.width-x-actionWidth),x,y+getTextManager():getFontHeight(UIFont.Small)+10,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
         if self.kind=="results" or self.kind=="memory" then self:drawText(fitText(label("Route"),actionWidth-16),self.width-actionWidth+4,y+12,C.accent[1],C.accent[2],C.accent[3],1,UIFont.Small) end
@@ -335,7 +337,7 @@ function List:activate(row,navigate,checkbox)
         if w.app:view().results and w.app:view().results.pagePending then w.status=label("Loading results page. Wait before choosing a result."); return end
         if checkbox then w:send({type="select",ids={row.id},selected=not w.app:selectionContains(row.id)})
         elseif navigate then w:createRoute({row.id})
-        else w:send({type="inspect",id=row.id,matchedBy=row.matchedBy,evidence=row.evidence}) end
+        else w:send({type="inspect",id=row.id,matchedBy=row.matchedBy,evidence=Candidates.evidence(row.evidence)}) end
     elseif self.kind=="route" then
         if row.kind=="return" then
             local p=row.returnStop.target or {}
@@ -1216,11 +1218,11 @@ function Workspace:resolveLocations(rows,completed,index,targets)
     local row=rows[index]
     if not row then return completed(targets) end
     local candidates=row.locationCandidates or row.entity and row.entity.locationCandidates or {}
-    if #candidates==0 and (row.point or row.entity and row.entity.point) and not row.requiresLocationChoice then
+    if Candidates.count(candidates)==0 and (row.point or row.entity and row.entity.point) and not row.requiresLocationChoice then
         targets[#targets+1]=locationTarget(row);return self:resolveLocations(rows,completed,index+1,targets)
     end
     local choices={}
-    for number,candidate in ipairs(candidates) do
+    for number,candidate in Candidates.iter(candidates) do
         local point=candidate.point
         if point then choices[#choices+1]={id=tostring(number),name=clean(row.name or row.id).." | "..clean(candidate.locationId or number),candidate=candidate,
             subtitle=clean(point.x)..", "..clean(point.y).." | "..label("Floor").." "..clean(point.z==nil and label("Unknown") or point.z)..(candidate.possible and " | "..label("Possible source") or "")..(candidate.approachRequired and " | "..label("Approach needs review") or "")} end

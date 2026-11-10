@@ -1,4 +1,5 @@
 local Catalog=require "KnoxAtlas/Catalog"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Query=require "KnoxAtlas/Query"
 local function finish(job)
     for _=1,100000 do
@@ -32,9 +33,9 @@ local predicate=captured(capture)
 local request={includeEntity=predicate,window={startedSessionMs=10,reveal="explored",mode="Explore"}}
 local job=Query.context(basic)._pageFactory(nil,{"item:one"},false,request)
 local details=finish(job)
-assert(#details.rows==1 and #details.rows[1].locationCandidates==1)
+assert(#details.rows==1 and Candidates.count(details.rows[1].locationCandidates)==1)
 local row=details.rows[1]
-assert(row.locationCandidates[1].locationId=="room:allowed")
+assert(Candidates.at(row.locationCandidates,1).locationId=="room:allowed")
 assert(calls["room:denied"]==nil and calls["item:one"]==nil,"Matching snapshot visibility is never resampled")
 assert(calls["room:allowed"]==1 and calls["room:unseen-denied"]==1,"Unseen location visibility is captured once in the explicit request")
 assert(row.visibilityBasis=="preparation_time" and row.matchVisibilityBasis=="matching_snapshot" and row.visibilityWindow.startedSessionMs==10)

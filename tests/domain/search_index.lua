@@ -5,6 +5,7 @@ if package and debug then
 end
 
 local Catalog = require "KnoxAtlas/Catalog"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Query = require "KnoxAtlas/Query"
 local Text = require "KnoxAtlas/Text"
 local passed = 0
@@ -353,8 +354,8 @@ check("fuzzy candidate filtering retains lazy location provenance", function()
     ids(result.entityIds,{"item:target"})
     equal(#result.rows[1].locations,1)
     equal(result.rows[1].locations[1].x,12); equal(result.rows[1].locations[1].y,34)
-    equal(result.rows[1].locationCandidates[1].possible,true)
-    equal(#result.rows[1].locationCandidates[1].relationIds,3)
+    equal(Candidates.at(result.rows[1].locationCandidates,1).possible,true)
+    equal(#Candidates.at(result.rows[1].locationCandidates,1).relationIds,3)
     equal(result.rows[1].requiresLocationChoice,true)
     assert(result.prefilter and result.prefilter.candidates<10)
 end)

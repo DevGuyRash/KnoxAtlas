@@ -4,6 +4,7 @@ if package and package.path then
 end
 
 local Catalog=require "KnoxAtlas/Catalog"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local App = require "KnoxAtlas/App"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Json = require "KnoxAtlas/Json"
@@ -334,7 +335,7 @@ test("Inspecting a matching row retains its explanation without checking it", fu
     local view=state.app:view()
     equal(view.inspector.entity.id,"place:depot"); equal(view.selection.count,0); equal(view.plan,nil)
     equal(assert(Json.encode(view.inspector.matchedBy)),assert(Json.encode(row.matchedBy)))
-    equal(assert(Json.encode(view.inspector.evidence)),assert(Json.encode(row.evidence)))
+    equal(assert(Json.encode(view.inspector.evidence)),assert(Json.encode(Candidates.evidence(row.evidence))))
 end)
 
 test("Selection order becomes route order and the stop cap rejects atomically", function()
@@ -1115,8 +1116,8 @@ test("Base distribution facts locate native kitchen rooms without claiming obser
     local execution=state.app:view().execution.id
     action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
     local row=preparedRow(state.app,"item:Base.Hammer")
-    equal(row.name,"Native hand hammer"); equal(#row.locationCandidates,1)
-    local candidate=row.locationCandidates[1]
+    equal(row.name,"Native hand hammer"); equal(Candidates.count(row.locationCandidates),1)
+    local candidate=Candidates.at(row.locationCandidates,1)
     equal(candidate.locationId,"room:native-kitchen"); equal(candidate.point.x,50); equal(candidate.possible,true)
     equal(candidate.placementEvidence[1].sourceId,"local_game"); equal(candidate.placementEvidence[1].evidence,"placement")
     local weight,container,binding
@@ -1131,14 +1132,14 @@ test("Base distribution facts locate native kitchen rooms without claiming obser
     equal(assert(binding).conditions.serverOverride,"unknown"); equal(binding.conditions.eligibility,"unverified")
     equal(binding.conditions.containerPresence,"unverified")
     action(state.app,{type="query",text='id = "item:Base.Nails"'}); settle(state.app)
-    equal(#preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates,0,"Global distribution classes cannot invent mapped rooms")
+    equal(Candidates.count(preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates),0,"Global distribution classes cannot invent mapped rooms")
     action(state.app,{type="setSource",sourceId="pz_base_42_21",domains={"distributions"}}); settle(state.app)
     action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
-    equal(#preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates,0)
+    equal(Candidates.count(preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates),0)
     action(state.app,{type="setSource",sourceId="pz_base_42_21",allDomains=true}); settle(state.app)
-    equal(#preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates,1)
+    equal(Candidates.count(preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates),1)
     action(state.app,{type="setSource",sourceId="pz_base_42_21",enabled=false}); settle(state.app)
-    equal(#preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates,0)
+    equal(Candidates.count(preparedRow(state.app,state.app:view().results.rows[1].id).locationCandidates),0)
     equal(state.app:view().selection.entityIds[1],"place:depot"); equal(state.app:view().selection.count,1)
     equal(state.app:view().plan.id,plan.id); equal(state.app:view().plan.revision,plan.revision)
     equal(state.app:view().execution.id,execution); equal(state.app:view().execution.status,"active")
@@ -1298,11 +1299,11 @@ test("Rebuilding native locations immediately replaces derived source room bindi
         {id="kitchen-source",from="distribution:tools",to="location_class:kitchen",kind="possible_source"}})
     local state=world({bridge=bridge})
     action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
-    equal(preparedRow(state.app,state.app.results.rows[1].id).locationCandidates[1].locationId,"room:old")
+    equal(Candidates.at(preparedRow(state.app,state.app.results.rows[1].id).locationCandidates,1).locationId,"room:old")
     bridge.records[2].id="room:new"; bridge.records[2].claims[1].id="new-room"
     action(state.app,{type="rebuildLocal"}); settle(state.app)
     action(state.app,{type="query",text='id = "item:Base.Hammer"'}); settle(state.app)
-    equal(preparedRow(state.app,state.app.results.rows[1].id).locationCandidates[1].locationId,"room:new")
+    equal(Candidates.at(preparedRow(state.app,state.app.results.rows[1].id).locationCandidates,1).locationId,"room:new")
 end)
 
 test("Incidental body damage keeps guidance live and explicit Pause hides stale maneuvers",function()
@@ -2850,7 +2851,7 @@ test("Joined location routing preserves the native source identity across public
     local state=withRoads(world({bridge=bridge}))
     action(state.app,{type="query",text="Joined tool"});settle(state.app)
     action(state.app,{type="select",ids={item.id}});settle(state.app)
-    equal(preparedRow(state.app,item.id).locationCandidates[1].locationId,room.id)
+    equal(Candidates.at(preparedRow(state.app,item.id).locationCandidates,1).locationId,room.id)
     bridge.records[2].kind="place";bridge.records[2].properties={category="outdoor"}
     bridge.records[2].claims[1].point=point(80)
     bridge.mapRevision=1;action(state.app,{type="rebuildLocal"});settle(state.app)
@@ -2941,30 +2942,39 @@ test("Held source versions defer refresh and clearing reuses identical native co
     state.app:shutdown()
 end)
 
-test("Incomplete bounded location preflight reports a refinement error",function()
+local function heavyLocationWorld(disjoint)
     local Native=require "KnoxAtlas/NativeLocations"
     local Scheduler=require "KnoxAtlas/Scheduler"
     local geometry=Native.builder("fixture-map","fixture-native",nil,10001)
     geometry.beginBuilding("building:fixture-map:1",0,0,30000,30)
-    for index=1,10000 do geometry.addRoom("room:fixture-map:"..index,"kitchen",index*2,20,0,1) end
-    geometry.endBuilding({"kitchen"})
+    for index=1,10000 do
+        local label=disjoint and "type:"..math.ceil(index/100) or "kitchen"
+        geometry.addRoom("room:fixture-map:"..index,label,index*2,20,0,1)
+    end
+    geometry.endBuilding({"fixture"})
     local recordSource=Catalog.recordSource(geometry.finish("heavy-native-geometry"))
-    local records,relations,ids={},{},{}
+    local records,relations,ids,groups,byFrom={},{},{},{},{}
     for index=1,100 do
         local id="item:heavy:"..index
+        local class="location_class:heavy:"..(disjoint and index or 1)
         ids[index]=id;records[#records+1]=entity(id,"Heavy definition "..index,nil,"definition")
-        relations[#relations+1]={id=id..":class",from=id,to="location_class:heavy",kind="possible_source"}
+        relations[#relations+1]={id=id..":class",from=id,to=class,kind="possible_source"}
     end
-    records[#records+1]={id="location_class:heavy",kind="location_class",name="Kitchen selector",properties={selector="room_type",targetKind="room",roomType="kitchen"}}
-    local groups=Catalog.relationGroups({version=1,count=10000,nativeSourceId="local_game",nativeSignature="heavy-native-geometry",
-        byFrom={["location_class:heavy"]={1}},groups={{from="location_class:heavy",roomType="kitchen",count=10000,
-            prefix="fixture-class-room:",applicability="matched",certainty="class_match_not_container_presence",conditions={}}}})
+    for index=1,disjoint and 100 or 1 do
+        local class="location_class:heavy:"..index
+        local label=disjoint and "type:"..index or "kitchen"
+        records[#records+1]={id=class,kind="location_class",name="Room selector",properties={selector="room_type",targetKind="room",roomType=label}}
+        groups[index]={from=class,roomType=label,count=disjoint and 100 or 10000,prefix="fixture-class-room:"..index..":",
+            applicability="matched",certainty="class_match_not_container_presence",conditions={}}
+        byFrom[class]={index}
+    end
+    local bindings=Catalog.relationGroups({version=1,count=10000,nativeSourceId="local_game",nativeSignature="heavy-native-geometry",byFrom=byFrom,groups=groups})
     local bridge=bridgeFixture()
     bridge.telemetry=function() return nil end
     function bridge:catalogJob()
         return Scheduler.job("local-catalog",5,"heavy-native-fixture",function()
             return {sourceId="local_game",signature="heavy-native-fixture",manifest={sourceClass="local",lineageId="fixture-native"},
-                recordSource=recordSource,records=records,relations=relations,relationGroups=groups,
+                recordSource=recordSource,records=records,relations=relations,relationGroups=bindings,
                 coverage={state="complete",definitions="complete",locations="complete"}}
         end)
     end
@@ -2972,28 +2982,53 @@ test("Incomplete bounded location preflight reports a refinement error",function
     local app=App.new(bridge,store(io,bridge:scope()),{global={["library.autosaveSeconds"]=3600}})
     local function settled()
         for _=1,500000 do app:tick();if #app.scheduler.jobs==0 and not app.nativePending and not app.searchPending then return end end
-        error("The bounded heavy fixture did not settle")
+        error("The native heavy fixture did not settle")
     end
     action(app,{type="query",text="kind = item"});settled()
     equal(app.results.total,100);equal(app.results.selectionComplete,true)
     action(app,{type="selectAll"});settled()
     local context=app:_selectedContext(ids[100])
     equal(context,require("KnoxAtlas/Query").context(app.results));equal(context._direct,nil)
+    return app,ids,settled,context
+end
+
+test("Native heavy preflight prepares all one hundred selected definitions",function()
+    local app,ids,settled=heavyLocationWorld(false)
+    action(app,{type="prepareSelectionDetails",ids=ids,requestId="heavy-default-preflight"});settled()
+    local details=app:view().selection.details
+    equal(details.status,"ready");equal(details.preparedCount,100)
+    for _,row in ipairs(details.rows) do
+        equal(Candidates.count(row.locationCandidates),256);equal(#row.locations,256)
+        equal(row.locationsComplete,false);equal(row.requiresLocationChoice,true)
+    end
+    equal(app:view().selection.count,100)
+    action(app,{type="clearSelection"});equal(app:view().selection.count,0)
+    app:shutdown()
+end)
+
+test("Unresolved disjoint locations report a refinement error and allow retry",function()
+    local app,ids,settled,context=heavyLocationWorld(true)
+    local original=context._pageFactory
+    context._pageFactory=function(page,requested,basic,visibility)
+        local previous=context.options.maxLocationVisits
+        context.options.maxLocationVisits=102
+        local child=original(page,requested,basic,visibility)
+        context.options.maxLocationVisits=previous
+        return child
+    end
     action(app,{type="prepareSelectionDetails",ids=ids,requestId="heavy-bounded-preflight"});settled()
     local details=app:view().selection.details
-    local located,unresolved=0,0
-    for _,row in ipairs(details.rows or {}) do
-        if #(row.locationCandidates or {})>0 or #(row.locations or {})>0 then located=located+1
-        elseif row.locationsComplete==false then unresolved=unresolved+1 end
-    end
-    print("HEAVY_BOUNDED_PREFLIGHT",details.status,details.preparedCount,located,unresolved,details.error)
-    assert(details.status=="error","An incomplete preflight must report an explicit refinement error instead of ready")
-    assert(details.error:find("fewer",1,true) or details.error:find("individually",1,true),"The error must say how to refine the bounded request")
+    equal(details.status,"error")
+    assert(details.error:find("fewer",1,true) or details.error:find("individually",1,true))
     equal(app:view().selection.count,100)
+    equal(app._preparedRows[ids[100]],nil)
+    context._pageFactory=original
     action(app,{type="prepareSelectionDetails",ids={ids[100]},requestId="refined-one-result"});settled()
     local refined=app:view().selection.details
     equal(refined.status,"ready");equal(refined.preparedCount,1)
-    assert(#refined.rows[1].locationCandidates>0,"The suggested one-result refinement must produce actual candidates")
+    equal(Candidates.count(refined.rows[1].locationCandidates),100)
+    local first=Candidates.at(refined.rows[1].locationCandidates,1)
+    equal(first.locationId,"room:fixture-map:9901");equal(first.point.x,9901);equal(first.point.y,10)
     action(app,{type="clearSelection"});equal(app:view().selection.count,0)
     app:shutdown()
 end)

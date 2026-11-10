@@ -5,6 +5,7 @@ if package and debug then
 end
 
 local Catalog=require "KnoxAtlas/Catalog"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Json=require "KnoxAtlas/Json"
 local LocationBindings=require "KnoxAtlas/LocationBindings"
 local Packs=require "KnoxAtlas/Packs"
@@ -109,8 +110,8 @@ test("installed source facts resolve the hand hammer only to verified kitchen ro
     local snapshot=catalog(bound.partitions,localPartition)
     local result=search(snapshot,'id = "item:Base.Hammer"')
     equal(result.total,1); equal(result.rows[1].name,"Hand hammer")
-    equal(#result.rows[1].locationCandidates,1)
-    local candidate=result.rows[1].locationCandidates[1]
+    equal(Candidates.count(result.rows[1].locationCandidates),1)
+    local candidate=Candidates.at(result.rows[1].locationCandidates,1)
     equal(candidate.locationId,"room:kitchen"); equal(candidate.possible,true); equal(candidate.point.z,1)
     equal(candidate.placementEvidence[1].evidence,"placement"); equal(candidate.placementEvidence[1].sourceId,"local_game")
     local binding,weight,container
@@ -127,7 +128,7 @@ test("installed source facts resolve the hand hammer only to verified kitchen ro
     equal(binding.conditions.containerPresence,"unverified"); equal(weight,4); equal(container,"counter")
     equal(Catalog.resolve(snapshot,"item:Base.Hammer").claims[1].evidence,"definition")
     local global=search(snapshot,'id = "item:Base.Nails"').rows[1]
-    equal(#global.locationCandidates,0); equal(#global.locations,0)
+    equal(Candidates.count(global.locationCandidates),0); equal(#global.locations,0)
     equal(#loaded.partitions[1].relations,4,"Binding cannot mutate source facts")
 end)
 
@@ -139,9 +140,9 @@ test("each provider owns its derived evidence after real catalog normalization",
     local bound=finish(LocationBindings.job({first,second},localPartition,"fixture-map"))
     equal(#bound.partitions,2); equal(bound.partitions[1].sourceId,"one"); equal(bound.partitions[2].sourceId,"two")
     local result=search(catalog(bound.partitions,localPartition),'id = "item:Base.Hammer"')
-    equal(#result.rows[1].locationCandidates,1)
+    equal(Candidates.count(result.rows[1].locationCandidates),1)
     local sources={}
-    for _,claim in ipairs(result.rows[1].locationCandidates[1].evidence) do
+    for _,claim in ipairs(Candidates.at(result.rows[1].locationCandidates,1).evidence) do
         if claim.certainty=="class_match_not_container_presence" then sources[claim.sourceId]=claim end
     end
     equal(sources.one.applicability,"matched"); equal(sources.two.applicability,"unknown")
@@ -197,7 +198,7 @@ test("bounded bindings keep partial coverage and cancel without changing inputs"
     equal(bound.coverage.relations,1); equal(bound.coverage.partial,true); equal(bound.partitions[1].coverage.partial,true)
     equal(bound.partitions[1].coverage.locationBindings.relationLimit,true)
     local result=search(catalog(bound.partitions,localPartition),'id = "item:Base.Hammer"')
-    equal(result.total,1); equal(result.partial,true); equal(#result.rows[1].locationCandidates,1)
+    equal(result.total,1); equal(result.partial,true); equal(Candidates.count(result.rows[1].locationCandidates),1)
     local job=LocationBindings.job({p},localPartition,"fixture-map")
     equal(job.step(1).done,false); job.cancel()
     local cancelled=job.step(1); equal(cancelled.done,true); equal(cancelled.error,"Cancelled")

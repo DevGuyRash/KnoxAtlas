@@ -1,4 +1,5 @@
 local Bridge=require "KnoxAtlas/Bridge"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Catalog=require "KnoxAtlas/Catalog"
 local Query=require "KnoxAtlas/Query"
 
@@ -96,8 +97,8 @@ assert(candidates.rows[1].point.x==105 and candidates.rows[1].point.y==205)
 local plainBook=search('id = "item:Base.Book_Legal"')
 assert(#plainBook.rows==1 and #plainBook.rows[1].locations==1,"Plain item search resolves the compact native source graph")
 assert(plainBook.rows[1].locations[1].x==105 and plainBook.rows[1].locations[1].y==205)
-assert(plainBook.rows[1].locationCandidates[1].possible==true and plainBook.rows[1].requiresLocationChoice==true)
-local candidateEvidence=plainBook.rows[1].locationCandidates[1].evidence
+assert(Candidates.at(plainBook.rows[1].locationCandidates,1).possible==true and plainBook.rows[1].requiresLocationChoice==true)
+local candidateEvidence=Candidates.at(plainBook.rows[1].locationCandidates,1).evidence
 local weight,zone,container=false,false,false
 for _,claim in ipairs(candidateEvidence) do
     assert(claim.evidence=="possible_source" and claim.applicability=="unknown","Each compact source join retains its own uncertainty")

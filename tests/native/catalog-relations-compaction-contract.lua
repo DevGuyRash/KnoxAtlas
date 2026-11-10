@@ -1,4 +1,5 @@
 local Bridge=require "KnoxAtlas/Bridge"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Catalog=require "KnoxAtlas/Catalog"
 local CatalogRelations=require "KnoxAtlas/CatalogRelations"
 local Query=require "KnoxAtlas/Query"
@@ -72,10 +73,10 @@ local function search(expression,limits)
     return run(Query.searchJob(snapshot,assert(Query.parse(expression)),{kind="entity"},limits))
 end
 local tool=search('id = "item:Fixture.Tool"').rows[1]
-assert(#tool.locations==2 and #tool.locationCandidates==2 and tool.locationsComplete,
+assert(#tool.locations==2 and Candidates.count(tool.locationCandidates)==2 and tool.locationsComplete,
     "Two native kitchens produce exactly two possible locations")
 local mapped={}
-for _,candidate in ipairs(tool.locationCandidates) do
+for _,candidate in Candidates.iter(tool.locationCandidates) do
     mapped[candidate.point.x]=true
     assert(candidate.point.y==205 and candidate.point.z==0 and candidate.possible)
     assert(#candidate.relationIds==8 and #candidate.evidence==8,
@@ -103,8 +104,8 @@ end
 assert(mapped[105] and mapped[305] and not mapped[505] and not mapped[705],"Only matching native room metadata supplies locations")
 for _,entry in ipairs({{item="CounterOnly",container="counter"},{item="CabinetOnly",container="cabinet"}}) do
     local row=search('id = "item:Fixture.'..entry.item..'"').rows[1]
-    assert(#row.locationCandidates==2)
-    for _,candidate in ipairs(row.locationCandidates) do
+    assert(Candidates.count(row.locationCandidates)==2)
+    for _,candidate in Candidates.iter(row.locationCandidates) do
         assert(#candidate.evidence==3,"A shared room class cannot introduce another distribution's branches")
         local source
         for _,claim in ipairs(candidate.evidence) do
@@ -118,7 +119,7 @@ assert(#grouped.entityIds==2 and #grouped.rows==2)
 for _,id in ipairs(grouped.entityIds) do assert(id:match(":100$") or id:match(":300$")) end
 for _,label in ipairs({"GlobalOnly","UnmappedOnly"}) do
     local row=search('id = "item:Fixture.'..label..'"').rows[1]
-    assert(#row.locations==0 and #row.locationCandidates==0,"Global and unmatched sources remain unlocated")
+    assert(#row.locations==0 and Candidates.count(row.locationCandidates)==0,"Global and unmatched sources remain unlocated")
 end
 assert(search('id = "item:Fixture.Tool" AND evidence = observation').total==0,"Mapped room metadata never establishes observed loot")
 local limited=search('id = "item:Fixture.Tool"',{maxLocations=1})

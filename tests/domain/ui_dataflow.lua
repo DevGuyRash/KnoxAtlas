@@ -2654,4 +2654,29 @@ if KnoxAtlasSelectionCapacity then
     end)
 end
 
+test("Compact location candidates keep explicit room choice and approach metadata",function()
+    local Candidates=require "KnoxAtlas/LocationCandidates"
+    local point={x=50,y=60,z=2,mapId="fixture-map"}
+    local builder=Candidates.builder({},256,function(reason) error(reason) end)
+    local root={id="item:Choice",depth=0}
+    for _,name in ipairs({"First","Second"}) do
+        local target={id="room:"..name,kind="room",properties={approachRequired=true,approachReason="Review the room approach."},claims={}}
+        local edge={id="choice:"..name,from=root.id,to=target.id,claim={id="claim:"..name,evidence="possible_source",sourceId="fixture"}}
+        assert(builder.add(target,point,{id=target.id,depth=1,parent=root,edge=edge},target.id))
+    end
+    local row={id=root.id,name="Choice",kind="item",locations={point},locationCandidates=builder.finish(),locationsComplete=false,requiresLocationChoice=true}
+    local selected
+    local work=setmetatable({},{__index=Workspace})
+    work.browser=function(_,_,choices,choose,description)
+        assert(#choices==2 and description:find("partial",1,true))
+        assert(choices[1].candidate.locationId=="room:First" and choices[2].candidate.locationId=="room:Second")
+        choose(choices[2])
+    end
+    work.form=function() error("A compact candidate must not be mistaken for an empty list") end
+    work:resolveLocations({row},function(targets) selected=targets end)
+    assert(#selected==1 and selected[1].id==root.id and selected[1].locationId=="room:Second")
+    assert(selected[1].target.x==50 and selected[1].target.y==60 and selected[1].target.z==2)
+    assert(selected[1].approachRequired==true and selected[1].approachReason=="Review the room approach.")
+end)
+
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")

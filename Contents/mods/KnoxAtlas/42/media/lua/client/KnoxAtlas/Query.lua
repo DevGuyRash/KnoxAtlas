@@ -8,6 +8,7 @@ local Scheduler=require "KnoxAtlas/Scheduler"
 local Regex = require "KnoxAtlas/Regex"
 local Membership=require "KnoxAtlas/QueryMembership"
 local Numbers=require "KnoxAtlas/Numbers"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local Query = {}
 
 function Query.contains(result,id)
@@ -618,15 +619,16 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     local function groupingKind(entity)
         return entity.kind=="memory_container" and "container" or entity.kind
     end
-    local locationState={cache={},count=0,visits=0,result=result,reason=reason}
+    local locationState={cache={},count=0,visits=0,facts={},edges={},edgeCount=0,result=result,reason=reason}
     local locationParents={in_container=true,in_room=true,in_building=true,in_area=true,located_at=true,at=true,
         part_of=true,member_of=true,location=true,within=true}
     local function pointsFor(entity,context,owner)
         owner=owner or locationState
         local cached=not context and owner.cache[entity.id]
         if cached then return cached.points,cached.candidates,cached.complete end
-        local points,seen,candidates,candidateByPoint={},{},{},{}
-        local complete=true
+        local points,seen={},{ }
+        local candidates={}
+        local complete,full=true,false
         local function gap(message)
             complete=false;owner.result.locationsComplete=false;owner.reason(message)
         end
@@ -634,7 +636,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             if validPoint(point) then
                 local key=tostring(point.mapId) .. "|" .. tostring(point.z) .. "|" .. point.x .. "|" .. point.y
                 if not seen[key] then
-                    if #points>=limits.maxLocations then gap("Location candidates exceed the per-entity limit"); return nil end
+                    if #points>=limits.maxLocations then gap("Location candidates exceed the per-entity limit");full=true; return nil end
                     seen[key]=true; points[#points+1]=point
                 end
                 return key
@@ -658,88 +660,83 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         end
         if #points==0 and context then add(context.point) end
         if not context then
-            local queue={{id=entity.id,depth=0}}
-            local head,relations=1,0
+            local level={{id=entity.id,depth=0}}
+            local relations,visits=0,0
+            owner.facts=owner.facts or {};owner.edges=owner.edges or {};owner.edgeCount=owner.edgeCount or 0
+            owner.candidateFacts=owner.candidateFacts or {}
+            local candidateBuilder=Candidates.builder(owner.candidateFacts,limits.maxLocations,gap,spend,catalog)
             local function candidate(target,point,visit)
                 local key=add(point)
-                if not key then return end
-                key=key.."\0"..target.id
-                local value=candidateByPoint[key]
-                if not value then
-                    if #candidates>=limits.maxLocations then gap("Location candidates exceed the per-entity limit");return end
-                    local properties=target.properties or {}
-                    value={point=point,locationId=target.id,possible=true,evidence={},relationIds={},placementEvidence=target.claims or {},
-                        approach=target.approach,approachRequired=target.kind=="room" or target.kind=="building" or properties.approachRequired==true,
-                        approachStatus=properties.approachStatus,approachReason=properties.approachReason}
-                    candidateByPoint[key]=value; candidates[#candidates+1]=value
-                end
-                local seenClaims,seenRelations={},{}
-                for i=1,#value.evidence do seenClaims[value.evidence[i].id or value.evidence[i]]=true end
-                for i=1,#value.relationIds do seenRelations[value.relationIds[i]]=true end
-                local path={}
-                while visit and visit.edge do path[#path+1]=visit.edge; visit=visit.parent end
-                for i=#path,1,-1 do
-                    spend()
-                    local edge=path[i]
-                    local claim=edge.claim
-                    if claim and not seenClaims[claim.id or claim] then
-                        if #value.evidence>=256 then gap("Location candidate evidence exceeds the per-location limit"); return end
-                        value.evidence[#value.evidence+1]=claim; seenClaims[claim.id or claim]=true
-                    end
-                    if edge.id and not seenRelations[edge.id] then
-                        if #value.relationIds>=256 then gap("Location candidate evidence exceeds the per-location limit"); return end
-                        value.relationIds[#value.relationIds+1]=edge.id; seenRelations[edge.id]=true
-                    end
-                end
+                if key and not candidateBuilder.add(target,point,visit,key.."\0"..target.id) then full=true end
             end
-            while head<=#queue do
-                spend()
-                local visit=queue[head]; head=head+1
-                if visit.depth>0 then owner.visits=owner.visits+1 end
-                local target=resolve(visit.id)
-                if not target then gap("A location candidate refers to an unavailable entity")
-                elseif visible(target,gap) then
-                    local located=false
-                    if visit.depth>0 then
-                        local function mapped(point)
-                            if validPoint(point) then located=true; candidate(target,point,visit) end
-                        end
-                        mapped(target.point); mapped(target.properties and target.properties.point)
-                        for i=1,#(target.claims or {}) do
-                            spend()
-                            local claim=target.claims[i]
-                            if claim.applicability~="incompatible" then mapped(claim.point) end
-                        end
-                    end
-                    if not located then
-                        local nextRelation=Catalog.relations(catalog,visit.id,spend)
-                        while true do
-                            local edge=nextRelation()
+            while #level>0 and not full do
+                local following={}
+                for _,entry in ipairs(level) do
+                    while not full do
+                        local visit=entry
+                        if entry.read then
+                            local edge=entry.read()
                             if not edge then break end
-                            spend()
-                            relations=relations+1
-                            if relations>limits.maxRelations then gap("Location candidates exceed the relation limit"); break end
-                            if type(edge)=="table" and (edge.kind=="possible_source" or visit.depth>0 and locationParents[edge.kind])
+                            spend();relations=relations+1
+                            if relations>limits.maxRelations then gap("Location candidates exceed the relation limit");full=true;break end
+                            if type(edge)=="table" and (edge.kind=="possible_source" or entry.parent.depth>0 and locationParents[edge.kind])
                                 and (not edge.claim or edge.claim.applicability~="incompatible") then
-                                local ancestor,cycle=visit,false
+                                local ancestor,cycle=entry.parent,false
                                 while ancestor do
                                     spend()
-                                    if ancestor.id==edge.to then cycle=true; break end
+                                    if ancestor.id==edge.to then cycle=true;break end
                                     ancestor=ancestor.parent
                                 end
-                                if not cycle then
-                                    if visit.depth>=limits.maxJoinDepth then gap("A location candidate exceeds the depth limit")
-                                    elseif #queue>=limits.maxJoinVisits then gap("Location candidates exceed the visit limit")
-                                    elseif owner.visits+#queue-head+1>=limits.maxLocationVisits then
-                                        gap("Search reached the total location visit limit; refine to inspect more candidates"); break
-                                    else queue[#queue+1]={id=edge.to,depth=visit.depth+1,parent=visit,edge=edge} end
+                                if not cycle and entry.parent.depth>=limits.maxJoinDepth then
+                                    gap("A location candidate exceeds the depth limit");visit=nil
+                                elseif not cycle then
+                                    local key=edge.claim and edge.claim.sourceId and edge.claim.id and edge.claim.sourceId.."\0"..edge.claim.id.."\0"..edge.id.."\0"..edge.from.."\0"..edge.to
+                                    if key then
+                                        local shared=owner.edges[key]
+                                        if shared then edge=shared
+                                        elseif owner.edgeCount<limits.maxJoinVisits then owner.edges[key]=edge;owner.edgeCount=owner.edgeCount+1 end
+                                    end
+                                    visit={id=edge.to,depth=entry.parent.depth+1,parent=entry.parent,edge=edge}
+                                else visit=nil end
+                            else visit=nil end
+                        end
+                        if visit then
+                            spend();visits=visits+1
+                            if visits>limits.maxJoinVisits then gap("Location candidates exceed the visit limit");full=true;break end
+                            local target=owner.facts[visit.id]
+                            if target==nil then
+                                if visit.depth>0 then
+                                    if owner.visits>=limits.maxLocationVisits then
+                                        gap("Search reached the total location visit limit; refine to inspect more candidates");full=true;break
+                                    end
+                                    owner.visits=owner.visits+1
                                 end
+                                target=resolve(visit.id);owner.facts[visit.id]=target or false
+                            end
+                            if not target then gap("A location candidate refers to an unavailable entity")
+                            elseif visible(target,gap) then
+                                local located=false
+                                if visit.depth>0 then
+                                    local function mapped(point)
+                                        if validPoint(point) then located=true;candidate(target,point,visit) end
+                                    end
+                                    mapped(target.point);mapped(target.properties and target.properties.point)
+                                    for i=1,#(target.claims or {}) do
+                                        spend()
+                                        local claim=target.claims[i]
+                                        if claim.applicability~="incompatible" then mapped(claim.point) end
+                                    end
+                                end
+                                if not located then following[#following+1]={parent=visit,read=Catalog.relations(catalog,visit.id,spend)} end
                             end
                         end
+                        if not entry.read then break end
                     end
+                    if full then break end
                 end
-                if relations>limits.maxRelations then break end
+                level=following
             end
+            candidates=candidateBuilder.finish()
             if suppliedLimits.deferDetails and owner.count>=128 then owner.cache={};owner.count=0 end
             owner.cache[entity.id]={points=points,candidates=candidates,complete=complete};owner.count=owner.count+1
         end
@@ -1127,10 +1124,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             for j=1,#(trace[i].claimIds or {}) do wanted[trace[i].claimIds[j]]=true end
             if member then for j=1,#(member.claims or {}) do if wanted[member.claims[j].id] then collect(member.claims[j]) end end end
         end
-        for i=1,#candidates do
-            for j=1,#candidates[i].evidence do collect(candidates[i].evidence[j]) end
-        end
-        return evidence
+        return Candidates.evidenceView(evidence,candidates)
     end
     local facetScratch={}
     for i,field in ipairs(facetFields) do facetScratch[i]={field=field,values={},seen={}} end
@@ -1356,7 +1350,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         return {id=entity.id,entity=entity,name=entity.name or entity.id,kind=entity.kind,
             point=complete and #points==1 and points[1] or nil,locations=points,
             locationCandidates=candidates,locationsComplete=complete,
-            requiresLocationChoice=#candidates>0 or #points>1 or not complete and #points>0,
+            requiresLocationChoice=Candidates.count(candidates)>0 or #points>1 or not complete and #points>0,
             matchedBy=trace,evidence=rowEvidence(entity,trace,candidates)}
     end
     local function basicRow(entity,trace)
@@ -1438,6 +1432,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         result.countExact=currentIndex>searchSize()
         result.selectionComplete=result.countExact and not result.selectionTruncated
         if currentIndex<=searchSize() then result.resume={startIndex=currentIndex,catalogSignature=catalog.signature,queryText=text,signature=signature} end
+        Candidates.seal(locationState.candidateFacts)
         result.pending=false
         result.outputKind=outputKind
         if deferred then result.pageCount=math.max(1,math.ceil(matchedBuilder.count()/limits.maxResults)) end

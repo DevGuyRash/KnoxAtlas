@@ -4,6 +4,7 @@ if package and package.path then
 end
 
 local App = require "KnoxAtlas/App"
+local Candidates=require "KnoxAtlas/LocationCandidates"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Json = require "KnoxAtlas/Json"
 local Storage = require "KnoxAtlas/Storage"
@@ -241,10 +242,10 @@ test("Off-page location preparation retains old query witnesses and colocated lo
     equal(state.app.inspector.detailsPending,true)
     local details=prepare(state,{"item:detail-301"},"old-query")
     equal(state.app.inspector.entity.id,"item:detail-300");equal(state.app.inspector.detailsPending,nil)
-    equal(#state.app.inspector.entity.locationCandidates,2,"Concurrent preparation must not abandon the inspector detail request")
+    equal(Candidates.count(state.app.inspector.entity.locationCandidates),2,"Concurrent preparation must not abandon the inspector detail request")
     local row=details.rows[1]
-    equal(row.id,"item:detail-301");equal(#row.locations,1);equal(#row.locationCandidates,2);equal(row.requiresLocationChoice,true)
-    local candidates={};for _,candidate in ipairs(row.locationCandidates) do candidates[candidate.locationId]=candidate end
+    equal(row.id,"item:detail-301");equal(#row.locations,1);equal(Candidates.count(row.locationCandidates),2);equal(row.requiresLocationChoice,true)
+    local candidates={};for _,candidate in Candidates.iter(row.locationCandidates) do candidates[candidate.locationId]=candidate end
     equal(candidates["room:detail-a"].approachRequired,true);equal(candidates["room:detail-a"].approachStatus,"requires_review")
     equal(candidates["room:detail-a"].approachReason,"Fixture requires review")
     equal(candidates["room:detail-b"].approach.x,18);equal(candidates["room:detail-b"].approachStatus,"available")
@@ -317,7 +318,7 @@ test("Inspector requests cancel on settings changes and can be explicitly retrie
     assert(state.app.inspector.detailsError)
     settle(state.app);equal(state.app.inspector.detailsPending,nil)
     action(state.app,{type="inspect",id="item:detail-305"});settle(state.app)
-    equal(state.app.inspector.locationsPrepared,true);equal(#state.app.inspector.entity.locationCandidates,2)
+    equal(state.app.inspector.locationsPrepared,true);equal(Candidates.count(state.app.inspector.entity.locationCandidates),2)
     state.app:shutdown()
 end)
 
@@ -348,8 +349,75 @@ test("Clear selection drops references and pending mutations while keeping autho
     equal(state.app.annotations["item:detail-305"],nil)
     rejected(state.app,{type="showSelection",ids={"item:detail-305"},selectionToken=token})
     action(state.app,{type="inspect",id="item:detail-300"});settle(state.app)
-    equal(state.app.inspector.locationsPrepared,true);equal(#state.app.inspector.entity.locationCandidates,2)
+    equal(state.app.inspector.locationsPrepared,true);equal(Candidates.count(state.app.inspector.entity.locationCandidates),2)
     state.app:shutdown()
 end)
+test("Native heavy definitions prepare one hundred rows and retain three hundred",function()
+    local Catalog=require "KnoxAtlas/Catalog"
+    local Native=require "KnoxAtlas/NativeLocations"
+    local Scheduler=require "KnoxAtlas/Scheduler"
+    local geometry=Native.builder("fixture-map","fixture-native",nil,10001)
+    geometry.beginBuilding("building:fixture-map:1",0,0,30000,30)
+    for index=1,10000 do geometry.addRoom("room:fixture-map:"..index,"kitchen",index*2,20,0,1) end
+    geometry.endBuilding({"kitchen"})
+    local recordSource=Catalog.recordSource(geometry.finish("heavy-native-geometry"))
+    local records,relations,ids={},{},{}
+    for index=1,300 do
+        local id="item:heavy:"..index
+        ids[index]=id;records[#records+1]=entity(id,"Heavy definition "..index,nil,"definition")
+        relations[#relations+1]={id=id..":class",from=id,to="location_class:heavy",kind="possible_source"}
+    end
+    records[#records+1]={id="location_class:heavy",kind="location_class",name="Kitchen selector",
+        properties={selector="room_type",targetKind="room",roomType="kitchen"}}
+    local groups=Catalog.relationGroups({version=1,count=10000,nativeSourceId="local_game",nativeSignature="heavy-native-geometry",
+        byFrom={["location_class:heavy"]={1}},groups={{from="location_class:heavy",roomType="kitchen",count=10000,
+            prefix="fixture-class-room:",applicability="matched",certainty="class_match_not_container_presence",conditions={}}}})
+    local bridge=bridgeFixture()
+    bridge.telemetry=function() return nil end
+    function bridge:catalogJob()
+        return Scheduler.job("local-catalog",5,"heavy-native-fixture",function()
+            return {sourceId="local_game",signature="heavy-native-fixture",manifest={sourceClass="local",lineageId="fixture-native"},
+                recordSource=recordSource,records=records,relations=relations,relationGroups=groups,
+                coverage={state="complete",definitions="complete",locations="complete"}}
+        end)
+    end
+    local state=world({bridge=bridge,global={["library.autosaveSeconds"]=3600}})
+    local app=state.app
+    local function settled()
+        for _=1,500000 do
+            app:tick()
+            if #app.scheduler.jobs==0 and not app.nativePending and not app.searchPending then return end
+        end
+        error("The native heavy fixture did not settle")
+    end
+    action(app,{type="query",text="kind = item"});settled()
+    equal(app.results.total,300);equal(app.results.selectionComplete,true)
+    action(app,{type="selectAll"});settled()
+    for first=1,300,100 do
+        local batch={}
+        for index=first,first+99 do batch[#batch+1]=ids[index] end
+        action(app,{type="prepareSelectionDetails",ids=batch,requestId="heavy-"..first});settled()
+        local details=app:view().selection.details
+        equal(details.status,"ready");equal(details.preparedCount,100)
+        for index,row in ipairs(details.rows) do
+            equal(row.id,batch[index]);equal(#row.locations,256);equal(Candidates.count(row.locationCandidates),256)
+            equal(row.locationsComplete,false);equal(row.requiresLocationChoice,true);equal(row.point,nil)
+            for number,candidate in Candidates.iter(row.locationCandidates) do
+                equal(candidate.locationId,"room:fixture-map:"..number)
+                equal(candidate.point.x,number);equal(candidate.point.y,10);equal(candidate.point.z,0)
+                equal(candidate.point.mapId,"fixture-map");equal(candidate.possible,true);equal(candidate.approachRequired,true)
+                equal(candidate.category,nil)
+                equal(#candidate.placementEvidence,1);equal(candidate.placementEvidence[1].evidence,"placement")
+                equal(#candidate.relationIds,2);equal(candidate.relationIds[1],row.id..":class")
+                equal(candidate.relationIds[2],"fixture-class-room:"..number)
+            end
+        end
+        equal(#app._preparedOrder,first+99)
+    end
+    equal(app:view().selection.count,300)
+    action(app,{type="clearSelection"});equal(app:view().selection.count,0);equal(#app._preparedOrder,0)
+    app:shutdown()
+end)
+
 assert(failed==0,failed.." selection detail consumer failures")
 return "PASS actual App bounded selection detail preflight, old witnesses, identity binding and invalidation"
