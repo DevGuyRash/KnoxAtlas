@@ -597,6 +597,13 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         if outputKind~="entity" then requiredKinds[outputKind]=true end
     end
     local membership
+    local claimIdentities={}
+    local function locationClaim(claim)
+        local value=Catalog.locationClaim(claim,spend)
+        local key,owner=Catalog.locationClaimIdentity(claim)
+        if owner then claimIdentities[value]={key=key,owner=owner} end
+        return value
+    end
     result.outputKind=outputKind
     local virtualEntities,searchIds={},suppliedLimits.selectionIds and RecordIds.array(suppliedLimits.selectionIds) or catalog.idSource
     local function searchSize() return searchIds.count or #searchIds end
@@ -1065,7 +1072,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     end
     local function buildGroups()
         if not Tables.any(requiredKinds) then return end
-        membership=Membership.new(Catalog.project(catalog),resolve,spend,limits,reason,visible,scope,virtualEntities)
+        membership=Membership.new(Catalog.project(catalog),resolve,spend,limits,reason,visible,scope,virtualEntities,locationClaim)
         local function virtual(kind,data,point)
             local id=data.id or kind..":current"
             if not Catalog.has(catalog,id) then
@@ -1144,8 +1151,12 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     local function rowEvidence(entity,trace,candidates)
         local evidence,seen={},{}
         local function collect(claim)
-            local key=claim.id or claim
-            if not seen[key] then seen[key]=true; evidence[#evidence+1]=claim end
+            local identity=claimIdentities[claim]
+            local owner=identity and identity.owner or false
+            local key=identity and identity.key or claim.id or claim
+            local claims=seen[owner]
+            if not claims then claims={};seen[owner]=claims end
+            if not claims[key] then claims[key]=true;evidence[#evidence+1]=claim end
         end
         for i=1,#(entity.claims or {}) do collect(entity.claims[i]) end
         for i=1,#trace do
@@ -1425,6 +1436,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             else prefilter();textPrefilter() end
         end
         for i=limits.startIndex,searchSize() do
+            claimIdentities={}
             currentIndex=i
             spend()
             if result.examined>=limits.maxCandidates then reason("Search reached the candidate limit; continue or refine the query"); result.countExact=false; result.selectionComplete=false; break end
@@ -1495,6 +1507,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         return result
     end
     local function finishEvaluation()
+        claimIdentities={}
         phase="finalizing"
         completeSelection=result.selectionComplete
         result.selectionComplete=false

@@ -8,7 +8,7 @@ local forward={in_container=true,in_room=true,in_building=true,in_area=true,in_r
     observed_in=true,stored_in=true,spawn=true,within=true}
 local reverse={contains=true,has_room=true,has_container=true,has_member=true}
 
-function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEntities)
+function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEntities,locationClaim)
     local incoming,outgoing,propertyLinks={},{},{}
     local nativeSources,groups,directions={},{ },{}
     local function noLinks() end
@@ -339,7 +339,7 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
                         for _,claim in ipairs(visit[field]) do
                             if rememberClaim(existing,claim) then
                                 if #member[field]>=256 then incomplete=true;issue("Location evidence exceeds the per-member limit");break end
-                                member[field][#member[field]+1]=Catalog.locationClaim(claim,pulse)
+                                member[field][#member[field]+1]=locationClaim(claim)
                             end
                         end
                     end
@@ -455,7 +455,7 @@ function Membership.new(catalog,resolve,pulse,limits,gap,visible,scope,virtualEn
                 for _,claim in ipairs(entry.values) do
                     if rememberClaim(entry.seen,claim) then
                         if #entry.target>=256 then pattern.partial=true;issue("Location evidence exceeds the per-member limit");break end
-                        entry.target[#entry.target+1]=Catalog.locationClaim(claim,pulse)
+                        entry.target[#entry.target+1]=locationClaim(claim)
                     end
                 end
             end
