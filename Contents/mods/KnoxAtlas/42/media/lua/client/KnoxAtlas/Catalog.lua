@@ -1371,7 +1371,8 @@ function Catalog.buildJob(partitions, previous, options)
             resources.components.structure=resources.components.structure+retained-resources.accountedBytes
             resources.accountedBytes=retained
         end
-        return out
+        result=out
+        return true
     end)
     job.cancel = function() cancelled = true end
     job.step = function(maxOps, frameBudget)
@@ -1383,7 +1384,7 @@ function Catalog.buildJob(partitions, previous, options)
             for _ = 1, ops do
                 local ok, value = JobBoundary.resume(thread)
                 if not ok then done, failure = true, tostring(value); break end
-                if coroutine.status(thread) == "dead" then done, result, progress = true, value, 1; break end
+                if coroutine.status(thread) == "dead" then done, progress = true, 1; break end
                 if type(value)=="table" and value.catalog then publication=value.catalog;break end
                 if frameBudget and frameBudget.clock() >= frameBudget.deadline then break end
             end

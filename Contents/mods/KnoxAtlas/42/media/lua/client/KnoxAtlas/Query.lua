@@ -1481,7 +1481,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         Candidates.seal(locationState.candidateFacts)
         result.outputKind=outputKind
         if deferred then result.pageCount=math.max(1,math.ceil(matchedBuilder.count()/limits.maxResults)) end
-        return result
+        return true
     end)
     local completeSelection
     local function finalize()
@@ -1504,7 +1504,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         result.selectionComplete=completeSelection
         result.pending=false
         for _,facet in pairs(result.facets) do facet.partial=facet.partial or result.partial end
-        return result
+        return true
     end
     local function finishEvaluation()
         claimIdentities={}
@@ -1554,7 +1554,6 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                     if detailContext then detailContext.pending=false end
                 end
             elseif coroutine.status(worker)=="dead" then
-                result=value
                 if phase=="evaluating" then finishEvaluation() else done=true;worker=nil end
             end
             if frameBudget and frameBudget.clock()>=frameBudget.deadline then break end
