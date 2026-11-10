@@ -30,6 +30,16 @@ The suite includes coroutine boundaries, bounded JSON construction, Unicode conv
 
 The same `--game` verification runs `tests/native/workshop-package.py` against the built archive. It extracts the archive into an isolated disposable native cache, reads `workshop.txt` through `SteamWorkshopItem`, and calls the installed `validateContents` method. This checks metadata, preview format, version folders, mod IDs, and content types. The previous 16-bit PNG preview failed with `PreviewFormat`. The replacement exported from the original SVG as an 8-bit PNG passed the native validator in `workshop-package12/report.json`. This check does not authenticate Steam, publish an item, install a subscription, or qualify Windows or other game builds.
 
+The native path also runs the passive road derivation proof on Linux 42.22.2. It compares source generation, complete stock and modified topology, native source events, and codec boundaries with three frozen first-party Lua implementations in `tests/fixtures/native-road-oracles`. Their manifest records exact hashes and their working-snapshot origin based on repository revision `17ec29d`. They are developer fixtures, contain no game files, and remain outside the Workshop archive. A fresh checkout needs no earlier agent cache or private V4 snapshot.
+
+Run that proof alone with the installed game directory. Use a fresh output path with no existing log or JSON sidecar. The bounded verification uses one stock and modified replay with a 768 MiB Java heap, a 30-second compiler timeout, and a 600-second process timeout. Missing native libraries, street metadata, the reviewed JAR, JDK, or changed reference files fail the check. The five-repetition default is a separate diagnostic, not accepted gameplay performance evidence.
+
+```sh
+python3 tests/native/native-road-derivation.py --runtime /path/to/ProjectZomboid/projectzomboid --output /path/outside/repository/native-road-derivation.log --repetitions 1
+```
+
+Successful derivation returns a non-publishing result. Local passive-cache admission stays disabled while whole-application memory and gameplay latency remain unqualified. Native source currency describes an observation window. Detected source mismatches, permission changes, and known map, mod, or context changes still reject work. The proof does not establish a linearizable view of native world state.
+
 To reproduce one native contract, run the narrower entry point.
 
 ```sh

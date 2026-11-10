@@ -71,7 +71,9 @@ function TransferObserver.install(getApp)
     local function current(action)
         local playerNum=Bridge.call(action.character,"getPlayerNum")
         if type(playerNum)~="number" then return nil end
-        return getApp(playerNum),playerNum
+        local app=getApp(playerNum)
+        if app and action.character~=app.actor then return nil end
+        return app,playerNum
     end
 
     local function release(action)
@@ -202,7 +204,7 @@ function TransferObserver.install(getApp)
     end)
     wrap("stop",nil,release)
 
-    return function()
+    local function detach()
         if not attached then return end
         attached=false
         pending,frames={},{}
@@ -211,6 +213,12 @@ function TransferObserver.install(getApp)
             if owner[hook.name]==hook.wrapper then owner[hook.name]=hook.original end
         end
         hooks={}
+    end
+    return detach,function(playerNum)
+        for action,value in pairs(pending) do if value.playerNum==playerNum then release(action) end end
+        for action in pairs(frames) do
+            if Bridge.call(action.character,"getPlayerNum")==playerNum then release(action) end
+        end
     end
 end
 
