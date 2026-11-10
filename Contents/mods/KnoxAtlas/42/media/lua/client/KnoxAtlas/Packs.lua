@@ -444,6 +444,7 @@ function Packs.refreshJob(manifests,previous,policy)
     local reading
     local job=Scheduler.job("snapshot-records",6,"installed-packs",function(pulse,currentBudget)
         local partitions,cache,ledger,roads,checks=Json.array(),{},Json.array(),Json.array(),copy(policy.checks or {},pulse)
+        local cacheChanges={}
         local totalBytes=0; local now=finite(policy.nowMs) and policy.nowMs or 0; local maxBytes=math.min(policy.maxBytes or 8388608,8388608)
         local function read(m,path)
             local sourceMaximum=math.min(maxBytes,m.cache.maxBytes or maxBytes)
@@ -480,7 +481,10 @@ function Packs.refreshJob(manifests,previous,policy)
             if valid then maps,mapError=mapState(m,policy) end
             if seen[id] then valid=nil; validationError="Duplicate provider identity in refresh" end
             seen[id]=true
-            if category=="revoked" or contains(policy.revoked,id) then cache[id]=nil; checks[id]=nil end
+            if category=="revoked" or contains(policy.revoked,id) then
+                if cache[id]~=nil or checks[id]~=nil then cacheChanges[id]=true end
+                cache[id]=nil; checks[id]=nil
+            end
             local old=cache[id]
             local entry={id=id,name=m.name or id,enabled=enabled,status=enabled and (old and "cached" or "not_loaded") or "disabled",accessStatus=valid and "approved" or "blocked",
                 knownRegions=Json.array(),regionRestrictionReason="Region identifiers are available after a valid snapshot is loaded.",
@@ -498,6 +502,7 @@ function Packs.refreshJob(manifests,previous,policy)
             local blocked=not valid or not maps or policyError~=nil or contains(policy.quarantined,id) or contains(policy.revoked,id)
             if blocked then entry.status="quarantined"; entry.reason=validationError or mapError or policyError or (policy.quarantined or {})[id] or (policy.revoked or {})[id] or "Snapshot is quarantined"
             elseif enabled and shouldRead then
+                cacheChanges[id]=true
                 local records,relations,sourceRoads,hashes,recordIds,roadIds=Json.array(),Json.array(),Json.array(),{},{},{}
                 local failure
                 local builtin=builtinSnapshot(policy,m)
@@ -606,7 +611,8 @@ function Packs.refreshJob(manifests,previous,policy)
             end
             pulse(mi/math.max(1,#candidates))
         end
-        return {partitions=partitions,cache=cache,ledger=ledger,bytesRead=totalBytes,roads=roads,checks=checks}
+        for id in pairs(previous) do if cache[id]==nil then cacheChanges[id]=true end end
+        return {partitions=partitions,cache=cache,ledger=ledger,bytesRead=totalBytes,roads=roads,checks=checks,cacheChanges=cacheChanges}
     end)
     local cancel=job.cancel
     job.cancel=function() if reading and reading.cancel then reading.cancel(); reading=nil end; cancel() end

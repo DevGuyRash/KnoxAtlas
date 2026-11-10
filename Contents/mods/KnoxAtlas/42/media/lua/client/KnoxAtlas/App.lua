@@ -34,6 +34,12 @@ local function embeddedGameSource(manifest)
     return manifest and manifest.modId=="KnoxAtlas" and manifest.providerId=="pz_base_42_21"
 end
 
+local function retainedPublicPack(partition)
+    local manifest=type(partition)=="table" and partition.manifest
+    return type(manifest)=="table" and type(manifest.cache)=="table" and not embeddedGameSource(manifest)
+        and manifest.accessStatus=="approved" and manifest.cache.retentionAllowed==true
+end
+
 local function keys(map)
     local out={}; for key in pairs(map or {}) do out[#out+1]=key end; table.sort(out); return out
 end
@@ -418,6 +424,9 @@ function App.new(bridge,storage,savedSettings)
     if self.publicStore then
         local packs=load("public_packs",self.publicStore)
         self.packCache=packs and packs.cache or {}; self.packChecks=packs and packs.checks or {}
+        for _,partition in pairs(self.packCache) do
+            if not retainedPublicPack(partition) then self.publicPackSnapshotRequired=true;break end
+        end
     end
     local profile=load("profile")
     local clock=bridge:clock()
@@ -1201,6 +1210,7 @@ function App:refreshSources(reason,selectedSourceIds)
             if failure then self:_error("Snapshot packs",failure); return end
             if self.catalogLanes then self.catalogLanes.publicBlocked=false end
             self.packPartitions={}; self.packRoads={}
+            local previousCache=self.packCache
             self.packCache=refresh.cache or {}; self.packChecks=refresh.checks or {}
             local hidden={}
             if self.settings["providers.stalePolicy"]=="hide" then
@@ -1225,7 +1235,7 @@ function App:refreshSources(reason,selectedSourceIds)
             for i,source in ipairs(self.sources) do if byId[source.id] then self.sources[i]=byId[source.id]; byId[source.id]=nil end end
             for _,source in pairs(byId) do self.sources[#self.sources+1]=source end
             self.lastPackCheck=self.bridge:clock().wallMs or 0
-            self:_savePublicPacks()
+            self:_savePublicPacks(refresh.cacheChanges,previousCache)
             self:_refreshLocationBindings()
             self:_mergeRoads()
             self.indexDirty=true; self:_queueIndex(); self:publish()
@@ -1233,17 +1243,25 @@ function App:refreshSources(reason,selectedSourceIds)
     end)
 end
 
-function App:_savePublicPacks()
+function App:_savePublicPacks(changes,previousCache)
     if not self.publicStore then return end
     local retained,checks={},{}
+    local changed=changes==nil or self.publicPackSnapshotRequired==true
     for id,partition in pairs(self.packCache) do
-        local manifest=type(partition)=="table" and partition.manifest
-        if type(manifest)=="table" and type(manifest.cache)=="table" and not embeddedGameSource(manifest)
-            and manifest.accessStatus=="approved" and manifest.cache.retentionAllowed==true then
+        if retainedPublicPack(partition) then
             retained[id]=partition; checks[id]=self.packChecks[id]
+            if changes and changes[id] then changed=true end
         end
     end
-    self:_save("public_packs",{schema=1,cache=retained,checks=checks},self.publicStore)
+    if changes then
+        for id in pairs(changes) do
+            if retainedPublicPack(previousCache and previousCache[id]) then changed=true end
+        end
+    end
+    if changed then
+        local accepted=self:_save("public_packs",{schema=1,cache=retained,checks=checks},self.publicStore)
+        if accepted then self.publicPackSnapshotRequired=nil end
+    end
 end
 
 local function roadInput(app,nativeSignature)

@@ -3017,6 +3017,127 @@ test("A bounded child query becomes a recoverable preparation refinement error",
     state.app:shutdown()
 end)
 
+test("restored non-retainable and embedded cache entries receive a durable scrub checkpoint",function()
+    local function completeCacheWrite(job)
+        for _=1,100000 do
+            local result=job.step(128)
+            if result.done then assert(not result.error,result.error);return result.result end
+        end
+        error("restored cache seed exceeded bounded work")
+    end
+    local bytes
+    if type(readFixture)=="function" then bytes=readFixture("manifest.json")
+    else
+        local file=assert(io.open(root.."/Contents/mods/KnoxAtlas/42/media/knoxatlas/manifest.json","rb"))
+        bytes=file:read("*a");file:close()
+    end
+    local registry=assert(Json.decode(bytes))
+    for _,provider in ipairs({"pkszth","pz_base_42_21"}) do
+        local manifest
+        for _,value in ipairs(registry.providers) do if value.providerId==provider then manifest=copy(value) end end
+        assert(manifest);manifest.modId="KnoxAtlas"
+        if provider=="pkszth" then manifest.cache.retentionAllowed=false end
+        local publicIO=fixtureIO()
+        local publicStore=store(publicIO,{id="restored-cache-scrub-"..provider})
+        completeCacheWrite(publicStore:saveJob("public_packs",{schema=1,cache={[provider]={sourceId=provider,signature="restored",
+            manifest=manifest,records={{id="reference:restored",kind="reference",name="Stored reference",properties={},claims={},domains={"references"}}},
+            relations={},roads={},validated=true}},checks={}}))
+        local writes=0
+        local write=publicIO.api.write
+        publicIO.api.write=function(path,text)
+            if path:find("public_packs",1,true) then writes=writes+1 end
+            return write(path,text)
+        end
+        local state=world({publicStore=publicStore})
+        assert(writes>0,"a restored payload outside the retention policy must be scrubbed even without new provider data")
+        equal(assert(publicStore:load("public_packs")).cache[provider],nil)
+        local before=writes
+        state.app:refreshSources("interval");settle(state.app)
+        equal(writes,before,"completed restore cleanup must not restore unchanged interval rewrites")
+        state.app:shutdown()
+    end
+end)
+
+test("unchanged source checks preserve pending and failed durable writes without rewriting clean caches",function()
+    local publicIO=fixtureIO()
+    local publicStore=store(publicIO,{id="source-cache-change-signal"})
+    local publicWrites,failWrites=0,false
+    local write=publicIO.api.write
+    publicIO.api.write=function(path,text)
+        if path:find("public_packs",1,true) then
+            publicWrites=publicWrites+1
+            if failWrites then return nil,"injected cache write failure" end
+        end
+        return write(path,text)
+    end
+    local hold,firstWriter,holdEnabled=true,nil,false
+    local save=publicStore.saveJob
+    publicStore.saveJob=function(self,kind,value)
+        local job=save(self,kind,value)
+        if kind=="public_packs" and holdEnabled and not firstWriter then
+            firstWriter=job
+            local step=job.step
+            job.step=function(...)
+                if hold then return {done=false,progress=0} end
+                return step(...)
+            end
+        end
+        return job
+    end
+    local state=world({global={["providers.enabled"]=true},publicStore=publicStore})
+    local function install(version)
+        installPack(state,{{id="item:cache-signal",kind="item",name="Cache signal "..version,properties={}}},version)
+    end
+    local function sourcesReady()
+        for _=1,2000 do if not state.app.sourceLoading then return end;state.app:tick() end
+        error("source refresh did not complete while cache IO was held")
+    end
+    local key="persist:public:public_packs"
+    install("one");action(state.app,{type="refreshSources"});settle(state.app)
+    holdEnabled=true
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=true});sourcesReady()
+    assert(firstWriter and state.app.persisting[key],"the first durable write must actually be pending")
+    state.app:refreshSources("interval");sourcesReady()
+    assert(state.app.persisting[key] and state.app.pendingSaves[key]==nil,
+        "unchanged refresh neither cancels the first write nor schedules a duplicate")
+    install("two");action(state.app,{type="refreshSources"});sourcesReady()
+    local pending=assert(state.app.pendingSaves[key])
+    equal(pending.value.cache.fixture_pack.manifest.datasetVersion,"two")
+    state.app:refreshSources("interval");sourcesReady()
+    equal(state.app.pendingSaves[key],pending,"unchanged refresh preserves the newer pending snapshot")
+    hold=false;settle(state.app)
+    local loaded=assert(publicStore:load("public_packs"))
+    equal(loaded.cache.fixture_pack.manifest.datasetVersion,"two")
+    local before=publicWrites
+    state.app:refreshSources("interval");settle(state.app)
+    equal(publicWrites,before,"a clean unchanged cache must perform no file writes")
+    failWrites=true;install("three");action(state.app,{type="refreshSources"});settle(state.app)
+    assert(state.app.failedSaves[key],"a failed durable write must remain dirty")
+    equal(assert(publicStore:load("public_packs")).cache.fixture_pack.manifest.datasetVersion,"two")
+    state.app:refreshSources("interval");settle(state.app)
+    assert(state.app.failedSaves[key],"an unchanged refresh cannot mark a failed write clean")
+    equal(state.app.failedSaves[key].value.cache.fixture_pack.manifest.datasetVersion,"three")
+    failWrites=false;flush(state)
+    equal(assert(publicStore:load("public_packs")).cache.fixture_pack.manifest.datasetVersion,"three")
+    equal(state.app.failedSaves[key],nil)
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=false});settle(state.app);flush(state)
+    equal(state.storage:load("sources").values.fixture_pack.enabled,false,"disabling persists its private preference")
+    assert(publicStore:load("public_packs").cache.fixture_pack,"disabling retains permitted public data")
+    local path="FixturePack/media/knoxatlas/manifest.json"
+    local revoked=assert(Json.decode(state.bridge.files[path]));revoked.accessStatus="revoked"
+    state.bridge.files[path]=assert(Json.encode(revoked))
+    action(state.app,{type="refreshSources"});settle(state.app)
+    equal(assert(publicStore:load("public_packs")).cache.fixture_pack,nil,"revocation persists cache removal")
+    action(state.app,{type="saveQuery",name="Retained private query",text='id = "item:cache-signal"'});settle(state.app);flush(state)
+    before=publicWrites
+    action(state.app,{type="purgePublic"});settle(state.app)
+    assert(publicWrites>before,"explicit purge still writes its empty checkpoint")
+    equal(assert(publicStore:load("public_packs")).cache.fixture_pack,nil)
+    equal(#state.app.searches,1,"public cache purge preserves the private saved query")
+    equal(state.app.searches[1].name,"Retained private query")
+    state.app:shutdown()
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
