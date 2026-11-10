@@ -676,6 +676,13 @@ end
 function Workspace:createChildren()
     self.header=ISPanelJoypad:new(220,10,math.max(600,self.width-450),112)
     self.header:initialise(); paint(self.header); self:addChild(self.header)
+    self.header.render=function(panel)
+        ISPanelJoypad.render(panel)
+        local lineHeight=getTextManager():getFontHeight(UIFont.Small)+4
+        for i,line in ipairs(self.diagnosticLines or {}) do
+            panel:drawText(line,12,panel.height-self.diagnosticsHeight-4+(i-1)*lineHeight,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
+        end
+    end
     textLabel(self.header,"KnoxAtlas",12,4)
     local modes={"Explore","Plan","Navigate","Memory"}
     self.headerButtons={}
@@ -2557,6 +2564,14 @@ function Workspace:prerender()
     if self.width~=self.map.width or self.height~=self.map.height then
         self:setWidth(self.map.width); self:setHeight(self.map.height); self:layout()
     end
+    self.diagnosticLines={}
+    if values(view)["performance.diagnostics"] then
+        local jobs=view.diagnostics and view.diagnostics.jobs or {}
+        local text=label("Background jobs").." "..tostring(#(jobs.queued or {})).." | "..label("Completed").." "..clean(jobs.completed or 0).." | "..label("Failed").." "..clean(jobs.failed or 0)
+        self.diagnosticLines=lines(text,self.header.width-24)
+    end
+    local height=#self.diagnosticLines*(getTextManager():getFontHeight(UIFont.Small)+4)
+    if (self.diagnosticsHeight or 0)~=height then self.diagnosticsHeight=height; self:layout() end
     if view.revision~=self.lastRevision then self:sync() end
     if self.pendingText~=nil and getTimestampMs()-self.pendingAt>=(values(view)["search.debounceMs"] or 180) then self:runSearch() end
 end
@@ -2564,12 +2579,6 @@ function Workspace:render()
     if not self.active then return end
     if self.shownStatus~=self.status then self.shownStatus=self.status; self.statusText=fitText(self.status,280) end
     self:drawText(self.statusText or "",106,self.height-38,C.warning[1],C.warning[2],C.warning[3],1,UIFont.Small)
-    local view=self.app:view()
-    if values(view)["performance.diagnostics"] then
-        local jobs=view.diagnostics and view.diagnostics.jobs or {}
-        local text=label("Background jobs").." "..tostring(#(jobs.queued or {})).." | "..label("Completed").." "..clean(jobs.completed or 0).." | "..label("Failed").." "..clean(jobs.failed or 0)
-        self:drawText(fitText(text,320),self.width-336,self.height-38,C.muted[1],C.muted[2],C.muted[3],1,UIFont.Small)
-    end
 end
 function Workspace:layout()
     local prefs=values(self.app:view()); local w,h=self.width,self.height
@@ -2586,7 +2595,7 @@ function Workspace:layout()
     self.suggestButton:setX(self.header.width-174); self.suggestButton:setY(searchY)
     self.scopeChip:setY(searchY+36)
     local facetBottom=flowButtons(self.facetButtons,self.header.width-12,158,searchY+36,6,12)
-    self.header:setHeight(facetBottom+8)
+    self.header:setHeight(facetBottom+8+(self.diagnosticsHeight or 0))
     local trayWidth=math.min(700,w-24)
     self.tray:setWidth(trayWidth); self.selectionMore:setX(trayWidth-90)
     local trayBottom=flowButtons(self.selectionButtons,trayWidth-10,10,36,6)

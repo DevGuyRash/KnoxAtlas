@@ -230,15 +230,6 @@ test("memory label visibility does not hide other markers or their geometry",fun
     assert(#labels==2)
 end)
 
-test("diagnostic display is opt-in and reports the actual background job counts",function()
-    local view={settings={values=Settings.defaults()},diagnostics={jobs={queued={{key="query"},{key="roads"}},completed=9,failed=1}}}
-    local work=workspace(view); work.active=true; work.status=""; work.width=1280; work.height=720
-    local text={}; work.drawText=function(_,value) text[#text+1]=value end
-    work:render(); assert(#text==1,"disabled diagnostics must not occupy the map")
-    view.settings.values["performance.diagnostics"]=true; text={}; work:render()
-    assert(#text==2 and text[2]:find("Background jobs 2",1,true) and text[2]:find("Completed 9",1,true) and text[2]:find("Failed 1",1,true))
-end)
-
 test("paved-only selected in the dialog rejects a dirt-only route",function()
     local graph=finish(Routing.graphJob({{id="dirt",points={{x=0,y=0,z=0},{x=100,y=0,z=0}},properties={surface="dirt",paved=false,highway=false}}}))
     local plan=assert(Routing.newPlan({{id="depot",point={x=100,y=0,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{objective="shortest"},{id="fixture"}))
@@ -673,6 +664,141 @@ local function formWorkspace(view)
     work.form=Workspace.form; work.width=400; work.height=360; work.children={}; work.status=""
     return work,work.app
 end
+
+test("native font diagnostics remain below overlapping filter sheets and recover after closing",function()
+    local originalManager=getTextManager
+    -- Measured 42.22.2 media/fonts/EN/2x/zomboidSmall.fnt, SHA-256 5ab7404ee2a1fbd205873dc4e7d33c21d20556315ba0337d5e44018355a5985f.
+    local advances={4,5,7,11,10,15,12,4,5,5,9,10,5,5,5,7,10,10,10,10,10,10,10,10,10,10,5,5,10,10,10,8,15,11,11,11,12,9,9,12,13,6,5,11,9,16,13,13,10,13,11,9,10,13,11,16,11,10,10,5,7,5,10,7,5,10,10,8,10,10,6,10,11,5,5,10,5,16,11,10,10,10,7,8,7,11,9,14,9,9,8,6,9,6,10}
+    local widths={2,4,6,11,9,14,13,3,5,5,9,9,4,6,4,7,9,6,9,9,10,9,9,10,9,9,4,4,9,9,9,8,14,12,10,10,11,8,8,11,11,6,6,10,8,14,12,13,9,13,10,9,10,11,11,17,11,11,10,5,7,5,9,8,5,9,9,8,9,9,8,9,9,3,6,9,3,15,9,10,9,9,7,8,7,9,10,14,10,10,8,7,3,6,9}
+    local function measure(text)
+        local width=0
+        for i=1,#text do
+            local index=text:byte(i)-31
+            width=width+(i==#text and widths[index] or advances[index])
+        end
+        return width
+    end
+    getTextManager=function() return {MeasureStringX=function(_,_,text) return measure(text) end,getFontHeight=function() return 26 end} end
+    assert(measure("Background jobs 5 | Completed 130 | Failed 2")==368,"the fixed native font oracle must reproduce the reviewed glyph width")
+    local prefs=Settings.defaults(); prefs["performance.diagnostics"]=true
+    local view={revision=1,status="Source ready",mode="Explore",settings={values=prefs},results={rows={}},
+        diagnostics={jobs={queued={{},{},{},{},{}},completed=130,failed=2}}}
+    local _,app=workspace(view)
+    local map=element(0,0,1280,720)
+    local originalLayout=Workspace.layout; Workspace.layout=function() end
+    local detach=UI.attach(map,app); Workspace.layout=originalLayout
+    local work=map.children[1]; work:createChildren(); work.releaseFocus=function() end; work:layout(); work:prerender()
+    local events={}
+    local function record(panel,kind,text,x,y,width,height)
+        local px,py=x or 0,y or 0
+        local parent=panel
+        while parent and parent~=work do px=px+parent.x; py=py+parent.y; parent=parent.parent end
+        events[#events+1]={kind=kind,text=text,x=px,y=py,width=width or measure(text),height=height or 26}
+    end
+    work.drawText=function(panel,text,x,y) record(panel,"text",text,x,y) end
+    work.header.drawText=function(panel,text,x,y) record(panel,"text",text,x,y) end
+    local function frame()
+        events={}; work:prerender()
+        local function render(panel)
+            if panel.visible==false then return end
+            if panel==work.sheet then record(panel,"sheet",nil,0,0,panel.width,panel.height) end
+            if work.sheet and panel.parent==work.sheet.body and panel.name then record(panel,"description",panel.name,0,0) end
+            for _,child in ipairs(panel.children or {}) do render(child) end
+            panel:render()
+        end
+        render(work)
+    end
+    local function intersects(a,b)
+        return a.x<b.x+b.width and b.x<a.x+a.width and a.y<b.y+b.height and b.y<a.y+a.height
+    end
+    for _=1,2 do
+        work:showFilters(); work.sheet.body.clearStencilRect=function() end; frame()
+        local sheet,diagnostics,descriptions
+        for index,event in ipairs(events) do
+            if event.kind=="sheet" then sheet=event; sheet.index=index
+            elseif event.kind=="description" then descriptions=descriptions or {}; descriptions[#descriptions+1]=event
+            elseif event.text=="Background jobs 5 | Completed 130 | Failed 2" then diagnostics=event; diagnostics.index=index end
+        end
+        assert(sheet and diagnostics and descriptions and #descriptions>1,"the fixture must exercise actual filter controls and visible diagnostics")
+        assert(sheet.x==320 and sheet.y==50 and sheet.width==640 and sheet.height==620,"the native modal must occupy the reviewed 1280 by 720 geometry")
+        assert(diagnostics.x==24 and diagnostics.y==130 and diagnostics.width==368 and diagnostics.height==26,"native font counters must reproduce the reviewed overlapping rectangle")
+        assert(intersects(diagnostics,sheet) and (intersects(diagnostics,descriptions[1]) or intersects(diagnostics,descriptions[2])),"the regression must exercise overlapping modal text rather than disjoint controls")
+        assert(diagnostics.index<sheet.index,"the filter sheet must paint over diagnostics at every intersecting glyph")
+        work:closeSheet(); frame()
+        local found=0
+        for _,event in ipairs(events) do if event.text=="Background jobs 5 | Completed 130 | Failed 2" then found=found+1 end end
+        assert(found==1,"closing and reopening a modal must retain the complete diagnostics exactly once")
+    end
+    detach(); getTextManager=originalManager
+end)
+
+test("diagnostics wrap within the Atlas header without covering native controls or changing their actions",function()
+    local originalManager=getTextManager
+    local cases={{1920,1080,20,10},{3440,1440,20,10},{1920,1080,32,17},{1280,720,24,13},{640,720,24,13}}
+    local function intersects(a,b)
+        return a.x<b.x+b.width and b.x<a.x+a.width and a.y<b.y+b.height and b.y<a.y+a.height
+    end
+    for _,size in ipairs(cases) do
+        getTextManager=function() return {MeasureStringX=function(_,_,text) return #text*size[4] end,getFontHeight=function() return size[3] end} end
+        for _,symbols in ipairs({false,true}) do
+            for _,widths in ipairs({{220,250},{480,520}}) do
+                local prefs=Settings.defaults(); prefs["map.panelWidth"]=widths[1]; prefs["map.inspectorWidth"]=widths[2]
+                local view={revision=1,status="Source ready",mode="Explore",settings={values=prefs},results={rows={}},
+                    diagnostics={jobs={queued={{},{},{},{},{}},completed=130,failed=2}}}
+                local _,app=workspace(view)
+                local map=element(31,47,size[1],size[2]); map.pinned=true
+                local panel=element(size[1]-562,size[2]-58,552,48); map.buttonPanel=panel
+                local calls=0
+                local close=ISButton:new(504,0,48,48,"Close",map,function() calls=calls+1 end)
+                panel:addChild(close); panel:insertNewLineOfButtons(close)
+                map.symbolsUI=element(size[1]-376,10,366,size[2]-80)
+                map.symbolsUI.isVisible=function() return symbols end
+                local originalLayout=Workspace.layout; Workspace.layout=function() end
+                local detach=UI.attach(map,app); Workspace.layout=originalLayout
+                local work=map.children[1]; work:createChildren(); work.releaseFocus=function() end; work:layout()
+                local native={x=panel.x,y=panel.y,width=panel.width,height=panel.height,onclick=close.onclick}
+                local drawn={}
+                work.drawText=function(_,text,x,y) drawn[#drawn+1]={text=text,x=x,y=y,width=#text*size[4],height=size[3]} end
+                work.header.drawText=function(_,text,x,y) work:drawText(text,work.header.x+x,work.header.y+y) end
+                local function frame()
+                    drawn={}; work:prerender()
+                    if work.header.visible~=false then work.header:render() end
+                    work:render()
+                    assert(panel.x==native.x and panel.y==native.y and panel.width==native.width and panel.height==native.height and close.onclick==native.onclick,"diagnostics cannot move or replace native controls")
+                    assert(map.x==31 and map.y==47 and map.width==size[1] and map.height==size[2] and map.pinned,"diagnostics must preserve map geometry and pin state")
+                end
+                frame(); assert(#drawn==1 and drawn[1].text=="Source ready","disabled diagnostics retain the source and user status")
+                local initialHeaderHeight=work.header.height
+                prefs["performance.diagnostics"]=true; view.revision=2; frame()
+                local text={}
+                local obstacles={panel,work.left,work.right,work.tray}
+                if symbols then obstacles[#obstacles+1]=map.symbolsUI end
+                for _,control in ipairs(work.header.children) do obstacles[#obstacles+1]={x=work.header.x+control.x,y=work.header.y+control.y,width=control.width,height=control.height} end
+                for i=1,#drawn-1 do
+                    local row=drawn[i]; text[#text+1]=row.text
+                    assert(row.x>=work.header.x and row.x+row.width<=work.header.x+work.header.width and row.y>=work.header.y and row.y+row.height<=work.header.y+work.header.height,"every diagnostic glyph must fit inside the painted header")
+                    for _,obstacle in ipairs(obstacles) do assert(not intersects(row,obstacle),"diagnostics must not obstruct native or Atlas controls") end
+                end
+                assert(table.concat(text," ")=="Background jobs 5 | Completed 130 | Failed 2","all independently supplied counts must remain readable without truncation")
+                local diagnosticHeight=work.header.height
+                frame(); assert(work.header.height==diagnosticHeight,"no-op refresh cannot grow the header")
+                view.diagnostics.jobs.completed=987654321; view.diagnostics.jobs.failed=123456789; view.revision=3; frame()
+                text={}; for i=1,#drawn-1 do text[#text+1]=drawn[i].text end
+                assert(table.concat(text," ")=="Background jobs 5 | Completed 987654321 | Failed 123456789","changing counts must reflow without losing the failure count")
+                view.mode="Navigate"; view.revision=4; frame()
+                assert(not work.tray.visible and not work.left.visible and not work.right.visible and #drawn>1,"diagnostics remain available with the navigation tray hidden")
+                map.symbolsUI.currentTool={}; UI.update(app); frame(); assert(#drawn==1,"native note tools retain their uncluttered input area")
+                map.symbolsUI.currentTool=nil; UI.update(app)
+                prefs["performance.diagnostics"]=false; view.revision=5; frame()
+                assert(#drawn==1 and work.header.height==initialHeaderHeight,"disabling diagnostics must restore the ordinary layout")
+                close:forceClick(); assert(calls==1,"native button actions remain usable after diagnostic layout changes")
+                work:setActive(false); frame(); assert(#drawn==0,"Atlas off must not draw diagnostic or status text")
+                detach(); assert(close.onclick==native.onclick and panel.x==size[1]-562 and panel.width==552)
+            end
+        end
+    end
+    getTextManager=originalManager
+end)
 
 test("guidance, route legs, alternatives, and previews share selected distance presentation",function()
     local leg={id="leg-a",fromStopId="origin",toStopId="a",distanceTiles=1609.344,edges={}}

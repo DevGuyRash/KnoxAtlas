@@ -27,11 +27,6 @@ end
 
 do
     local app,bridge=fixture();settle(app)
-    local work=workFor(app);work.active=true;work.width=1280;work.height=720;work.status="Ready"
-    local texts={};work.drawText=function(_,text) texts[#texts+1]=text end
-    work:render();effect("performance.diagnostics","disabled diagnostics draw only workspace status",#texts,1)
-    set(app,"performance.diagnostics",true);texts={};work:render()
-    effect("performance.diagnostics","enabled diagnostics add completed and failed job counters",#texts,2)
     local function processed(preset,ops)
         set(app,"performance.preset",preset);set(app,"performance.maxOps",ops);set(app,"performance.batchMs",2)
         local count=0
@@ -226,23 +221,19 @@ getPlayerMiniMap=function() return nil end
             getZoomF=function(self) return self.zoom end,setZoom=function(self,v) self.zoom=v end,centerOn=function(self,x,y) self.x=x;self.y=y end}
         local detach=UI.attach(map,app);Workspace.layout=original
         local work=map.children[1];work.form=workFor(app).form;work.releaseFocus=function() end
-    for _,name in ipairs({"header","left","right","tray","guidance","list","routeList","search","filterButton","suggestButton","scopeChip","pagePrev","pageNext","pageSelect","allSelect","inspectButton","resultCount","selectionLabel","selectionMore"}) do work[name]=element() end
-    local function controls(widths)
-        local out={}
-        for _,width in ipairs(widths) do local control=element(0,0,width,28); control.atlasWidth=width; control.atlasTitle="Control"; out[#out+1]=control end
-        return out
-    end
-    work.headerButtons=controls({80,80,80,80,78,78,90})
-    work.facetButtons=controls({108,108,108,108,108})
-    work.selectionButtons=controls({164,164,164,164})
-    work.routeTools=controls({70,80,66,85,98,66,66,70})
-    work.guidanceButtons=controls({98,84,84,110}); work.muteButton=work.guidanceButtons[3]
+        work:createChildren()
 
         return app,work,map,detach,bridge
     end
     local function uiSet(app,key,value) set(app,key,value);UI.update(app) end
     local app,work,map,detach,bridge=attachedApp()
     work.active=true
+    local texts={};work.drawText=function(_,text) texts[#texts+1]=text end
+    work.header.drawText=work.drawText
+    work:prerender();work.header:render();work:render();effect("performance.diagnostics","disabled diagnostics draw only workspace status",#texts,1)
+    uiSet(app,"performance.diagnostics",true);texts={};work:prerender();work.header:render();work:render()
+    effect("performance.diagnostics","enabled diagnostics add completed and failed job counters",#texts,2)
+    uiSet(app,"performance.diagnostics",false);work:prerender()
     uiSet(app,"map.orientation","north");map:prerender();map:render()
     effect("map.orientation","north orientation changes the native map projection",map.mapAPI.booleans.Isometric,false)
     uiSet(app,"map.orientation","isometric");map:prerender();map:render()
