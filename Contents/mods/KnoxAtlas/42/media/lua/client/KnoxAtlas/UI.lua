@@ -101,6 +101,12 @@ local function symbolsVisible(map)
     return symbols and symbols.isVisible and symbols:isVisible() or false
 end
 
+local function guidanceRight(work)
+    local right=work.width-12
+    if symbolsVisible(work.map) then right=math.min(right,work.map.symbolsUI:getAbsoluteX()-work:getAbsoluteX()-12) end
+    return right
+end
+
 local function queryFields(view)
     local found={id=true,kind=true,name=true,alias=true,category=true,source=true,map=true,mod=true,region=true,floor=true,evidence=true,
         applicability=true,certainty=true,["observed.age"]=true,["memory.state"]=true,access=true,["route.detour"]=true}
@@ -2653,7 +2659,7 @@ function Workspace:prerender()
     self.searchChanged=false
     local pause=nativePauseBounds(self)
     local previous=self.pauseBounds
-    if self.width~=self.map.width or self.height~=self.map.height or not previous or
+    if self.width~=self.map.width or self.height~=self.map.height or guidanceRight(self)~=self.guidanceRight or not previous or
         pause.left~=previous.left or pause.top~=previous.top or pause.right~=previous.right or pause.bottom~=previous.bottom then
         self:setWidth(self.map.width); self:setHeight(self.map.height); self:layout()
     end
@@ -2687,7 +2693,8 @@ function Workspace:layout()
     if toolActive then self.guidance:setVisible(false) end
     self.header:setX(12); self.header:setWidth(math.min(900,w-reserve-24))
     local pause=nativePauseBounds(self.header)
-    local headerBottom=flowButtons(self.headerButtons,self.header.width-12,110,4,6,12,pause)
+    local modeStart=math.max(110,12+getTextManager():MeasureStringX(UIFont.Small,label("KnoxAtlas"))+6)
+    local headerBottom=flowButtons(self.headerButtons,self.header.width-12,modeStart,4,6,12,pause)
     local searchY=clearPauseRow(pause,12,headerBottom+8,self.header.width-24,self.search.height,8)
     self.search:setWidth(self.header.width-190)
     self.search:setY(searchY); self.filterButton:setX(self.header.width-82); self.filterButton:setY(searchY)
@@ -2715,7 +2722,9 @@ function Workspace:layout()
     local footerHeight=flowButtons(bottomButtons,rw-8,8,0,6)
     for _,tool in ipairs(bottomButtons) do tool:setY(tool.y+self.right.height-48-footerHeight) end
     self.routeList:setY(routeTop); self.routeList:setWidth(rw-16); self.routeList:setHeight(math.max(54,self.right.height-56-footerHeight-routeTop))
-    self.guidance:setWidth(math.min(420,w-24)); self.guidance:setX((w-self.guidance.width)/2); self.guidance:setY(h-252)
+    self.guidanceRight=guidanceRight(self)
+    self.guidance:setWidth(math.min(420,math.max(1,self.guidanceRight-12)))
+    self.guidance:setX(math.min((w-self.guidance.width)/2,self.guidanceRight-self.guidance.width)); self.guidance:setY(h-252)
     self.inspectButton:setY(self.right.height-40)
     if self.sheet then self.sheet:refit() end
     self:autoGenerateJoypadButtonsLists()

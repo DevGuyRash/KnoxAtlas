@@ -1636,10 +1636,147 @@ test("zero native sound handles remain pending with bounded retries and errors s
     detach();getSoundManager=nil
 end)
 
+local function nativeLayoutFont(size)
+    local fonts={
+        [1]={
+            {height=16,advance={3,3,5,7,6,9,8,3,3,3,6,6,3,3,3,4,6,6,6,6,6,6,6,6,6,6,3,3,6,6,6,5,9,7,7,7,8,6,6,8,8,4,3,7,6,10,8,8,7,8,7,6,6,8,7,10,7,6,6,3,4,3,6,4,3,6,7,5,7,6,4,7,7,3,3,6,3,10,7,6,7,7,5,5,4,7,6,9,6,6,5,4,6,4,6},width={3,3,5,9,7,10,9,3,4,4,6,7,3,4,3,5,7,5,7,7,8,6,7,7,7,7,3,3,7,7,7,6,10,9,7,7,8,6,6,8,8,4,5,8,6,10,8,9,7,9,7,6,8,8,9,12,7,8,7,4,6,4,6,6,4,6,7,6,7,7,6,7,7,3,4,7,3,11,7,7,7,7,5,6,6,7,8,11,6,8,6,6,2,5,7}},
+            {height=23,advance={4,4,7,10,8,13,11,4,5,5,8,8,4,5,4,6,8,8,8,8,8,8,8,8,8,8,4,4,8,8,8,7,13,10,10,9,11,8,8,11,11,5,4,10,8,14,12,12,9,12,10,8,8,11,9,14,9,9,8,5,6,5,8,6,5,9,9,7,9,9,5,9,9,4,4,9,4,14,9,9,9,9,6,7,6,9,8,12,8,8,7,6,8,6,8},width={2,3,6,10,8,13,11,3,5,5,8,8,4,5,3,6,9,5,8,9,9,8,8,9,9,9,3,4,8,8,8,7,13,11,9,9,10,7,7,10,10,6,5,9,7,12,10,11,8,11,9,8,9,10,11,15,10,10,9,5,6,4,9,8,4,8,8,7,8,8,7,8,8,3,5,8,3,13,8,9,8,8,6,7,6,8,9,13,9,9,7,6,2,6,8}},
+            {height=26,advance={4,5,7,11,10,15,12,4,5,5,9,10,5,5,5,7,10,10,10,10,10,10,10,10,10,10,5,5,10,10,10,8,15,11,11,11,12,9,9,12,13,6,5,11,9,16,13,13,10,13,11,9,10,13,11,16,11,10,10,5,7,5,10,7,5,10,10,8,10,10,6,10,11,5,5,10,5,16,11,10,10,10,7,8,7,11,9,14,9,9,8,6,9,6,10},width={2,4,6,11,9,14,13,3,5,5,9,9,4,6,4,7,9,6,9,9,10,9,9,10,9,9,4,4,9,9,9,8,14,12,10,10,11,8,8,11,11,6,6,10,8,14,12,13,9,13,10,9,10,11,11,17,11,11,10,5,7,5,9,8,5,9,9,8,9,9,8,9,9,3,6,9,3,15,9,10,9,9,7,8,7,9,10,14,10,10,8,7,3,6,9}},
+        },
+        [3]={
+            {height=26,advance={4,5,7,11,10,15,12,4,5,5,9,10,5,5,5,7,10,10,10,10,10,10,10,10,10,10,5,5,10,10,10,8,15,11,11,11,12,9,9,12,13,6,5,11,9,16,13,13,10,13,11,9,10,13,11,16,11,10,10,5,7,5,10,7,5,10,10,8,10,10,6,10,11,5,5,10,5,16,11,10,10,10,7,8,7,11,9,14,9,9,8,6,9,6,10},width={2,4,6,11,9,14,13,3,5,5,9,9,4,6,4,7,9,6,9,9,10,9,9,10,9,9,4,4,9,9,9,8,14,12,10,10,11,8,8,11,11,6,6,10,8,14,12,13,9,13,10,9,10,11,11,17,11,11,10,5,7,5,9,8,5,9,9,8,9,9,8,9,9,3,6,9,3,15,9,10,9,9,7,8,7,9,10,14,10,10,8,7,3,6,9}},
+            {height=33,advance={5,6,9,14,12,19,16,5,7,7,12,12,6,7,6,8,12,12,12,12,12,12,12,12,12,12,6,6,12,12,12,10,19,14,14,14,16,12,11,16,16,8,6,14,12,20,17,17,13,17,14,12,12,16,13,20,14,13,12,7,8,7,12,9,7,13,13,11,13,12,8,13,14,6,6,13,6,21,14,13,13,13,9,10,9,14,12,18,12,12,10,8,12,8,12},width={2,4,8,14,11,18,16,4,6,6,11,11,5,6,4,9,12,8,12,11,13,11,12,12,12,12,4,5,11,11,11,10,18,15,12,12,14,10,10,14,13,7,7,13,10,17,14,15,11,15,13,11,13,13,15,21,14,14,12,6,9,6,12,10,6,11,12,10,12,12,9,12,11,4,7,12,4,18,11,12,12,12,8,10,9,11,13,18,12,13,10,8,3,8,11}},
+            {height=40,advance={7,7,12,17,15,23,19,6,8,8,14,15,7,8,7,10,15,15,15,15,15,15,15,15,15,15,7,7,15,15,15,12,23,17,17,16,19,14,14,19,20,9,8,17,14,24,21,21,16,21,17,14,15,19,16,25,17,16,15,8,10,8,15,11,8,15,16,13,16,15,10,16,17,7,7,15,7,25,17,16,16,16,11,13,10,17,14,22,14,14,12,10,14,10,15},width={2,5,9,17,14,22,19,4,8,8,14,14,6,8,5,11,14,9,14,14,15,13,14,14,14,14,5,6,14,13,14,12,22,19,15,15,17,12,12,17,16,9,9,16,12,21,17,19,14,19,15,13,15,16,18,26,17,17,15,7,11,7,14,12,8,13,14,12,14,14,12,14,14,5,8,14,4,22,14,15,14,14,10,12,11,14,16,22,15,16,12,10,4,10,14}},
+        },
+        [5]={
+            {height=38,advance={6,7,11,16,14,22,18,6,8,8,13,14,7,8,7,10,14,14,14,14,14,14,14,14,14,14,7,7,14,14,14,11,22,17,16,16,18,14,13,18,19,9,7,16,14,23,20,20,15,20,16,14,14,18,16,24,16,15,14,8,10,8,14,10,8,14,15,12,15,14,9,15,16,7,7,14,7,24,16,15,15,15,11,12,10,16,13,21,14,13,12,9,14,9,14},width={2,5,9,16,13,21,18,4,7,7,13,13,5,7,5,10,13,9,13,13,14,13,13,13,13,13,5,5,13,13,13,12,21,18,14,15,16,11,11,16,15,9,9,15,12,20,16,18,13,18,14,12,14,15,17,24,16,16,14,7,10,7,14,12,7,13,14,11,13,13,11,13,13,4,8,14,4,21,13,14,14,13,10,11,10,13,15,21,14,15,11,9,3,9,13}},
+            {height=45,advance={7,8,13,19,17,26,22,7,9,9,16,17,8,9,8,12,17,17,17,17,17,17,17,17,17,17,8,8,17,17,17,13,26,20,19,19,22,16,16,21,22,11,9,19,16,27,23,23,18,23,19,16,17,22,18,28,19,18,17,10,12,10,17,12,10,17,18,15,18,17,11,18,19,8,8,17,8,28,19,18,18,18,13,14,12,19,16,24,16,16,14,11,16,11,17},width={2,5,10,18,15,25,21,5,8,8,15,15,6,9,5,12,15,10,15,15,17,15,15,16,15,15,5,6,15,15,15,13,25,21,16,17,18,13,13,18,18,10,10,17,13,23,19,21,15,21,17,15,17,18,20,29,19,18,16,8,12,8,16,14,8,15,16,13,16,15,13,16,15,5,9,16,5,25,15,16,16,16,11,13,12,15,17,25,17,17,13,11,4,11,15}},
+            {height=50,advance={8,9,14,21,19,29,24,8,10,10,18,19,9,10,9,13,19,19,19,19,19,19,19,19,19,19,9,9,19,19,19,15,29,22,22,21,24,18,17,24,25,12,10,21,18,30,26,26,20,26,21,18,19,24,21,31,21,20,19,11,13,11,19,14,11,19,20,16,20,19,12,20,21,9,9,19,9,31,21,20,20,20,14,16,13,21,18,27,18,18,16,13,18,13,19},width={2,6,11,21,17,27,24,5,9,9,16,17,7,10,6,13,17,12,17,17,19,16,17,18,17,17,6,7,17,17,17,15,27,23,18,19,20,15,15,21,20,11,11,19,15,26,21,23,17,23,19,16,19,20,22,32,21,20,18,9,13,9,18,15,9,16,17,15,18,17,14,18,17,6,10,17,5,27,17,18,17,18,12,14,13,17,19,28,19,19,15,12,4,12,17}},
+        },
+    }
+    local native=fonts[size]
+    return {MeasureStringX=function(_,font,text)
+        local data=native[font]; local width=0
+        for index=1,#text do width=width+(index==#text and data.width[text:byte(index)-31] or data.advance[text:byte(index)-31]) end
+        return width
+    end,getFontHeight=function(_,font) return native[font].height end}
+end
+
+
+test("native font1 font3 and font5 keep full guidance and title hit areas clear of stock Symbols",function()
+    local originalManager=getTextManager
+    local originalWorld=ISWorldMap_instance
+    local function rectangle(control)
+        return {x=control:getAbsoluteX(),y=control:getAbsoluteY(),width=control.width,height=control.height}
+    end
+    local function intersects(a,b)
+        return a.x<b.x+b.width and b.x<a.x+a.width and a.y<b.y+b.height and b.y<a.y+a.height
+    end
+    local nativeWidths={[1]=288,[3]=368,[5]=464}
+    local nativeHeights={[1]=516,[3]=666,[5]=846}
+    local observed={hud={x=430,y=297,width=420,height=283},symbols={x=806,y=0,width=464,height=846},lowerCell={x=828,y=337,width=44,height=44}}
+    assert(intersects(observed.hud,observed.symbols) and intersects(observed.hud,observed.lowerCell),"the captured font5 baseline covers a lower native symbol cell")
+    for _,fontSize in ipairs({1,3,5}) do
+        local manager=nativeLayoutFont(fontSize);getTextManager=function() return manager end
+        for _,offset in ipairs({{0,0,0,0},{31,47,101,29}}) do
+            for _,shown in ipairs({false,true}) do
+                local prefs=Settings.defaults();prefs["navigation.maneuverSize"]="extra_large";prefs["performance.diagnostics"]=true
+                local scope={kind="entity"}
+                local view={revision=1,mode="Navigate",settings={values=prefs},results={rows={}},effectiveQueryScope=scope,
+                    plan={stops={{id="home"}}},execution={status="paused",reached={}},guidance={warning="Guidance paused. Resume after reviewing the route."},
+                    capabilities={guidanceSound=true},diagnostics={jobs={queued={{},{},{},{},{},{},{}},completed=8,failed=0}}}
+                local _,app=workspace(view)
+                local map=element(offset[1],offset[2],1280,720);map.pinned=true;map.parent=element(offset[3],offset[4])
+                local symbols=element(806,0,nativeWidths[fontSize],nativeHeights[fontSize]);symbols.parent=map;symbols.isVisible=function() return shown end;map.symbolsUI=symbols
+                local originalLayout=Workspace.layout;Workspace.layout=function() end
+                local detach=UI.attach(map,app);Workspace.layout=originalLayout
+                local work=map.children[1];work:createChildren();work.releaseFocus=function() end
+                work.search:setText("FreshAlpha");work.lastObservedText="FreshAlpha";work.search:focus();work.keyboardControl=work.search
+                local callbacks={};for index,control in ipairs(work.headerButtons) do callbacks[index]=control.onclick end
+                local body
+                for _,size in ipairs({{1280,720},{1920,1080},{3440,1440},{1280,720}}) do
+                    fixtureScreenWidth,fixtureScreenHeight=size[1],size[2]
+                    map:setWidth(size[1]);map:setHeight(size[2]);symbols:setX(size[1]-10-symbols.width);symbols:setY(symbols.height>size[2] and 0 or 10)
+                    work:prerender();body=work.guidance.atlasGuidanceBody
+                    local hud=rectangle(work.guidance);local palette=rectangle(symbols)
+                    assert(work.guidance.visible and hud.width==420 and hud.x>=work:getAbsoluteX()+12 and hud.x+hud.width<=work:getAbsoluteX()+work.width-12,"full guidance must retain its width and fit inside the native map")
+                    if shown then assert(hud.x+hud.width<=palette.x-12 and not intersects(hud,palette),"the complete guidance panel and footer must clear every native Symbols hit area")
+                    else assert(work.guidance.x==(work.width-420)/2,"closing Symbols must retain the centered full HUD") end
+                    local expectedCentered=(work.width-420)/2
+                    if not shown or expectedCentered+420<=symbols.x-12 then assert(work.guidance.x==expectedCentered,"layouts with sufficient space must keep their existing centered HUD") end
+                    local title={x=work.header:getAbsoluteX()+12,y=work.header:getAbsoluteY()+4,width=manager:MeasureStringX(UIFont.Small,"KnoxAtlas"),height=manager:getFontHeight(UIFont.Small)}
+                    for index,control in ipairs(work.headerButtons) do
+                        assert(not intersects(title,rectangle(control)),"the measured KnoxAtlas title must keep a separate hit area from every mode button")
+                        assert(control.onclick==callbacks[index] and control.tooltip==control.atlasTitle,"layout must retain the existing tab callback and full tooltip")
+                        assert(manager:MeasureStringX(UIFont.Small,control.title)<=control.width-12,"intentional mode truncation must remain inside its existing control")
+                    end
+                    if fontSize~=5 then assert(work.headerButtons[1].x==110,"font1 and font3 must retain the existing first mode offset") end
+                    assert(work.guidance.y>=work.header.y+work.header.height+8 and work.guidance.y+work.guidance.height<=work.height-140,"full guidance must retain its header clearance and bottom anchoring")
+                    for _,control in ipairs(work.guidanceButtons) do
+                        assert(control.y>=body.y+body.height and control.y+control.height<=work.guidance.height-8,"footer actions must remain outside the scroll text viewport")
+                        assert(control.x>=10 and control.x+control.width<=work.guidance.width-10 and manager:MeasureStringX(UIFont.Small,control.title)<=control.width-12,"each guidance action must fit with its full native font label")
+                    end
+                    for _,row in ipairs(work.guidance.atlasGuidanceRows) do assert(manager:MeasureStringX(row.font,row.text)<=work.guidance.width-104,"all guidance text must wrap inside its measured text width") end
+                    body:setYScroll(math.max(body.height-body:getScrollHeight(),-20))
+                    local scroll=body:getYScroll();local priorBody=body
+                    work:prerender();work:layout();work:sync()
+                    assert(work.guidance.atlasGuidanceBody==priorBody and body:getYScroll()==scroll,"no-op refresh must retain the same text body and reading position")
+                    assert(work.search:getText()=="FreshAlpha" and work.search.focused and work.keyboardControl==work.search and view.effectiveQueryScope==scope and map.pinned,"layout and resize must preserve query, focus, scope and native pin")
+                    assert(map.x==offset[1] and map.y==offset[2] and map.parent.x==offset[3] and map.parent.y==offset[4] and symbols.width==nativeWidths[fontSize] and symbols.height==nativeHeights[fontSize] and symbols.x==size[1]-10-symbols.width,"Atlas layout must never mutate native map or Symbols geometry")
+                    if fontSize==5 and shown and offset[1]==0 and offset[3]==0 and size[1]==1280 then
+                        assert(work.guidance.x==374 and work.guidance.width==420 and work.guidance.y==297 and work.guidance.height==283 and body.height==165 and body:getScrollHeight()==398,"the captured font5 geometry must preserve its complete measured text and footer while moving left of Symbols")
+                        assert(not intersects(hud,observed.lowerCell),"the previously covered lower native symbol cell must be entirely free")
+                    end
+                    symbols.currentTool={};work:layout();work:sync();assert(not work.guidance.visible and not work.header.visible,"native tool activation must hide Atlas controls")
+                    symbols.currentTool=nil;work:layout();work:sync();assert(work.guidance.visible and work.header.visible and work.guidance.atlasGuidanceBody==body and body:getYScroll()==scroll,"returning from a native tool must restore the retained HUD and reading position")
+                end
+                local priorX=work.guidance.x
+                symbols:setX(symbols.x-50);work:prerender()
+                if shown and fontSize==5 then assert(work.guidance.x==priorX-50,"moving the actual native palette without resizing the map must refit the HUD") end
+                work.headerButtons[1]:forceClick();assert(app.action.type=="setMode" and app.action.mode=="Explore","the measured title gap must preserve the existing mode action")
+                detach()
+            end
+        end
+    end
+    fixtureScreenWidth,fixtureScreenHeight=1280,720
+    getTextManager,ISWorldMap_instance=originalManager,originalWorld
+end)
+
+test("compact guidance retains native viewport anchoring and footer geometry at font1 font3 and font5",function()
+    local originalManager,originalWorld=getTextManager,ISWorldMap_instance
+    local originalWidth,originalHeight,originalLeft,originalTop=getPlayerScreenWidth,getPlayerScreenHeight,getPlayerScreenLeft,getPlayerScreenTop
+    ISWorldMap_instance=nil
+    local managed={};Element.addToUIManager=function(self) managed[self]=true end;Element.removeFromUIManager=function(self) managed[self]=nil end
+    Events={OnKeyPressed={Add=function() end,Remove=function() end}}
+    local width,height=1280,720
+    getPlayerScreenWidth=function() return width end;getPlayerScreenHeight=function() return height end
+    getPlayerScreenLeft=function() return 31 end;getPlayerScreenTop=function() return 47 end
+    for _,fontSize in ipairs({1,3,5}) do
+        local manager=nativeLayoutFont(fontSize);getTextManager=function() return manager end
+        local prefs=Settings.defaults();prefs["navigation.maneuverSize"]="extra_large"
+        local view={revision=1,settings={values=prefs},plan={stops={{id="home"}}},execution={status="paused",reached={}},guidance={warning="Guidance paused. Resume after reviewing the route."},capabilities={guidanceSound=true}}
+        local _,app=workspace(view);local detach=UI.install(app);local panel;for value in pairs(managed) do panel=value end
+        for _,size in ipairs({{1280,720},{1920,1080},{3440,1440},{1280,720}}) do
+            width,height=size[1],size[2];UI.update(app)
+            local body=panel.atlasGuidanceBody
+            assert(panel.visible and panel.width==440 and panel.x==31+(width-440)/2 and panel.y==59 and panel.height<=height-24,"compact guidance must retain native viewport and parent offsets at every font")
+            for _,control in ipairs(panel.children) do
+                if control~=body then assert(control.x>=10 and control.x+control.width<=panel.width-10 and control.y>=body.y+body.height and control.y+control.height<=panel.height-8,"compact guidance must keep every footer hit area separate from the complete text body") end
+            end
+            local scroll=math.max(body.height-body:getScrollHeight(),-20);body:setYScroll(scroll);UI.update(app)
+            assert(panel.atlasGuidanceBody==body and body:getYScroll()==scroll,"compact no-op refresh must retain the same text and scroll state")
+        end
+        detach();local remaining=0;for _ in pairs(managed) do remaining=remaining+1 end
+        assert(remaining==0,"the compact guidance check must release its root panel")
+    end
+    getTextManager,ISWorldMap_instance=originalManager,originalWorld
+    getPlayerScreenWidth,getPlayerScreenHeight,getPlayerScreenLeft,getPlayerScreenTop=originalWidth,originalHeight,originalLeft,originalTop
+end)
+
 test("visible native symbols reserve space before a drawing tool is selected",function()
     local view={mode="Explore",settings={values=Settings.defaults()},inspector={entity={id="item:Base.Nails",name="Nails",kind="item"}}}
     local work=renderableWorkspace(view); local visible=true
-    work.map.symbolsUI={width=180,isVisible=function() return visible end}
+    work.map.symbolsUI=element(1090,10,180,516);work.map.symbolsUI.isVisible=function() return visible end
     work:sync()
     assert(work.right.x+work.right.width<=1280-180-20,"the inspector must end before the visible native palette")
     assert(work.header.visible and work.left.visible and work.right.visible,"a visible palette alone must preserve Atlas browsing controls")
