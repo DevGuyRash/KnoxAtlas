@@ -559,7 +559,8 @@ def launch_owned(args, state, manifest, admission, cancellation):
         cleanup(process, "game", verify_game)
         cleanup(xvfb, "xvfb", verify_display)
         try:
-            authority.unlink(missing_ok=True)
+            if not result.get("cleanup_errors") and all(child is None or child.poll() is not None for child in (process, xvfb)):
+                authority.unlink(missing_ok=True)
         except OSError as failure:
             result.setdefault("cleanup_errors", []).append("authority: " + str(failure))
         if cancellation["signal"] is not None:

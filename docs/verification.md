@@ -161,3 +161,7 @@ python3 tools/probe.py stop --state ~/.local/state/app-verification/KnoxAtlas/at
 ```
 
 The stop command checks process identity, launch time, role, main class, and the exact disposable cache argument before signaling. It refuses mismatched records. Wait for owned processes to exit and stop the isolated display. Preserve redacted logs, screenshots, hashes, settings, and outcome summaries outside Git. Remove generated test credentials and disposable worlds when the investigation no longer needs them.
+
+## Run finite scenario workflows
+
+The [finite scenario runner](https://github.com/DevGuyRash/KnoxAtlas/blob/prd-completion/tests/live/README.md) composes the existing foreground driver, normal input journals, native Quit, and independent closed readback for bounded T01, T14, and T18 workflows. It emits incomplete completion receipts. MP remains blocked. T14 emits no memory requirement satisfaction without independent native container and synchronization evidence. Real game verification remains required.

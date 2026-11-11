@@ -449,6 +449,34 @@ test("uncached and unvalidated cards name declared domains without inventing val
     end
 end)
 
+test("a disabled unchecked installed source never claims a retained revision",function()
+    local bridge=bridgeFixture({})
+    bridge.maps={"fixture-map"};bridge.wallMs=10000000
+    installSource(bridge,"FixturePack","fixture_pack",{}, {})
+    local manifest=assert(Json.decode(bridge.files[manifestFile]))
+    manifest.datasetVersion="installed-2024";manifest.effectiveDate="2024-03-21"
+    manifest.domains={"references","labels"}
+    bridge.files[manifestFile]=assert(Json.encode(manifest))
+    local public=store(fixtureIO(),{id="src09-empty-public"})
+    local state=world({bridge=bridge,publicStore=public})
+    for _,phase in ipairs({"before-check","after-disabled-check"}) do
+        if phase=="after-disabled-check" then
+            action(state.app,{type="refreshSources",sourceIds={"fixture_pack"},revalidate=true});settle(state.app)
+        end
+        local work,text,row=card(state,"unchecked-disabled-"..phase)
+        equal(row.stale,true);equal(row.status,"disabled");equal(row.enabled,false)
+        equal(row.previousSnapshot,nil);equal(row.retainedSnapshot,nil)
+        equal(row.coverage,nil);equal(row.contentHash,nil);equal(row.checkedAtMs,nil)
+        equal(state.app.packCache.fixture_pack,nil);equal(state.app.packPartitions.fixture_pack,nil)
+        equal(field(work,"enabled").value,false)
+        containsText(text,"Data revision installed-2024");containsText(text,"Dataset date 2024-03-21")
+        containsText(text,"Coverage No validated coverage metadata is available.")
+        containsText(text,"Declared domains references, labels")
+        lacksText(text,"Retained data revision");lacksText(text,"Previous snapshot revision")
+        lacksText(text,"Retained snapshot coverage");lacksText(text,"Hours since successful check")
+    end
+end)
+
 test("disabled, domain and region restrictions remain accepted independently of historical coverage",function()
     for index,policy in ipairs({{enabled=false},{domains=Json.array(),regions=Json.array()},
         {domains={"references"},regions={"north"},precedence="fallback"}}) do

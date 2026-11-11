@@ -1,4 +1,5 @@
 local Json=require "KnoxAtlas/Json"
+local Subject=require "AtlasVerifySubject"
 local last=0
 local failureSeen
 local Scheduler=require "KnoxAtlas/Scheduler"
@@ -137,7 +138,9 @@ local function snapshot()
         if #memory>=32 then break end
         memory[#memory+1]={id=record.id,kind=record.kind,name=record.name,properties=record.properties,claims=record.claims}
     end
-    return {initialized=true,version=KnoxAtlas.version,revision=view.revision,status=view.status,
+    return {initialized=true,capturedAtMs=getTimestampMs(),subject=Subject.capture(),storageScope=app.storage.scopeText,
+        privateState={settings={values=app.prefs.world},waypoints={records=app.waypoints},annotations={values=app.annotations},
+            library={plans=app.library},searches={values=app.searches},collections={values=app.collections},draft={plan=app.plan,dirty=app.planDirty}},version=KnoxAtlas.version,revision=view.revision,status=view.status,
         mode=view.mode,clock=view.clock,scope=app.scope,position=view.map.position,vehicle=app.telemetry and app.telemetry.vehicle,
         fps=type(getAverageFPS)=="function" and getAverageFPS() or nil,
         catalog={entityCount=Catalog.count(app.catalog),coverage=app.catalog.coverage,resources=app.catalog.resources,textComplete=app.catalog.postings.text and app.catalog.postings.text.complete},

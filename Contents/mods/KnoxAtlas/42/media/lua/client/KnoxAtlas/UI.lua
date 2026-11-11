@@ -1234,7 +1234,7 @@ function Workspace:editSource(source)
         local declared=metadata.accessStatus=="approved" and type(metadata.manifest)=="table" and metadata.manifest.domains
         if type(declared)=="table" and #declared>0 then coverage[#coverage+1]=label("Declared domains").." "..table.concat(declared,", ") end
     end
-    local revisionLabel=(retained or not previous and source.stale) and "Retained data revision" or "Data revision"
+    local revisionLabel=retained and "Retained data revision" or "Data revision"
     local coverageLabel=metadata.contentHash and "Retained snapshot coverage" or "Coverage"
     local description=configuredSourceText(source).."\n"..clean(source.description)
     if retained then

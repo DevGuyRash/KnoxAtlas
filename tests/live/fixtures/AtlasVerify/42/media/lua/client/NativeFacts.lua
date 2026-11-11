@@ -1,4 +1,5 @@
 local Json=require "KnoxAtlas/Json"
+local Subject=require "AtlasVerifySubject"
 local pending,finished,lastUI
 
 local function call(object,name,...)
@@ -48,7 +49,7 @@ local function acquire()
     return coroutine.create(function()
         local player=getSpecificPlayer(0)
         local position=player and {x=player:getX(),y=player:getY(),z=player:getZ()}
-        local report={schema=1,gameVersion=getCore():getVersion(),capturedAtMs=getTimestampMs(),
+        local report={schema=1,subject=Subject.capture(),gameVersion=getCore():getVersion(),capturedAtMs=getTimestampMs(),
             lotDirectories=values(getLotDirectories(),1024),gridLotDirectories=values(call(grid,"getLotDirectories"),1024),
             position=position,zoneCount=size(zones),buildingCount=size(call(grid,"getBuildings")),
             bounds={minX=call(grid,"getMinX"),minY=call(grid,"getMinY"),maxX=call(grid,"getMaxX"),maxY=call(grid,"getMaxY")},
