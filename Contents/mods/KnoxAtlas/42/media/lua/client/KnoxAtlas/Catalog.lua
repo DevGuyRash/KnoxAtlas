@@ -1047,7 +1047,7 @@ function Catalog.buildJob(partitions, previous, options)
         local signatureText=table.concat(sigParts,"\n")
         local signature=intern("catalog:3:"..#signatureText..":"..Json.checksum(signatureText..configuration),strings)
         job.signature=signature
-        if previous and previous.signature==signature and not previous.coverage.textIndexing then return previous end
+        if previous and previous.signature==signature and not previous.coverage.textIndexing then result=previous;return true end
         local out={revision=(previous and previous.revision or 0)+1,signature=signature,indexSignature=signature..":indexed",entitiesById={},recordSources={},sourceOwners={},idSource=RecordIds.array({}),foldedIds={},idAliases={},identityMaxBytes=0,
             postings={facets={},text={grams={{},{},{}},fallbackIds={},complete=true,chunkSize=64,maxValues=limits.textValues,maxBytes=limits.textBytes}},
             spatial={cellSize=128,cells={},pointsById={},maps={},floors={}},relationSources={},missingEndpoints={},

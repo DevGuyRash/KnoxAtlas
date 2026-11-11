@@ -34,6 +34,12 @@ local first=finish(bridge:catalogJob())
 local catalog=finish(Catalog.buildJob({first}))
 local unchanged=finish(bridge:catalogJob())
 assert(first.signature==unchanged.signature,"equal effective inputs have a stable fingerprint")
+local unchangedJob=Catalog.buildJob({unchanged},catalog)
+assert(finish(unchangedJob)==catalog,"an unchanged successful build returns its existing catalog")
+assert(Catalog.resolve(catalog,"item:Contract.Mutable").properties.weight==1,"unchanged publication retains the native definition")
+local completedUnchanged=unchangedJob.step(1)
+assert(completedUnchanged.done and completedUnchanged.result==catalog and not completedUnchanged.error,
+    "reading an already completed unchanged build retains its usable result")
 weight=7
 local second=finish(bridge:catalogJob())
 assert(first.signature~=second.signature,"a value change invalidates the same active mod and map IDs")
