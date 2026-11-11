@@ -106,6 +106,49 @@ function Data.root(store,index)
     return Data.number(chunk,((index-1)%64)*4+1)
 end
 
+function Data.freezeRecordNodes(store,pulse)
+    local columns,nodes={},{},{}
+    local parts,offsets,first,bytes={}, {Data.ordinal(0)},1,0
+    local function flush(last)
+        if #parts==0 then return end
+        columns[#columns+1]={first=first,last=last,data=table.concat(parts),offsets=table.concat(offsets)}
+        parts,offsets,bytes={},{Data.ordinal(0)},0
+        if pulse then pulse() end
+    end
+    for id,node in ipairs(store.nodes) do
+        if #node>65536 then
+            flush(id-1)
+            nodes[id]=node
+        else
+            if #parts>=64 or bytes+#node>65536 then flush(id-1) end
+            if #parts==0 then first=id end
+            parts[#parts+1]=node;bytes=bytes+#node;offsets[#offsets+1]=Data.ordinal(bytes)
+        end
+        if pulse then pulse() end
+    end
+    flush(#store.nodes)
+    store.nodes,store.nodeColumns=nodes,columns
+    return store
+end
+
+local function nodeData(store,id,pulse)
+    local columns=store.nodeColumns
+    if columns then
+        local low,high=1,#columns
+        while low<=high do
+            local middle=math.floor((low+high)/2)
+            if columns[middle].last<id then low=middle+1 else high=middle-1 end
+            if pulse then pulse() end
+        end
+        local column=columns[low]
+        if column and id>=column.first and id<=column.last then
+            local offset=(id-column.first)*4+1
+            return column.data,Data.number(column.offsets,offset)+1,Data.number(column.offsets,offset+4)
+        end
+    end
+    return store.nodes[id],1
+end
+
 function Data.endpoint(store,index,field)
     local chunk=store[field][math.floor((index-1)/64)+1]
     local reference=Data.number(chunk,((index-1)%64)*4+1)
@@ -115,15 +158,7 @@ end
 function Data.field(store,reference,field,pulse)
     if not reference or reference%2==0 then return nil end
     local id=(reference-1)/2
-    local node,first=store.nodes[id],1
-    if store.nodeColumns then
-        for _,column in ipairs(store.nodeColumns) do
-            if id>=column.first and id<=column.last then
-                node=column.data;first=Data.number(column.offsets,(id-column.first)*4+1)+1;break
-            end
-            if pulse then pulse() end
-        end
-    end
+    local node,first=nodeData(store,id,pulse)
     if type(node)~="string" then JobBoundary.fail("Invalid compact catalog node") end
     local keys=store.schemas[Data.number(node,first)]
     if type(keys)~="table" then JobBoundary.fail("Invalid compact catalog schema") end
@@ -151,18 +186,7 @@ function Data.reader(store,maximum,pulse)
         local id=(reference-1)/2
         if cache[id] then return cache[id] end
         if depth>24 then JobBoundary.fail("Compact catalog nesting exceeds its supported range") end
-        local node,first,last=store.nodes[id],1,nil
-        if store.nodeColumns then
-            for _,column in ipairs(store.nodeColumns) do
-                if id>=column.first and id<=column.last then
-                    local offset=(id-column.first)*4+1
-                    node=column.data
-                    first=Data.number(column.offsets,offset)+1
-                    last=Data.number(column.offsets,offset+4)
-                    break
-                end
-            end
-        end
+        local node,first,last=nodeData(store,id,pulse)
         if type(node)~="string" then JobBoundary.fail("Invalid compact catalog node") end
         local schema=Data.number(node,first)
         local keys=store.schemas[schema]

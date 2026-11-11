@@ -1224,11 +1224,17 @@ function Workspace:editSource(source)
     if configured then domains=config.domains else domains=source.enabledDomains or source.domains or source.availableDomains or source.manifest and source.manifest.domains end
     local domainMode=domains==nil and "all" or #domains==0 and "none" or "selected"
     local contribution=configured and configured.precedence or source.precedence or "supplementary"
-    local retained=source.retainedSnapshot;local metadata=retained or source
+    local previous=source.previousSnapshot
+    local retained=not previous and source.retainedSnapshot;local metadata=retained or previous and (source.rejectedSource or source) or source
     local coverage={}
     for key,value in pairs(metadata.coverage or {}) do coverage[#coverage+1]=key.." "..describe(value) end
     table.sort(coverage)
-    local revisionLabel=(retained or source.stale) and "Retained data revision" or "Data revision"
+    if #coverage==0 then
+        coverage[1]=label("No validated coverage metadata is available.")
+        local declared=metadata.accessStatus=="approved" and type(metadata.manifest)=="table" and metadata.manifest.domains
+        if type(declared)=="table" and #declared>0 then coverage[#coverage+1]=label("Declared domains").." "..table.concat(declared,", ") end
+    end
+    local revisionLabel=(retained or not previous and source.stale) and "Retained data revision" or "Data revision"
     local coverageLabel=metadata.contentHash and "Retained snapshot coverage" or "Coverage"
     local description=configuredSourceText(source).."\n"..clean(source.description)
     if retained then
@@ -1244,6 +1250,20 @@ function Workspace:editSource(source)
         description=description.."\n"..label("Installed manifest revision").." "..clean(source.manifest.datasetVersion).."\n"..label("Installed manifest dataset date").." "..clean(source.manifest.effectiveDate)
     end
     if metadata.checkedAtMs then description=description.."\n"..label(retained and "Hours since retained snapshot check" or "Hours since successful check").." "..string.format("%.1f",math.max(0,getTimestampMs()-metadata.checkedAtMs)/3600000) end
+    if previous then
+        local coverage={}
+        for key,value in pairs(previous.coverage or {}) do coverage[#coverage+1]=key.." "..describe(value) end
+        table.sort(coverage)
+        if #coverage==0 then coverage[1]=label("No validated coverage metadata is available.") end
+        description=description.."\n"..label("The previous validated snapshot is shown for inspection while this check is pending. It does not establish current contributions.")
+        for _,field in ipairs({{"lineageId","Previous snapshot lineage"},{"license","Previous snapshot license"},{"attribution","Previous snapshot attribution"},
+            {"datasetVersion","Previous snapshot revision"},{"datasetDate","Previous snapshot dataset date"},{"contentHash","Previous snapshot content hash"}}) do
+            description=description.."\n"..label(field[2]).." "..clean(previous[field[1]])
+        end
+        description=description.."\n"..label("Previous snapshot coverage").." "..table.concat(coverage,", ")
+        if previous.checkedAtMs then description=description.."\n"..label("Hours since previous snapshot check").." "..string.format("%.1f",math.max(0,getTimestampMs()-previous.checkedAtMs)/3600000) end
+        if previous.lastAttemptAtMs then description=description.."\n"..label("Hours since previous snapshot attempt").." "..string.format("%.1f",math.max(0,getTimestampMs()-previous.lastAttemptAtMs)/3600000) end
+    end
     if source.localData then description=description.."\n"..label("Bundled game facts load with the mod. They describe possible vanilla sources; server changes and current contents remain unknown.") end
     self:form(source.name or id,{{key="enabled",label="Use this source",value=enabled,options={{label="Enabled",value=true},{label="Disabled",value=false}}},
         {key="domainMode",label="Allowed domain policy",value=domainMode,options={{label="All domains",value="all"},{label="Selected domains",value="selected"},{label="No domains",value="none"}}},

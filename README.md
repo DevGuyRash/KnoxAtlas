@@ -2,7 +2,7 @@
 
 KnoxAtlas adds search, route planning, navigation, and private exploration memory to Project Zomboid's native map. It is a standalone client Lua mod targeting 42.22.2 Stable. Players use the game's normal mod system. There is no LuaBuddy dependency, Java agent, companion service, or required navigation or tracking mod.
 
-The package is a development build with incomplete release qualification. The original specification is preserved unchanged in [PRD.md](PRD.md). The user's later [approved scope](docs/approved-scope.md) permits ordinary multiplayer server activation and passive Workshop snapshot packs. Executable production Lua lives only in the client directory. The shared directory contains translations.
+The package is a development build with incomplete release qualification. The [changelog](CHANGELOG.md) records its current development scope. The original specification is preserved unchanged in [PRD.md](PRD.md). The user's later [approved scope](docs/approved-scope.md) permits ordinary multiplayer server activation and passive Workshop snapshot packs. Executable production Lua lives only in the client directory. The shared directory contains translations.
 
 ## Use the atlas
 

@@ -268,7 +268,10 @@ function Catalog.recordBuilder(sourceId,lineageId,pulse)
     local function finish(signature)
         if complete then JobBoundary.fail("Owned record builder is already complete") end
         complete=true
-        local store=Data.owned(codec.store)
+        local store=codec.store
+        codec,strings=nil,nil
+        Data.freezeRecordNodes(store,pulse)
+        Data.owned(store)
         local read=Data.reader(store,256)
         local function value(index,pulse)
             return pulse and Data.reader(store,256,pulse)(index) or read(index)
@@ -278,7 +281,6 @@ function Catalog.recordBuilder(sourceId,lineageId,pulse)
             idAt=function(index) return ids[index] end,indexOf=function(id) return lookup[id] end,
             has=function(id) return lookup[id]~=nil end,resolve=function(id,_,pulse) local index=lookup[id];return index and value(index,pulse) or nil end,
             resolveAt=function(index,_,_,pulse) return value(index,pulse) end})
-        codec,strings=nil,nil
         return source
     end
     return {add=add,finish=finish,count=function() return #ids end}

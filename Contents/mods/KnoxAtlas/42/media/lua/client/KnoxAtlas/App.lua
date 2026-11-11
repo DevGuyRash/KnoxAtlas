@@ -1217,6 +1217,7 @@ function App:refreshSources(reason,selectedSourceIds)
         for _,source in ipairs(self.sources) do
             source.localData=embedded[source.id] or false
             source.enabled=enabled[source.id]==true
+            source.retentionRevoked=discovery.revoked[source.id]~=nil
             if source.accessStatus=="approved" then source.status=source.enabled and "loading" or "disabled" end
         end
         local policy={enabled=enabled,config=config,checks=checks,
@@ -2185,6 +2186,21 @@ function App:publish()
         for key,value in pairs(source) do row[key]=value end
         row.configuredPolicy=previous.value;row.configuredPolicyError=previous.error
         row.policyPending=self.sourceLoading==true
+        if row.policyPending then
+            if not source.rejectedSource and source.accessStatus=="approved" and type(source.manifest)=="table" then
+                for _,key in ipairs({"lineageId","datasetVersion","attribution","license"}) do row[key]=source.manifest[key] end
+                row.datasetDate=source.manifest.effectiveDate
+            end
+            for _,key in ipairs({"coverage","contentHash","checkedAtMs","lastAttemptAtMs","recordCount","relationCount","roadCount"}) do row[key]=nil end
+        end
+        local partition=self.sourceLoading and not source.retentionRevoked and self.packCache[source.id]
+        local manifest=type(partition)=="table" and partition.manifest
+        if manifest and partition.validated==true and type(manifest)=="table" and manifest.providerId==source.id
+            and manifest.accessStatus=="approved" and type(manifest.cache)=="table" and manifest.cache.retentionAllowed==true then
+            row.previousSnapshot={datasetDate=manifest.effectiveDate,coverage=copy(partition.coverage),contentHash=partition.signature,
+                checkedAtMs=partition.checkedAtMs,lastAttemptAtMs=partition.lastAttemptAtMs}
+            for _,key in ipairs({"lineageId","datasetVersion","attribution","license"}) do row.previousSnapshot[key]=manifest[key] end
+        end
         sources[#sources+1]=row
     end
     self.sourcePolicyViews=policyViews
@@ -3014,6 +3030,11 @@ function App:dispatch(action)
             if not self.packCache[source.id] then
                 if source.rejectedSource then source=source.rejectedSource; self.sources[i]=source end
                 source.retainedSnapshot=nil
+                for _,key in ipairs({"coverage","contentHash","checkedAtMs","lastAttemptAtMs","recordCount","relationCount","roadCount"}) do source[key]=nil end
+                if source.accessStatus=="approved" and type(source.manifest)=="table" then
+                    for _,key in ipairs({"lineageId","datasetVersion","attribution","license"}) do source[key]=source.manifest[key] end
+                    source.datasetDate=source.manifest.effectiveDate
+                end
             end
             if source.accessStatus=="approved" and (not action.sourceId or source.id==action.sourceId or source.status=="loading") then
                 source.status=not source.enabled and "disabled" or self.packCache[source.id] and "cached" or "cleared"

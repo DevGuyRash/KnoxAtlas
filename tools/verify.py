@@ -23,7 +23,7 @@ def input_hashes():
     for directory in (ROOT / "tools", ROOT / "tests"):
         paths.update(path for path in directory.rglob("*") if path.suffix in {".py", ".lua", ".java", ".json", ".c", ".h", ".sh"})
     paths.update((ROOT / "docs").glob("*.md"))
-    paths.update(ROOT / name for name in ("README.md", "PRD.md", "preview.png", "LICENSE", "workshop.txt", "NOTICE.md", ".audit/decisions.tsv") if (ROOT / name).is_file())
+    paths.update(ROOT / name for name in ("README.md", "CHANGELOG.md", "PRD.md", "preview.png", "LICENSE", "workshop.txt", "NOTICE.md", ".audit/decisions.tsv") if (ROOT / name).is_file())
     return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(paths)}
 
