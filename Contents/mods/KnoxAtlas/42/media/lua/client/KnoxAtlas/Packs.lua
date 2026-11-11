@@ -109,12 +109,18 @@ function Packs.discoverJob(activeMods,readModFile,build)
                     local id=object(m) and type(m.providerId)=="string" and m.providerId or "invalid:"..modId..":"..ci
                     if seen[id] then ok=nil; reason="Duplicate provider identity in active packs"; category="quarantined" end
                     seen[id]=true
+                    local descriptor=object(m) and m or {}
                     if not ok and sourceId(id) then
-                        if category=="revoked" then revoked[id]=reason else quarantined[id]=reason end
+                        if category=="revoked" or descriptor.accessStatus~="approved" or not object(descriptor.cache) or descriptor.cache.retentionAllowed~=true
+                            or not text(descriptor.attribution,2048) or not text(descriptor.license,2048) then revoked[id]=reason else quarantined[id]=reason end
                     end
                     ledger[#ledger+1]={id=id,modId=modId,name=object(m) and (m.name or id) or modId,
                         accessStatus=ok and "approved" or "blocked",status=ok and "available" or "invalid",reason=reason,enabled=false,
-                        manifest=m,datasetDate=object(m) and m.effectiveDate or nil}
+                        manifest=m,lineageId=text(descriptor.lineageId) and descriptor.lineageId or nil,
+                        datasetVersion=text(descriptor.datasetVersion,2048) and descriptor.datasetVersion or nil,
+                        attribution=text(descriptor.attribution,2048) and descriptor.attribution or nil,
+                        license=text(descriptor.license,2048) and descriptor.license or nil,
+                        datasetDate=text(descriptor.effectiveDate,2048) and descriptor.effectiveDate or nil}
                     if ok then
                         m=copy(m,pulse); m.modId=modId; m.sourceId=id
                         local encoder=Json.encodeJob(m,{maxBytes=131072,maxNodes=8192})
@@ -466,13 +472,16 @@ function Packs.refreshJob(manifests,previous,policy)
             if sourceId(id) and object(m) and m.providerId==id and object(m.cache) and m.cache.retentionAllowed==true
                 and m.accessStatus=="approved" and not contains(policy.revoked,id) then
                 cache[id]=builtinSnapshot(policy,m,partition) and cacheDescriptor(partition,pulse) or copy(partition,pulse)
-                if not listed[id] and not contains(policy.quarantined,id) then candidates[#candidates+1]=m end
+                if not listed[id] then candidates[#candidates+1]=m end
             end
             if contains(policy.revoked,id) then checks[id]=nil end
         end
         local seen={}
         for mi,m in ipairs(candidates) do
             local id=m.providerId; local config=policy.config and policy.config[id] or {}
+            local rejected=(policy.quarantined or {})[id]
+            local old=cache[id]
+            if rejected and old then m=old.manifest end
             local effective,policyError=SourcePolicy.effective(config,policy.globalPrecedence)
             local enabled=policy.enabled==true and config.enabled==true or type(policy.enabled)=="table" and policy.enabled[id]==true
             if policy.enabled==nil then enabled=config.enabled==true end
@@ -485,7 +494,7 @@ function Packs.refreshJob(manifests,previous,policy)
                 if cache[id]~=nil or checks[id]~=nil then cacheChanges[id]=true end
                 cache[id]=nil; checks[id]=nil
             end
-            local old=cache[id]
+            old=cache[id]
             local entry={id=id,name=m.name or id,enabled=enabled,status=enabled and (old and "cached" or "not_loaded") or "disabled",accessStatus=valid and "approved" or "blocked",
                 knownRegions=Json.array(),regionRestrictionReason="Region identifiers are available after a valid snapshot is loaded.",
                 lineageId=m.lineageId,datasetVersion=old and old.manifest.datasetVersion or m.datasetVersion,datasetDate=old and old.manifest.effectiveDate or m.effectiveDate,
@@ -499,8 +508,10 @@ function Packs.refreshJob(manifests,previous,policy)
             local shouldRead,state=due(valid and m or {},checks[id] or old,policy,config,id,now)
             if config.domains and array(config.domains,64)==0 then shouldRead=false end
             for key,value in pairs(state) do entry[key]=value end
-            local blocked=not valid or not maps or policyError~=nil or contains(policy.quarantined,id) or contains(policy.revoked,id)
-            if blocked then entry.status="quarantined"; entry.reason=validationError or mapError or policyError or (policy.quarantined or {})[id] or (policy.revoked or {})[id] or "Snapshot is quarantined"
+            local blocked=not valid or not maps or policyError~=nil or rejected and (not old or old.validated~=true) or contains(policy.revoked,id)
+            if blocked then entry.status="quarantined"; entry.reason=validationError or mapError or policyError or rejected and old and old.validated~=true and "The retained snapshot has not passed validation." or rejected or (policy.revoked or {})[id] or "Snapshot is quarantined"
+            elseif rejected then
+                entry.status=enabled and "stale" or "disabled"; entry.reason=rejected
             elseif enabled and shouldRead then
                 cacheChanges[id]=true
                 local records,relations,sourceRoads,hashes,recordIds,roadIds=Json.array(),Json.array(),Json.array(),{},{},{}
@@ -585,7 +596,16 @@ function Packs.refreshJob(manifests,previous,policy)
             elseif enabled and entry.clockRollback then entry.status="clock_wait"; entry.reason="Clock is earlier than the last provider check; check is deferred"
             elseif enabled and entry.backoff then entry.status="backoff"; entry.reason="Automatic snapshot retry is deferred after a failed check" end
             local retained=cache[id]
+            if rejected and retained then
+                local attempts=math.min(7,((checks[id] or {}).failureCount or 0)+1)
+                checks[id]={checkedAtMs=retained.checkedAtMs,lastAttemptAtMs=now,lastError=rejected,
+                    failureCount=attempts,retryAtMs=now+math.min(3600000,60000*2^(attempts-1))}
+                cacheChanges[id]=true; entry.stale=true
+            end
             if retained then
+                for _,key in ipairs({"lineageId","datasetVersion","attribution","license"}) do entry[key]=retained.manifest[key]; pulse() end
+                entry.datasetDate=retained.manifest.effectiveDate
+                entry.coverage=copy(retained.coverage,pulse)
                 local regionCoverage
                 entry.knownRegions,regionCoverage=SourcePolicy.knownRegions(retained,pulse)
                 entry.knownRegionsPartial=regionCoverage.partial
@@ -594,11 +614,21 @@ function Packs.refreshJob(manifests,previous,policy)
                 entry.checkedAtMs=retained.checkedAtMs; entry.lastAttemptAtMs=retained.lastAttemptAtMs
                 entry.recordCount=#(retained.records or {}); entry.relationCount=#(retained.relations or {})+(retained.relationData and retained.relationData.count or 0); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
                 local _,retainedError=validate(retained.manifest,policy.build); local retainedMaps,retainedMapError=mapState(retained.manifest,policy)
+                local activeSnapshot,contributionError
                 if enabled and not blocked and not retainedError and retainedMaps then
                     local active,error=activePartition(retained,config,policy,pulse,retainedMaps,builtinSnapshot(policy,retained.manifest,retained))
-                    if active then partitions[#partitions+1]=active; for _,road in ipairs(active.roads) do roads[#roads+1]=road; pulse() end
-                    else entry.status="error"; entry.reason=error end
+                    if active then
+                        entry.coverage=copy(active.coverage,pulse); activeSnapshot=true
+                        partitions[#partitions+1]=active; for _,road in ipairs(active.roads) do roads[#roads+1]=road; pulse() end
+                    else entry.status="error"; entry.reason=error; contributionError=error end
                 elseif enabled and not blocked then entry.status="quarantined"; entry.reason=retainedError or retainedMapError end
+                if rejected then
+                    entry.retainedSnapshot={lineageId=retained.manifest.lineageId,datasetVersion=retained.manifest.datasetVersion,
+                        attribution=retained.manifest.attribution,license=retained.manifest.license,datasetDate=retained.manifest.effectiveDate,
+                        coverage=copy(entry.coverage,pulse),contentHash=retained.signature,checkedAtMs=retained.checkedAtMs,
+                        contributionState=activeSnapshot and "active" or "inspection",
+                        reason=not activeSnapshot and (not enabled and "This source is disabled." or contributionError or retainedError or retainedMapError or entry.reason) or nil}
+                end
             end
             if checks[id] then entry.lastAttemptAtMs=checks[id].lastAttemptAtMs end
             local history=checks[id] or retained

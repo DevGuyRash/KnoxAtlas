@@ -1,3 +1,5 @@
+local Fixture=dofile("tests/support/learning_fixture.lua")
+local Remaining=dofile("tests/support/remaining_fixture.lua")
 do
     local app=fixture(nil,{{id="item:Hammer",kind="item",name="Hammer",claims={{evidence="definition",applicability="matched"}}},
         {id="vehicle:Car",kind="vehicle",name="Car",claims={{evidence="definition",applicability="matched"}}}});settle(app)
@@ -366,31 +368,15 @@ getPlayerMiniMap=function() return nil end
     effect("route.roadMode","new road review authors an avoid constraint",preview.edit.choice.mode,"avoid")
     effect("route.roadDirection","new road review authors reverse traversal",preview.edit.choice.direction,"reverse")
     effect("route.recalculationScope","new road review requests only the chosen remaining-route boundary",preview.scope.kind,"remaining")
-    local Learning=require "KnoxAtlas/Learning"
-    local function holdout(id)
-        local hash=0; for i=1,#id do hash=(hash*31+id:byte(i))%104729 end
-        return hash%5==0
-    end
-    local training,heldouts=nil,{}
-    for n=1,1000 do
-        local id="ui-building-"..n
-        if holdout(id) then if #heldouts<20 then heldouts[#heldouts+1]=id end else training=training or id end
-    end
-    local model
-    for n=1,20 do
-        model=select(1,Learning.updateRevisit(model,{id="train-"..n,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=training,windowId="train-"..n,
-            lowerHours=0,upperHours=12,elapsedHours=12,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
-    end
-    local unqualified=Learning.forecast(model,{id="early",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=24,baselineId="early-baseline"})
+    local unqualified
+    local memory=Fixture.calibratedMemory(function(value) unqualified=value end,{estimateDisplay="validated_percent"})
     assert(unqualified.probability==nil,"sparse prospective coverage must withhold a percentage")
-    for n=1,100 do
-        local window=math.floor((n-1)/20)+1; local id="prospective-"..n; local building=heldouts[(n-1)%20+1]
-        local forecast
-        forecast,model=Learning.forecast(model,{id=id,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,elapsedHours=12,gameHours=window*24,baselineId=id.."-baseline"})
-        model=select(1,Learning.updateRevisit(model,{id=id.."-outcome",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,windowId="window-"..window,
-            lowerHours=window*24,upperHours=window*24+12,elapsedHours=12,baselineId=id.."-baseline",forecastId=id,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
-    end
-    local forecast=Learning.forecast(model,{id="qualified",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=200,baselineId="qualified-baseline"})
+    local result=Fixture.accept(memory,Fixture.fullSample({visible=true,scopeId="private-fixture-world",
+        locator={id="ui-qualified",x=5000,y=200,z=0,objectIndex=1,containerIndex=0,objectType="crate",sprite="fixture-crate",generation="one"},
+        identityQuality="verified",origin="natural",containerKind="fixture",containerClass="crate",buildingId="B",
+        gameHours=625,sessionMs=625*3600000,sessionId="fixture-session",inspectionId="qualified",
+        sync="verified",settled=true,counts={A=1},countSemanticsVerified=true}))
+    local forecast=result.forecasts["6_24h"]
     assert(forecast.probability==0.5 and forecast.status=="estimated","balanced training and held-out outcomes must produce the actual qualified producer contract")
     for _,display in ipairs({"qualitative","validated_percent"}) do
         set(app,"respawn.display",display)
@@ -409,14 +395,16 @@ do
         local value=inspection("policy","fixture",hours*3600000,"visit-"..hours,counts or {["Base.Hammer"]=hours})
         value.locator.continuitySession="fixture-session";value.locator.replacementToken="one"
         value.gameHours=hours;value.buildingId="B";value.runtimeMode="singleplayer";value.countSemantics="direct_item_entries";value.countsComplete=true;value.countSource="native_direct_entries"
+        value.nativeIdentityToken="synthetic-settings-policy-binding"
+        value.continuityPolicy="42.22.2_exact_base_IsoObject_v1";value.worldClockGeneration=1
         for key,item in pairs(extra or {}) do value[key]=item end
-        return value
+        return Remaining.fullSample(value)
     end
     local function history(changes,rules,extra)
         local app=fixture();settle(app);set(app,"memory.dwellSeconds",0)
         for key,value in pairs(changes or {}) do set(app,key,value) end
-        local first=app.memory:accept(sample(1,nil,extra),rules or {})
-        local next=app.memory:accept(sample(13,nil,extra),rules or {})
+        local first=Remaining.accept(app.memory,sample(1,nil,extra),rules or {})
+        local next=Remaining.accept(app.memory,sample(13,nil,extra),rules or {})
         return app,first,next
     end
     for _,enabled in ipairs({true,false}) do
@@ -426,7 +414,7 @@ do
         effect("privacy.learning","private-learning policy permits or withholds the learned generation",app.memory:serialize().learning~=nil,enabled)
         local own,first,revisit=history({["memory.excludeOwnStorage"]=enabled},nil,{ownStorage=true})
         own.memory:annotate(first.containerId,{ownStorage=true})
-        revisit=own.memory:accept(sample(25),{})
+        revisit=Remaining.accept(own.memory,sample(25),{})
         effect("memory.excludeOwnStorage","annotated own storage trains only when exclusion is off",revisit.interval.learning.accepted,not enabled)
     end
     local rules={signature="fixed-rules",properties={intervalHours={value=12,source="verified_session_property",verified=true}},schedule={verified=true,family="periodic",timeBasis="game_hours",phaseHours=0}}
@@ -737,10 +725,18 @@ end
 do
     local Bridge=require "KnoxAtlas/Bridge"
     local oldPlayer,oldLoot,oldInstance=getSpecificPlayer,getPlayerLoot,instanceof
-    local player={};local loot={inventoryPane={},isVisible=function() return true end}
+    local oldCell,oldTimestamp,oldGameTime,oldPaused=getCell,getTimestampMs,getGameTime,isGamePaused
+    local rawMs=0
+    getTimestampMs=function() return rawMs end
+    getGameTime=function() return {getWorldAgeHours=function() return 10 end} end
+    isGamePaused=function() return false end
+    local player={};local loot={isCollapsed=false,inventoryPane={isVisible=function() return true end,isReallyVisible=function() return true end},isVisible=function() return true end,isReallyVisible=function() return true end}
     getSpecificPlayer=function() return player end;getPlayerLoot=function() return loot end
     instanceof=function(object,class) return object and object.nativeClass==class or false end
     local square={getX=function() return 100 end,getY=function() return 200 end,getZ=function() return 0 end}
+    local chunk={}
+    square.getChunk=function() return chunk end
+    getCell=function() return {getGridSquare=function(_,x,y,z) if x==100 and y==200 and z==0 then return square end end} end
     local parent={nativeClass="BaseVehicle",getObjectIndex=function() return -1 end,getMovingObjectIndex=function() return 0 end,getCurrentSquare=function() return square end,isRemovedFromWorld=function() return false end}
     local container={getType=function() return "TruckBed" end,getParent=function() return parent end,isVehiclePart=function() return true end,isInCharacterInventory=function() return false end,getItems=function() return {size=function() return 0 end} end}
     local part={getIndex=function() return 0 end,getVehicle=function() return parent end,getItemContainer=function() return container end}
@@ -749,12 +745,16 @@ do
     local bridge=Bridge.new(0);bridge.scopeId="settings-world";bridge.gameHours=10
     local app=fixture();settle(app);set(app,"memory.dwellSeconds",0);set(app,"memory.settleMs",1000)
     bridge:beginInspection(container)
-    effect("memory.settleMs","a newly opened inventory waits for settling",bridge:visibleInventorySample(app:view().settings.values)==nil,true)
-    bridge.sessionMs=999
-    effect("memory.settleMs","the inspection remains unavailable before the chosen interval",bridge:visibleInventorySample(app:view().settings.values)==nil,true)
-    bridge.sessionMs=1000
-    effect("memory.settleMs","the stable inventory becomes observable at the chosen interval",bridge:visibleInventorySample(app:view().settings.values)~=nil,true)
+    effect("memory.settleMs","a newly opened inventory waits for settling",bridge:inventoryObservation(app:view().settings.values).derivedSettledSample==nil,true)
+    bridge.sessionMs=800;rawMs=800
+    bridge:inventoryObservation(app:view().settings.values)
+    bridge.sessionMs=999;rawMs=999
+    effect("memory.settleMs","the inspection remains unavailable before the chosen interval",bridge:inventoryObservation(app:view().settings.values).derivedSettledSample==nil,true)
+    bridge.sessionMs=1000;rawMs=1000
+    effect("memory.settleMs","the stable inventory becomes observable at the chosen interval",bridge:inventoryObservation(app:view().settings.values).derivedSettledSample~=nil,true)
+    bridge:shutdown()
     getSpecificPlayer,getPlayerLoot,instanceof=oldPlayer,oldLoot,oldInstance
+    getCell,getTimestampMs,getGameTime,isGamePaused=oldCell,oldTimestamp,oldGameTime,oldPaused
 end
 
 do

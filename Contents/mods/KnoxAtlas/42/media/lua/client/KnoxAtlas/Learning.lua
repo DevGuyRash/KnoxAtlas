@@ -64,6 +64,10 @@ local function boundedGroup(model, name, make)
     if #model.groupOrder >= MAX_GROUPS then
         local oldest = table.remove(model.groupOrder, 1)
         model.groups[oldest] = nil
+        if model.calibration and model.calibration.byGroup[oldest] then
+            model.calibration.byGroup[oldest]=nil
+            for index,name in ipairs(model.calibration.groupOrder) do if name==oldest then table.remove(model.calibration.groupOrder,index);break end end
+        end
         model.notRetainedGroups = (model.notRetainedGroups or 0) + 1
     end
     group = make()
@@ -87,7 +91,11 @@ local function bucket(hours)
 end
 
 local function revisitKey(context)
-    return key({context.scopeId, context.rulesSignature, context.containerClass,
+    return key({context.targetId or "full_count_net_change_v1", context.interestId or "any_canonical_item_v1",
+        context.policyId or "full_count_v1", context.definitionSignature or "unknown",
+        context.runtimeMode or "unknown", context.runtimeLane or "unknown", context.rulesGeneration or context.rulesSignature,
+        context.contaminationMode or "strict", context.selectionPolicy or context.inspectionPolicy or "ordinary_gameplay",
+        context.synchronizationMethod or "verified", context.scopeId, context.rulesSignature, context.containerClass,
         context.timeBucket or bucket(context.elapsedHours),
         context.eligibilityEvidence or "unknown", context.contaminationContext or "clean_observation",
         context.evidenceBasis or "verified_identity", context.inspectionPolicy or "ordinary_gameplay",
@@ -96,7 +104,7 @@ end
 
 local function clusterKey(context)
     if not context.dependenceClusterId or not context.windowId then return nil end
-    return key({context.scopeId, context.rulesSignature, context.dependenceClusterId, context.windowId})
+    return key({revisitKey(context), context.dependenceClusterId, context.windowId})
 end
 
 local function buildingHoldout(buildingId)
@@ -126,7 +134,7 @@ end
 local function emptyRevisit(scopeId, rulesSignature)
     local calibration = emptyCalibration()
     calibration.byGroup, calibration.groupOrder = {}, {}
-    return {schema=1, kind="revisit", version=1, revision=0, scopeId=scopeId,
+    return {schema=2, kind="revisit", version=2, revision=0, scopeId=scopeId,
         rulesSignature=rulesSignature, groups={}, groupOrder={}, seen={}, seenOrder={},
         forecasts={}, forecastOrder={}, forecastSequence=0, notRetainedGroups=0,
         lineages={entries={}, aliases={}, count=0, aliasCount=0,
@@ -136,14 +144,30 @@ local function emptyRevisit(scopeId, rulesSignature)
             bounds={}, contradictions=0, coverage="unknown", boundaryReached=false}}
 end
 
-local function revisitState(model, context, forecasting)
-    if type(model) ~= "table" or model.kind ~= "revisit" then
+local function retirePending(model, reason)
+    local forecasts = shallow(model.forecasts)
+    for id, record in pairs(forecasts) do
+        if not record.evaluated then
+            record = copy(record)
+            forecasts[id] = record
+            record.evaluated, record.evaluation = true, {status="expired", reason=reason}
+        end
+    end
+    return forecasts
+end
+
+local function revisitState(model, context, forecasting, retirementReason)
+    if type(model) ~= "table" or model.kind ~= "revisit" or model.version ~= 2 then
         return emptyRevisit(context.scopeId, context.rulesSignature)
     end
-    if model.scopeId ~= context.scopeId or model.rulesSignature ~= context.rulesSignature then
+    if model.scopeId ~= context.scopeId then return emptyRevisit(context.scopeId, context.rulesSignature) end
+    if model.rulesSignature ~= context.rulesSignature or retirementReason then
         local result = emptyRevisit(context.scopeId, context.rulesSignature)
+        local reason = retirementReason or "rules_generation_changed"
+        result.forecasts, result.forecastOrder = retirePending(model, reason), copy(model.forecastOrder)
+        result.forecastSequence = model.forecastSequence
         result.previousGeneration = {scopeId=model.scopeId, rulesSignature=model.rulesSignature,
-            revision=model.revision, reason="incompatible_scope_or_rules"}
+            revision=model.revision, reason=reason}
         return result
     end
     local result = shallow(model)
@@ -161,12 +185,16 @@ local function revisitState(model, context, forecasting)
     return result
 end
 
-function Learning.revisitGeneration(model, scopeId, rulesSignature)
-    if not model or model.scopeId == scopeId and model.rulesSignature == rulesSignature then return model end
-    return revisitState(model, {scopeId=scopeId, rulesSignature=rulesSignature}, true)
+function Learning.revisitGeneration(model, scopeId, rulesSignature, reason)
+    if not model or not reason and model.scopeId == scopeId and model.rulesSignature == rulesSignature then return model end
+    local result=revisitState(model, {scopeId=scopeId, rulesSignature=rulesSignature}, true, reason)
+    result.lineages=nil
+    return result
 end
 
 local function bindRevisitLineage(model, context)
+    if model.lineages.suspended then return nil, "physical_lineage_not_retained" end
+    if model.lineages.legacyUnverified then return nil, "legacy_training_lineage_unverified" end
     if model.lineages.conflict then return nil, "dependence_lineage_merge_requires_model_retirement" end
     local proposed = context.dependenceClusterId or context.buildingId
     if not proposed then return nil, "missing_independence_cluster" end
@@ -179,16 +207,17 @@ local function bindRevisitLineage(model, context)
         return nil, "dependence_lineage_merge_requires_model_retirement"
     end
     if not alias then
-        if model.lineages.aliasCount >= MAX_REVISIT_LINEAGES then return nil, "revisit_cluster_alias_capacity_reached" end
+        if model.lineages.aliasCount >= MAX_REVISIT_LINEAGES then model.lineages.suspended=true;return nil, "revisit_cluster_alias_capacity_reached" end
         alias = lineage and lineage.clusterId or proposed
         model.lineages.aliases[proposed] = alias
         model.lineages.aliasCount = model.lineages.aliasCount + 1
     end
     if not lineage then
         if model.lineages.count >= MAX_REVISIT_LINEAGES then
+            model.lineages.suspended=true
             return nil, "revisit_lineage_capacity_reached"
         end
-        lineage = {clusterId=alias}
+        lineage = {clusterId=alias, holdout=buildingHoldout(alias), opportunityEnds={}}
         model.lineages.entries[id] = lineage
         model.lineages.count = model.lineages.count + 1
     end
@@ -560,7 +589,8 @@ local function accumulateCalibration(calibration, forecast, interval, y)
     return errorValue
 end
 
-local function calibrationGroup(calibration, name)
+local function calibrationGroup(calibration, name, model)
+    boundedGroup(model,name,function() return {alpha0=1,beta0=1,successes=0,failures=0,cohort={},notRetained=0} end)
     local group = calibration.byGroup[name]
     if group then
         group = copyCalibration(group)
@@ -575,12 +605,30 @@ end
 
 local function scoreForecast(model, interval, name)
     local forecast = interval.forecastId and model.forecasts[interval.forecastId]
-    if not forecast then return false, "no_prospective_forecast" end
+    if not forecast then
+        if buildingHoldout(interval.dependenceClusterId) and interval.dependenceGeometry==true
+            and not model.lineages.legacyUnverified and not model.lineages.suspended then
+            local localCalibration=calibrationGroup(model.calibration,name,model)
+            model.calibration.abstentions=model.calibration.abstentions+1
+            localCalibration.abstentions=localCalibration.abstentions+1
+            return false,"forecast_abstained"
+        end
+        return false,"no_prospective_forecast"
+    end
     if forecast.evaluated then return false, "forecast_already_evaluated" end
+    if interval.startCapture then
+        local created, stored, start = forecast.createdCapture, forecast.storedCapture, interval.startCapture
+        if not created or not stored or not start or created.sessionId ~= start.sessionId or stored.sessionId ~= start.sessionId
+            or created.ordinal >= start.ordinal or stored.ordinal >= start.ordinal or created.rawMs > start.rawMs
+            or stored.rawMs > start.rawMs or forecast.createdGameHours > start.gameHours then
+            return false, "forecast_not_stored_before_selection"
+        end
+        if forecast.expiresGameHours and start.gameHours >= forecast.expiresGameHours then return false,"forecast_expired" end
+    end
     if forecast.groupKey ~= name or forecast.baselineId ~= interval.baselineId
         or forecast.lineageId ~= interval.lineageId
         or forecast.dependenceClusterId ~= interval.dependenceClusterId then return false, "forecast_context_mismatch" end
-    if not finite(forecast.createdGameHours) or forecast.createdGameHours > interval.lowerHours then
+    if not finite(forecast.createdGameHours) or interval.targetId~="local_inspection_signal_v1" and forecast.createdGameHours > interval.lowerHours then
         return false, "forecast_not_before_outcome_interval"
     end
     if forecast.createdRevision > model.revision then return false, "forecast_revision_mismatch" end
@@ -598,7 +646,7 @@ local function scoreForecast(model, interval, name)
         forecast.evaluated, forecast.evaluation = true, "independent_building_geometry_unavailable"
         return false, "independent_building_geometry_unavailable"
     end
-    local localCalibration = calibrationGroup(model.calibration, name)
+    local localCalibration = calibrationGroup(model.calibration, name, model)
     if not finite(forecast.probability) then
         model.calibration.abstentions = model.calibration.abstentions + 1
         localCalibration.abstentions = localCalibration.abstentions + 1
@@ -636,7 +684,7 @@ local function calibrationStatus(calibration, lineages)
     end
     local brier = count > 0 and calibration.sumBrier / count or nil
     local baseline = count > 0 and calibration.baselineBrier / count or nil
-    local suspended = not lineages and "legacy_training_lineage_unverified"
+    local suspended = lineages and lineages.suspended and "physical_lineage_not_retained" or not lineages and "legacy_training_lineage_unverified"
         or lineages.conflict and "dependence_lineage_merge_requires_model_retirement"
         or lineages.legacyUnverified and "legacy_training_lineage_unverified" or nil
     local calibrated = not suspended and enough and populated >= 1 and maximumGap <= 0.1 and brier <= baseline
@@ -740,7 +788,7 @@ local function empiricalFixtureInterval(interval)
     return true
 end
 
-function Learning.updateRevisit(model, interval)
+local function updateRevisit(model, interval)
     if type(interval) ~= "table" or not interval.scopeId or not interval.rulesSignature
         or type(interval.outcome) ~= "boolean" or not finite(interval.lowerHours)
         or not finite(interval.upperHours) or interval.upperHours <= interval.lowerHours then
@@ -752,19 +800,34 @@ function Learning.updateRevisit(model, interval)
     if not interval then return result, {accepted=false, reason=lineageReason} end
     local cluster = clusterKey(interval)
     if not cluster then return result, {accepted=false, reason="missing_independence_cluster"} end
-    local empirical = empiricalFixtureInterval(interval)
+    local localTarget = interval.targetId == "local_inspection_signal_v1"
+    if interval.targetId ~= "full_count_net_change_v1" and not localTarget then return result, {accepted=false,reason="unsupported_target"} end
+    local localValid = localTarget and interval.windowCompleted == true and interval.contaminationMode == "balanced"
+        and interval.sync == "stabilized" and interval.fullInventory == "unknown" and interval.eventCause == "unknown"
+        and interval.interestId == "any_canonical_item_v1" and interval.identityChecks == true
+        and interval.continuityPolicy == "42.22.2_exact_base_IsoObject_v1" and not contaminated(interval.contamination)
+    if localTarget and not localValid then return result, {accepted=false,reason="local_window_not_admitted"} end
+    local empirical = localValid or empiricalFixtureInterval(interval)
     if interval.evidenceBasis == "loaded_fixture_empirical" and not empirical
         or not empirical and (interval.sync ~= "verified" or interval.identityQuality ~= "verified"
             or contaminated(interval.contamination)) then
         return result, {accepted=false, reason="contaminated_or_unverified_interval"}
     end
+    if interval.opportunityReserved ~= true then
+        return result, {accepted=false, reason="opportunity_not_reserved_before_read"}
+    end
     if not remember(result, cluster) then return result, {accepted=false, reason="correlated_cluster"} end
     local name = revisitKey(interval)
     local scored, scoreReason = scoreForecast(result, interval, name)
+    if interval.forecastId and not scored and scoreReason ~= "training_building_not_holdout"
+        and scoreReason ~= "forecast_abstained" and scoreReason ~= "legacy_training_lineage_unverified"
+        and scoreReason ~= "independent_building_geometry_unavailable" then
+        return result, {accepted=false, reason=scoreReason}
+    end
     if buildingHoldout(interval.dependenceClusterId) then
         result.revision = result.revision + 1
         return result, {accepted=true, heldOut=true, groupKey=name, independentCluster=cluster,
-            forecastScored=scored, scoreReason=scoreReason, calibration=calibrationStatus(result.calibration, result.lineages),
+            forecastScored=scored, scoreReason=scoreReason, calibration=calibrationStatus(result.calibration.byGroup[name] or emptyCalibration(), result.lineages),
             mechanism="cause_uncertain", meaning="detectable_new_contents", modelUpdated=false}
     end
     local group = boundedGroup(result, name, function()
@@ -790,15 +853,22 @@ function Learning.updateRevisit(model, interval)
     if entry.outcome then group.successes = group.successes + 1 else group.failures = group.failures + 1 end
     group.lastGameHours = interval.upperHours
     revisitConflict(group, result.revision + 1)
-    if not empirical then updateMechanics(result, interval) end
+    if interval.targetId == "full_count_net_change_v1" and not empirical then updateMechanics(result, interval) end
     result.revision = result.revision + 1
     return result, {accepted=true, groupKey=name, independentCluster=cluster, forecastScored=scored,
-        scoreReason=scoreReason, calibration=calibrationStatus(result.calibration, result.lineages),
+        scoreReason=scoreReason, calibration=calibrationStatus(result.calibration.byGroup[name] or emptyCalibration(), result.lineages),
         mechanism="cause_uncertain", meaning="detectable_new_contents", mechanicsUpdated=not empirical,
         evidenceBasis=interval.evidenceBasis or "verified_identity"}
 end
 
-function Learning.forecast(model, context)
+local function sameValue(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then return left == right end
+    for name, value in pairs(left) do if not sameValue(value, right[name]) then return false end end
+    for name in pairs(right) do if left[name] == nil then return false end end
+    return true
+end
+
+local function forecast(model, context)
     if type(context) ~= "table" or not context.scopeId or not context.rulesSignature then
         return {status="unknown", evidence="insufficient", message="Insufficient evidence to estimate."}, model
     end
@@ -821,16 +891,57 @@ function Learning.forecast(model, context)
     if group and group.conflict then
         calibration.percentageEnabled, calibration.suspendedBy = false, "conflicting_comparable_cohort"
     end
-    result.forecastSequence = result.forecastSequence + 1
-    local id = context.id or "revisit-forecast-" .. result.forecastSequence
-    if result.forecasts[id] then
-        local retained = copy(result.forecasts[id].public)
-        retained.calibration = calibration
-        if not calibration.percentageEnabled then retained.probability = nil end
-        if lineageReason or result.lineages.conflict then retained.status, retained.evidence = "unknown", "low" end
-        return retained, result
+    if context.runtimeLane == "unknown" then calibration.percentageEnabled=false; calibration.suspendedBy="runtime_lane_unknown" end
+    local existing = context.id and result.forecasts[context.id]
+    if context.id then
+        for _, candidateId in ipairs(result.forecastOrder) do
+            local candidate = result.forecasts[candidateId]
+            if (candidate.requestedId or candidate.id) == context.id and not candidate.evaluated and candidate.groupKey == name
+                and candidate.public.scopeId == context.scopeId and candidate.public.rulesSignature == context.rulesSignature
+                and candidate.baselineId == context.baselineId and candidate.createdGameHours == context.gameHours
+                and candidate.createdSessionMs == context.sessionMs and candidate.expiresGameHours == context.expiresGameHours
+                and sameValue(candidate.createdCapture, context.createdCapture)
+                and sameValue(candidate.storedCapture, context.storedCapture) then
+                local public = copy(candidate.public)
+                public.calibration = calibration
+                if finite(public.probability) and public.probability >= 0 and public.probability <= 1 then
+                    local bin = localCalibration.bins[tostring(math.min(9, math.floor(public.probability * 10)) + 1)]
+                    calibration.probabilityBinOutcomes = bin and bin.count or 0
+                    calibration.percentageEnabled = calibration.percentageEnabled and calibration.probabilityBinOutcomes >= 10
+                else
+                    public.probability = nil
+                end
+                if not calibration.percentageEnabled then public.probability = nil end
+                if group and group.conflict then
+                    public.status, public.probability, public.evidence = "unknown", nil, "low"
+                    public.message = "Comparable visits disagree across buildings or time windows; the estimate remains broad."
+                    public.uncertainty, public.conflict = "conflicting_comparable_cohort", copy(group.conflict)
+                end
+                if lineageReason or result.lineages.conflict then
+                    public.status, public.probability, public.evidence = "unknown", nil, "low"
+                    public.message = "Independent observation lineage is unavailable; the estimate remains broad."
+                    public.uncertainty = lineageReason or "dependence_lineage_merge_requires_model_retirement"
+                end
+                return public, result
+            end
+        end
     end
-    local empirical = context.evidenceBasis == "loaded_fixture_empirical"
+    local id
+    for attempt = 1, MAX_FORECASTS + 1 do
+        local sequence = result.forecastSequence + 1
+        if not finite(sequence) or sequence <= result.forecastSequence or sequence - result.forecastSequence ~= 1 then break end
+        result.forecastSequence = sequence
+        id = attempt == 1 and not existing and context.id or "revisit-forecast-" .. string.format("%.0f", sequence)
+        if not result.forecasts[id] then break end
+        id = nil
+    end
+    if not id then
+        calibration.percentageEnabled, calibration.suspendedBy = false, "forecast_sequence_exhausted"
+        return {status="unknown", reason="forecast_sequence_exhausted", evidence="insufficient",
+            message="Forecast identity capacity reached; no new estimate retained.",
+            currentContents="unverified", calibration=calibration}, result
+    end
+    local empirical = context.targetId == "local_inspection_signal_v1" or context.evidenceBasis == "loaded_fixture_empirical"
     local rules = ruleProperties(context.rules)
     local ruleStatus = Learning.ruleStatus(context.rules, context)
     local status, message = "unknown", "Insufficient evidence to estimate."
@@ -855,7 +966,12 @@ function Learning.forecast(model, context)
         status, message = "ineligible", "Not eligible under the known rule; current contents unverified."
     end
     if empirical then message = message .. " Container origin and intervening activity remain unknown." end
-    local public = {id=id, version=1, scopeId=context.scopeId, rulesSignature=context.rulesSignature,
+    if context.targetId == "local_inspection_signal_v1" then
+        message = "Chance of detecting an item-count increase over remembered local contents during your next deliberate inspection, if its 3-second window completes. Delayed or stale lists can contribute; full inventory and cause remain unknown."
+    end
+    local public = {id=id, version=2, targetId=context.targetId, interestId=context.interestId,
+        policyId=context.policyId, runtimeMode=context.runtimeMode, runtimeLane=context.runtimeLane,
+        selectionPolicy=context.selectionPolicy, cohortKey=name, scopeId=context.scopeId, rulesSignature=context.rulesSignature,
         status=status, sourceClass="inference", evidence=observations >= 20 and not (group and group.conflict) and "medium" or "low",
         meaning="detectable_new_contents_on_comparable_revisits", message=message,
         observations=observations, timeBucket=context.timeBucket or bucket(context.elapsedHours),
@@ -872,19 +988,21 @@ function Learning.forecast(model, context)
         conflict=group and copy(group.conflict) or nil}
     if calibration.percentageEnabled and observations >= 20 and status ~= "ineligible" then public.probability = mean end
     if finite(context.expiresGameHours) then public.expiresGameHours = context.expiresGameHours end
-    result.forecasts[id] = {id=id, groupKey=name, baselineId=context.baselineId,
+    result.forecasts[id] = {id=id, requestedId=context.id, groupKey=name, baselineId=context.baselineId,
         dependenceClusterId=context.dependenceClusterId, lineageId=context.lineageId,
-        probability=observations >= 5 and not lineageReason and not result.lineages.conflict
+        probability=observations >= 5 and not lineageReason and not result.lineages.conflict and not result.lineages.legacyUnverified and not result.lineages.suspended
             and not (group and group.conflict) and mean or nil, baselineProbability=0.5,
         createdGameHours=context.gameHours, createdSessionMs=context.sessionMs,
-        createdRevision=result.revision, public=copy(public), evaluated=false}
+        createdRevision=result.revision, public=public, evaluated=false, targetId=context.targetId,
+        cohort=copy(context.cohort or context), createdCapture=copy(context.createdCapture), storedCapture=copy(context.storedCapture),
+        expiresGameHours=context.expiresGameHours, trainingCutoff=result.revision}
     local removed = appendBounded(result.forecastOrder, id, MAX_FORECASTS)
     if removed then result.forecasts[removed] = nil end
-    return public, result
+    return copy(public), result
 end
 
-function Learning.revisitSummary(model)
-    if type(model) ~= "table" or model.kind ~= "revisit" then return {status="unknown"} end
+local function revisitSummary(model, selector)
+    if type(model) ~= "table" or model.kind ~= "revisit" or model.version ~= 2 then return {status="unknown"} end
     local pooling = {widenedGroups=0, conflicts={}, scope="compatible_profile_rules_class_and_elapsed_bucket",
         policy="no_global_prior_borrowing_bounded_independent_cohort_conflict_widening"}
     for _, name in ipairs(model.groupOrder) do
@@ -894,14 +1012,140 @@ function Learning.revisitSummary(model)
             if #pooling.conflicts < 8 then pooling.conflicts[#pooling.conflicts + 1] = copy(group.conflict) end
         end
     end
-    local calibration = calibrationStatus(model.calibration, model.lineages)
-    return {scopeId=model.scopeId, rulesSignature=model.rulesSignature, revision=model.revision,
+    local selectedKey = selector and revisitKey(selector)
+    local selected = selectedKey and model.calibration.byGroup[selectedKey]
+    local calibration = selected and calibrationStatus(selected, model.lineages) or
+        {percentageEnabled=false, status="unknown", reason="select_a_complete_cohort", noPooling=true}
+    if selector and selector.runtimeLane=="unknown" then calibration.percentageEnabled=false;calibration.suspendedBy="runtime_lane_unknown" end
+    return {targetId=selector and selector.targetId,interestId=selector and selector.interestId,
+        policyId=selector and selector.policyId,runtimeLane=selector and selector.runtimeLane,
+        selectionPolicy=selector and selector.selectionPolicy,cohortKey=selectedKey,
+        scopeId=model.scopeId, rulesSignature=model.rulesSignature, revision=model.revision,
         calibration=calibration, mechanics=copy(model.mechanics),
         lineage={retained=model.lineages and model.lineages.count or 0, limit=MAX_REVISIT_LINEAGES,
             aliases=model.lineages and model.lineages.aliasCount or 0, conflict=model.lineages and copy(model.lineages.conflict),
             policy="fixed_assignment_until_model_generation_retires_no_identity_eviction"},
         retainedGroups=#model.groupOrder, notRetainedGroups=model.notRetainedGroups, pooling=pooling}
 end
+
+local function ledgerModel(model, context, ledger)
+    local result = revisitState(model, context or {}, false)
+    result.lineages = copy(ledger or {entries={}, aliases={}, count=0, aliasCount=0,
+        legacyUnverified=type(model)=="table" and model.scopeId==result.scopeId or nil})
+    return result
+end
+
+local function detachLedger(model)
+    if not model then return nil,nil end
+    local ledger=model.lineages
+    model.lineages=nil
+    return model,ledger
+end
+
+function Learning.forecast(model, context, ledger)
+    if type(context)~="table" or (context.targetId~="full_count_net_change_v1" and context.targetId~="local_inspection_signal_v1") then
+        return {status="unknown",reason="unsupported_target"},model,ledger
+    end
+    local public,result=forecast(ledgerModel(model,context,ledger),context)
+    result,ledger=detachLedger(result)
+    return public,result,ledger
+end
+
+function Learning.updateRevisit(model, interval, ledger)
+    if type(interval) == "table" and interval.forecastId then
+        local forecast = model and model.forecasts[interval.forecastId]
+        local reason = not forecast and "forecast_not_retained"
+            or forecast.evaluated and "forecast_already_evaluated"
+            or (model.scopeId ~= interval.scopeId or model.rulesSignature ~= interval.rulesSignature) and "forecast_context_mismatch"
+            or forecast.groupKey ~= revisitKey(interval) and "forecast_context_mismatch"
+            or forecast.baselineId ~= interval.baselineId and "forecast_context_mismatch"
+        if reason then return model, {accepted=false, reason=reason}, ledger end
+    end
+    local result,receipt=updateRevisit(ledgerModel(model,interval,ledger),interval)
+    result,ledger=detachLedger(result)
+    return result,receipt,ledger
+end
+
+function Learning.reserveOpportunity(ledger, context)
+    local model=ledgerModel(nil,context,ledger)
+    local bound,reason=bindRevisitLineage(model,context)
+    if not bound then return model.lineages,nil,reason end
+    local opportunities=model.lineages.opportunities or {}
+    model.lineages.opportunities=opportunities
+    for _,lineage in pairs(model.lineages.entries) do
+        local cluster=opportunities[lineage.clusterId] or {}
+        opportunities[lineage.clusterId]=cluster
+        for target,ending in pairs(lineage.opportunityEnds or {}) do
+            cluster[target]=math.max(cluster[target] or -math.huge,ending)
+        end
+        lineage.opportunityEnds=nil
+    end
+    local cluster=opportunities[bound.dependenceClusterId] or {}
+    opportunities[bound.dependenceClusterId]=cluster
+    local duration=context.correlationWindowHours or 24
+    local start=math.floor(context.gameHours/duration)*duration
+    local ending=start+duration
+    local prior=cluster[context.targetId]
+    if prior and start<prior then return model.lineages,bound,"opportunity_already_consumed" end
+    cluster[context.targetId]=ending
+    bound.windowId="game-window-"..start.."-"..ending
+    bound.opportunityReserved=true
+    return model.lineages,bound
+end
+
+function Learning.finishAttempt(model, terminal)
+    if not model then return model,{status="unknown",reason="no_prospective_forecast"} end
+    local result=shallow(model)
+    result.forecasts=shallow(model.forecasts)
+    local forecast=terminal.forecastId and result.forecasts[terminal.forecastId]
+    if not forecast then return result,{status="not_retained",reason=terminal.noForecastReason or "forecast_not_retained"} end
+    if forecast.evaluated then return result,{status="already_terminal"} end
+    forecast=copy(forecast);result.forecasts[forecast.id]=forecast
+    forecast.evaluated=true
+    forecast.evaluation={status=terminal.result,reason=terminal.reason,attemptId=terminal.id,
+        baselineId=terminal.baselineId,finalizedCapture=copy(terminal.finalizedCapture)}
+    return result,copy(forecast.evaluation)
+end
+
+function Learning.countCoverage(model,context,name,reason)
+    if not context then return model end
+    local result=revisitState(model,context,false)
+    result.lineages=nil
+    local group=boundedGroup(result,revisitKey(context),function()
+        return {alpha0=1,beta0=1,successes=0,failures=0,cohort={},notRetained=0}
+    end)
+    group.coverage=copy(group.coverage or {reasons={}})
+    group.coverage[name]=(group.coverage[name] or 0)+1
+    local reasonCount=0;for _ in pairs(group.coverage.reasons) do reasonCount=reasonCount+1 end
+    if reason and (group.coverage.reasons[reason] or reasonCount<64) then
+        group.coverage.reasons[reason]=(group.coverage.reasons[reason] or 0)+1
+    end
+    group.cohortIdentity={targetId=context.targetId,interestId=context.interestId,policyId=context.policyId,
+        runtimeLane=context.runtimeLane,selectionPolicy=context.selectionPolicy,groupKey=revisitKey(context)}
+    return result
+end
+
+function Learning.retireForecasts(model, references, reason, chosen)
+    if not model then return model end
+    local result=shallow(model);result.forecasts=shallow(model.forecasts)
+    for _,ref in pairs(references or {}) do
+        local record=result.forecasts[ref.id]
+        if record and record.id~=chosen and not record.evaluated then
+            record=copy(record);result.forecasts[ref.id]=record
+            record.evaluated=true;record.evaluation={status="expired",reason=reason}
+        end
+    end
+    return result
+end
+
+function Learning.revisitSummary(model, selector, ledger)
+    if not model then return {status="unknown"} end
+    local view=shallow(model);view.lineages=ledger
+    return revisitSummary(view,selector)
+end
+
+Learning.revisitKey=revisitKey
+Learning.buildingHoldout=buildingHoldout
 
 local function travelKey(context, parent)
     return key({context.vehicleClass, context.vehicleDefinition, parent and "all_roads" or context.roadClass,

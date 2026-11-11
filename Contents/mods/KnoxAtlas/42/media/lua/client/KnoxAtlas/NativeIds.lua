@@ -69,6 +69,25 @@ function NativeIds.find(data,id,pulse)
     return find(data,value,room,function(isRoom,index) return suffixAt(isRoom and data.rooms or data.buildings,index) end,pulse)
 end
 
+function NativeIds.reuseEqualColumns(data,prior,pulse)
+    if type(prior)~="table" or prior.version~=data.version or prior.mapId~=data.mapId
+        or type(prior.slots)~="table" or type(prior.buildings)~="table" or type(prior.rooms)~="table"
+        or type(prior.buildings.chunks)~="table" or type(prior.buildings.offsets)~="table"
+        or type(prior.rooms.chunks)~="table" or type(prior.rooms.offsets)~="table" then return end
+    local function reuse(current,previous)
+        for key,value in pairs(current) do
+            local previousValue=previous[key]
+            if type(value)=="string" and type(previousValue)=="string" and value==previousValue then current[key]=previousValue end
+            if pulse then pulse() end
+        end
+    end
+    reuse(data.slots,prior.slots)
+    reuse(data.buildings.chunks,prior.buildings.chunks)
+    reuse(data.buildings.offsets,prior.buildings.offsets)
+    reuse(data.rooms.chunks,prior.rooms.chunks)
+    reuse(data.rooms.offsets,prior.rooms.offsets)
+end
+
 function NativeIds.builder(mapId,expected,pulse)
     local capacity=128
     while capacity<math.max(1,expected or 131072)*2 do capacity=capacity*2 end

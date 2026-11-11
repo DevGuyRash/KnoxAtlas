@@ -1,18 +1,19 @@
 local root=(arg and arg[0] and arg[0]:match("^(.*)/tests/domain/[^/]+$")) or "."
 if package and package.path then package.path=root.."/Contents/mods/KnoxAtlas/42/media/lua/client/?.lua;"..package.path end
 local Memory=require "KnoxAtlas/Memory"
+local Fixture=dofile(root.."/tests/support/remaining_fixture.lua")
 local Json=require "KnoxAtlas/Json"
 local rules={signature="coalescing-rules",inspectionPolicy="ordinary_gameplay"}
 
 local function observed(hours,inspection,nails,verified)
-    return {visible=true,scopeId="coalescing-world",identityQuality=verified and "verified" or "composed",
+    return Fixture.fullSample({visible=true,nativeIdentityToken="synthetic-coalescing-binding",scopeId="coalescing-world",identityQuality=verified and "verified" or "composed",
         origin=verified and "natural" or "unknown",containerKind="fixture",containerClass="crate",buildingId="B",
         ownStorage=false,gameHours=hours,sessionMs=hours*3600000,sessionId="coalescing-session",
-        inspectionId=inspection,sync="verified",runtimeMode="singleplayer",settled=true,pendingTransfers=0,
+        inspectionId=inspection,sync="verified",worldClockGeneration=1,continuityPolicy="42.22.2_exact_base_IsoObject_v1",runtimeMode="singleplayer",settled=true,pendingTransfers=0,
         counts={["Base.Hammer"]=1,["Base.Nails"]=nails>0 and nails or nil},countSemantics="direct_item_entries",
         countsComplete=true,countSource="native_direct_entries",contamination={},locator={id=verified and "stable-crate" or nil,
             x=100,y=200,z=0,mapId="coalescing-map",objectIndex=0,containerIndex=0,objectType="crate",sprite="crate-sprite",
-            continuitySession="coalescing-session",replacementToken="coalescing-tile-epoch"}}
+            continuitySession="coalescing-session",replacementToken="coalescing-tile-epoch"}})
 end
 
 local exclusions={
@@ -43,20 +44,45 @@ local function record(memory,id)
     return memory:serialize().containers[id]
 end
 
+local function resolvedForecast(memory, state, id, bucket)
+    local reference=assert(state.containers[id].forecasts[bucket],"the actual saved reference remains present")
+    local stored=assert(state.learning.forecasts[reference.id],"the saved reference joins the sole forecast store")
+    for _,record in ipairs(memory:records()) do
+        if record.kind=="memory_container" and record.properties.memoryId==id then
+            local forecast=assert(record.properties.forecasts[bucket],"the actual public forecast remains present")
+            assert(stored.id==reference.id and forecast.id==reference.id and forecast.baselineId==reference.baselineId,
+                "the public forecast resolves the saved reference ID and baseline")
+            assert(type(forecast.status)=="string","a public status assertion cannot pass on a missing reference field")
+            return forecast,stored,reference
+        end
+    end
+    error("the public Memory records must contain the observed container")
+end
+
+local function publicForecasts(memory,id)
+    local state=memory:serialize()
+    local forecasts={}
+    for bucket in pairs(state.containers[id].forecasts) do
+        forecasts[bucket]=resolvedForecast(memory,state,id,bucket)
+    end
+    return forecasts
+end
+
 local function noEstimate(memory,id,reason)
-    for _,forecast in pairs(record(memory,id).forecasts) do
+    for _,forecast in pairs(publicForecasts(memory,id)) do
         assert(forecast.status~="estimated",reason.." cannot retain an estimated forecast")
+        assert(forecast.probability==nil,reason.." cannot retain a current probability")
     end
 end
 
 local function trained(verified,contamination)
     local memory=Memory.new(nil,{contamination=contamination})
-    local first=memory:accept(observed(1,"visit-1",0,verified),rules)
+    local first=Fixture.accept(memory,observed(1,"visit-1",0,verified),rules)
     for visit=1,5 do
-        local result=memory:accept(observed(1+24*visit,"visit-"..(1+24*visit),visit,verified),rules)
+        local result=Fixture.accept(memory,observed(1+24*visit,"visit-"..(1+24*visit),visit,verified),rules)
         assert(result.interval.learning.accepted,"the clean reference intervals must train")
     end
-    assert(record(memory,first.containerId).forecasts["24_72h"].status=="estimated")
+    assert(publicForecasts(memory,first.containerId)["24_72h"].status=="estimated")
     return memory,first.containerId
 end
 
@@ -79,13 +105,15 @@ for _,mode in ipairs({{name="balanced empirical",contamination="balanced"},
             local duplicate=memory:accept(observed(124,"visit-121",5,mode.verified),rules)
             assert(duplicate.inspection=="coalesced",label.." still coalesces true duplicates")
             memory=Memory.new(assert(Json.decode(Json.encode(memory:serialize()))))
-            local crossing=memory:accept(observed(145,"visit-145",6,mode.verified),rules)
+            local crossing=Fixture.accept(memory,observed(145,"visit-145",6,mode.verified),rules)
             assert(crossing.interval and not crossing.interval.learning.accepted,label.." remains excluded after restoration")
             assert(Json.encode(memory:summary().learning.mechanics)==mechanics,label.." cannot alter mechanics")
-            local clean=memory:accept(observed(169,"visit-169",7,mode.verified),rules)
+            local clean=Fixture.accept(memory,observed(169,"visit-169",7,mode.verified),rules)
             assert(clean.interval.learning.accepted,label.." recovers after a fresh direct baseline")
             if not mode.verified then assert(clean.interval.evidenceBasis=="loaded_fixture_empirical") end
-            assert(memory:summary().learning.calibration.prospectiveOutcomes==0,label.." cannot add held-out calibration")
+            assert(clean.interval.learning.calibration.prospectiveOutcomes==0,label.." cannot add held-out calibration")
+            local global=memory:summary().learning.calibration
+            assert(global.reason=="select_a_complete_cohort" and global.noPooling==true,"the global summary cannot pool numerical cohort outcomes")
             checks=checks+1
         end
     end
@@ -118,7 +146,7 @@ local legacySaved=legacy:serialize()
 legacySaved.containers[legacyId].baseline.countsComplete=false
 legacySaved.containers[legacyId].baseline.countsCompleteSupplied=nil
 legacy=Memory.new(legacySaved)
-assert(legacy:accept(observed(145,"visit-145",6,true),rules).interval.learning.accepted,
+assert(Fixture.accept(legacy,observed(145,"visit-145",6,true),rules).interval.learning.accepted,
     "an older snapshot without a completeness marker retains the verified-identity contract")
 
 local unresolved,unresolvedId=trained(false,"balanced")
@@ -129,15 +157,15 @@ local resolvedSample=unresolved:accept(observed(122,"visit-121",5),rules)
 assert(resolvedSample.inspection~="coalesced","a pending own-action conflict is an eligibility change")
 noEstimate(unresolved,unresolvedId,"unresolved own action")
 unresolved:accept(observed(123,"visit-121",5),rules)
-assert(not unresolved:accept(observed(145,"visit-145",6),rules).interval.learning.accepted,
+assert(not Fixture.accept(unresolved,observed(145,"visit-145",6),rules).interval.learning.accepted,
     "a fresh-looking sample cannot erase an unresolved own-action crossing")
-assert(unresolved:accept(observed(169,"visit-169",7),rules).interval.learning.accepted)
+assert(Fixture.accept(unresolved,observed(169,"visit-169",7),rules).interval.learning.accepted)
 
 local private=Memory.new(nil,{itemDetail=false,contamination="balanced"})
 local hidden=observed(1,"private-visit",0)
 hidden.counts={["SecretModule.Tool"]=1};hidden.instanceIdsVerified=true;hidden.instanceIds={"SecretModule.Instance"}
 hidden.transformations={{from="SecretModule.Old",to="SecretModule.New"}}
-local first=private:accept(hidden,rules)
+local first=Fixture.accept(private,hidden,rules)
 assert(private:accept(hidden,rules).inspection=="coalesced","counts-only duplicates retain their privacy contract")
 local saved=Json.encode(private:serialize())
 assert(not saved:find("SecretModule",1,true),"counts-only storage retains no item, instance, or transformation identity")
@@ -145,7 +173,7 @@ local remembered=record(private,first.containerId)
 assert(remembered.inspected and remembered.observedEmpty==false and not remembered.contentsRemembered)
 assert(remembered.baseline.counts==nil and remembered.baseline.count==nil and remembered.baseline.instanceIds==nil)
 local strict=Memory.new()
-strict:accept(observed(1,"strict-1",0),rules)
-assert(not strict:accept(observed(25,"strict-25",1),rules).interval.learning.accepted,
+Fixture.accept(strict,observed(1,"strict-1",0),rules)
+assert(not Fixture.accept(strict,observed(25,"strict-25",1),rules).interval.learning.accepted,
     "strict mode never promotes composed unknown-origin observations")
 print("PASS "..checks.." exclusion lifecycles, eligibility metadata changes, duplicate coalescing, direct-baseline recovery, private counts-only memory, and strict abstention")

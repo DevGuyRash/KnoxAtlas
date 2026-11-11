@@ -122,8 +122,42 @@ local disabled=run(first.cache,{enabled=false,policy="manual"})
 assert(disabled.ledger[1].status=="disabled" and #disabled.partitions==0)
 local revoked=run(first.cache,nil,{revoked={[id]="fixture grant withdrawn"}})
 assert(revoked.cache[id]==nil and revoked.checks[id]==nil and #revoked.partitions==0)
-local quarantined=run(first.cache,nil,{quarantined={[id]="fixture quarantine"}})
-assert(#quarantined.partitions==0 and quarantined.ledger[1].status=="quarantined")
+local quarantinePolicy={nowMs=4000,quarantined={[id]="fixture quarantine"},readModFile=function()
+    error("A quarantined update must not authorize snapshot reads")
+end}
+local quarantined=run(first.cache,{enabled=true,policy="manual",precedence="supplementary"},quarantinePolicy)
+assert(#quarantined.partitions==1 and quarantined.ledger[1].status=="stale" and quarantined.ledger[1].stale,
+    "A rejected update retains the last validated permitted snapshot with a visible stale state")
+assert(quarantined.cache[id].validated==true and quarantined.cache[id].signature==first.cache[id].signature)
+assert(quarantined.partitions[1].records==full.records and quarantined.partitions[1].relationData==full.relationData,
+    "Quarantine must retain the old built-in facts without accepting replacement data")
+assert(quarantined.ledger[1].reason=="fixture quarantine" and quarantined.ledger[1].lastError=="fixture quarantine")
+assert(quarantined.checks[id].checkedAtMs==1000 and quarantined.checks[id].lastAttemptAtMs==4000)
+local retainedSnapshot=quarantined.ledger[1].retainedSnapshot
+assert(retainedSnapshot.contributionState=="active" and retainedSnapshot.contentHash==first.cache[id].signature)
+assert(retainedSnapshot.datasetVersion==manifest.datasetVersion and retainedSnapshot.datasetDate==manifest.effectiveDate
+    and retainedSnapshot.checkedAtMs==1000,"A rejected update cannot promote retained revision or successful-check metadata")
+assert(quarantined.partitions[1].manifest.fieldPrecedence.labels==2500,
+    "The retained contribution must use the current supplementary policy")
+local emptyQuarantine=run(first.cache,{enabled=true,policy="manual",domains=Json.array()},quarantinePolicy)
+assert(#emptyQuarantine.partitions[1].records==0 and Catalog.sourceRelationCount(emptyQuarantine.partitions[1])==0,
+    "Current domain selection also filters retained data after a rejected update")
+local disabledQuarantine=run(first.cache,{enabled=false,policy="manual"},quarantinePolicy)
+assert(#disabledQuarantine.partitions==0 and disabledQuarantine.ledger[1].status=="disabled"
+    and disabledQuarantine.ledger[1].retainedSnapshot.contributionState=="inspection")
+local unvalidated={}
+for key,value in pairs(first.cache[id]) do unvalidated[key]=value end
+unvalidated.validated=nil
+local unverifiedQuarantine=run({[id]=unvalidated},nil,quarantinePolicy)
+assert(#unverifiedQuarantine.partitions==0 and unverifiedQuarantine.ledger[1].status=="quarantined"
+    and unverifiedQuarantine.ledger[1].retainedSnapshot.contributionState=="inspection",
+    "Quarantine cannot activate a cache that never passed validation")
+local absentQuarantine=run(nil,nil,quarantinePolicy)
+assert(absentQuarantine.cache[id]==nil and #absentQuarantine.partitions==0 and absentQuarantine.ledger[1].status=="quarantined")
+local retainedIncompatible=run(first.cache,nil,{build="42.wrong",quarantined=quarantinePolicy.quarantined})
+assert(#retainedIncompatible.partitions==0 and retainedIncompatible.ledger[1].status=="quarantined"
+    and retainedIncompatible.ledger[1].retainedSnapshot.contributionState=="inspection")
+assert(reads==0 and quarantined.bytesRead==0,"Quarantine controls cannot read rejected built-in data")
 local incompatible=run(nil,nil,{build="42.wrong"})
 assert(#incompatible.partitions==0 and incompatible.cache[id]==nil and incompatible.ledger[1].status=="quarantined")
 local previousBuild=run(nil,nil,{build="42.21"})

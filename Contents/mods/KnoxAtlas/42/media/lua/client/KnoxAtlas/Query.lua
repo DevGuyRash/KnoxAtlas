@@ -1298,7 +1298,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 local cost
                 for at=1,#fragment-width+1 do
                     local bucket=index.gramBlocks[width][fragment:sub(at,at+width-1)]
-                    local amount=bucket and (bucket.frequency or bucket.count) or 0
+                    local amount=Catalog.textGramFrequency(bucket)
                     if not cost or amount<cost then cost=amount end
                 end
                 return cost or 0
@@ -1336,15 +1336,15 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                     local width=math.min(3,#fragment)
                     local chosen,smallest
                     for at=1,#fragment-width+1 do
-                        local bucket=index.gramBlocks[width][fragment:sub(at,at+width-1)] or {}
-                        local count=Catalog.postingCount(bucket)
+                        local bucket=index.gramBlocks[width][fragment:sub(at,at+width-1)]
+                        local count=Catalog.textGramCount(bucket)
                         if not smallest or count<smallest then chosen,smallest=bucket,count end
                         if smallest==0 then break end
                         spend()
                     end
                     local seen={};blockIds={}
                     for position=1,smallest or 0 do
-                        local ordinal=Catalog.postingOrdinal(nil,chosen,position)
+                        local ordinal=Catalog.textGramOrdinal(chosen,position)
                         if not seen[ordinal] then seen[ordinal]=true;blockIds[#blockIds+1]=ordinal end
                         spend()
                     end

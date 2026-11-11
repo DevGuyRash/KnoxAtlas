@@ -691,6 +691,21 @@ function Catalog.postingId(catalog,bucket,position)
     return ordinal and Catalog.idAt(catalog,ordinal) or nil
 end
 
+function Catalog.textGramCount(bucket) return bucket and (#bucket-4)/3 or 0 end
+
+function Catalog.textGramFrequency(bucket)
+    if not bucket then return 0 end
+    local a,b,c,d=bucket:byte(1,4)
+    return ((a*256+b)*256+c)*256+d
+end
+
+function Catalog.textGramOrdinal(bucket,position)
+    if not bucket or position<1 or position>Catalog.textGramCount(bucket) then return nil end
+    local offset=5+(position-1)*3
+    local a,b,c=bucket:byte(offset,offset+2)
+    return a*65536+b*256+c+1
+end
+
 local function appendOrdinal(bucket,ordinal)
     if bucket.last==ordinal then return false end
     local value=ordinal-1
@@ -699,6 +714,28 @@ local function appendOrdinal(bucket,ordinal)
     bucket[chunk]=(bucket[chunk] or "")..packed
     bucket.count=bucket.count+1;bucket.last=ordinal
     return true
+end
+
+local function freezeTextGram(bucket,blockCount,work)
+    local count,frequency=bucket.count,bucket.frequency
+    if not finite(count) or count<1 or count~=math.floor(count) or count>blockCount then
+        JobBoundary.fail("invalid text gram posting count",0)
+    end
+    if not finite(frequency) or frequency<count or frequency~=math.floor(frequency) or frequency>4294967295 then
+        JobBoundary.fail("invalid text gram frequency",0)
+    end
+    local chunks=math.floor((count-1)/64)+1
+    if #bucket~=chunks then JobBoundary.fail("invalid text gram posting chunks",0) end
+    for index=1,chunks do
+        local chunk=bucket[index]
+        if type(chunk)~="string" or #chunk~=math.min(64,count-(index-1)*64)*3 then
+            JobBoundary.fail("invalid text gram posting chunk length",0)
+        end
+        work()
+    end
+    bucket[1]=string.char(math.floor(frequency/16777216),math.floor(frequency/65536)%256,
+        math.floor(frequency/256)%256,frequency%256)..bucket[1]
+    return chunks==1 and bucket[1] or table.concat(bucket)
 end
 
 function Catalog.newEntity(record)
@@ -835,7 +872,8 @@ function Catalog.buildJob(partitions, previous, options)
             return true
         end
         local configuration=assert(Json.encode({metadataMiB=metadataMiB,limits=limits,byteAllowance=resources.budgetBytes,
-            indexReserveBytes=resources.indexReserveBytes,textEncoding="ordinal24-chunks64",membershipEncoding="linkrefs-v2",representation=resources.representation}))
+            indexReserveBytes=resources.indexReserveBytes,textEncoding="ordinal24-chunks64",textGramEncoding="frequency32-ordinal24-v1",
+            membershipEncoding="linkrefs-v2",representation=resources.representation}))
         resources.configuration=configuration
         local coverage={partial=false,gaps={},rejectedSources={},changedPartitions=0,reusedPartitions=0,
             unresolvedRelations=0,droppedEntities=0,droppedRelations=0,truncatedAliases=0,
@@ -1376,6 +1414,14 @@ function Catalog.buildJob(partitions, previous, options)
             if incomplete then text.fallbackBlocks[#text.fallbackBlocks+1]=index end
             progress=0.75+0.2*index/math.max(1,#blocks.blocks);work()
         end
+        for width=1,3 do
+            local directory=text.gramBlocks[width]
+            for gram,bucket in pairs(directory) do
+                directory[gram]=freezeTextGram(bucket,#blocks.blocks,work)
+                bucket=nil
+                work()
+            end
+        end
         coverage.textBlockCount=#blocks.blocks;coverage.textFallbackBlocks=#text.fallbackBlocks
         coverage.textPostingCount,coverage.textFallbackCount=textPostingCount,#out.postings.text.fallbackIds
         if resources.exhausted then gap("metadata accounting budget reached") end
@@ -1391,10 +1437,10 @@ function Catalog.buildJob(partitions, previous, options)
         result=out
         return true
     end)
-    job.cancel = function() cancelled = true end
+    job.cancel = function() cancelled=true;thread=nil;frameLimit=nil end
     job.step = function(maxOps, frameBudget)
-        frameLimit=frameBudget
         if cancelled then return {done = true, progress = progress, error = "cancelled"} end
+        frameLimit=frameBudget
         local publication
         if not done then
             local ops = math.max(1, math.min(100000, math.floor(tonumber(maxOps) or 128)))
@@ -1406,6 +1452,8 @@ function Catalog.buildJob(partitions, previous, options)
                 if frameBudget and frameBudget.clock() >= frameBudget.deadline then break end
             end
         end
+        if done then thread=nil end
+        frameLimit=nil
         return {done = done, progress = progress, result = publication or result, error = failure}
     end
     return job

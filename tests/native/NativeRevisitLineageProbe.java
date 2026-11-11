@@ -8,11 +8,32 @@ import se.krka.kahlua.vm.JavaFunction;
 import zombie.Lua.LuaEventManager;
 import zombie.Lua.LuaManager;
 import zombie.inventory.ItemContainer;
+import zombie.iso.IsoCell;
+import zombie.iso.IsoChunk;
+import zombie.iso.IsoChunkMap;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 import zombie.iso.sprite.IsoSprite;
 
 public final class NativeRevisitLineageProbe {
+    private static IsoGridSquare loadedSquare(IsoCell cell, int x, int y) {
+        int chunkSize = IsoChunkMap.CHUNK_SIZE_IN_SQUARES;
+        int chunkX = Math.floorDiv(x, chunkSize);
+        int chunkY = Math.floorDiv(y, chunkSize);
+        var chunk = cell.getChunk(chunkX, chunkY);
+        if (chunk == null) {
+            chunk = new IsoChunk(cell);
+            chunk.wx = chunkX;
+            chunk.wy = chunkY;
+            var chunkMap = cell.getChunkMap(0);
+            chunk.refs.add(chunkMap);
+            if (!chunkMap.setChunkDirect(chunk, false)) throw new IllegalStateException("Cannot register native fixture chunk");
+        }
+        var square = new IsoGridSquare(cell, null, x, y, 0);
+        chunk.setSquare(Math.floorMod(x, chunkSize), Math.floorMod(y, chunkSize), 0, square);
+        return square;
+    }
+
     private static IsoObject fixture(IsoGridSquare square) {
         var object = new IsoObject();
         object.setSquare(square);
@@ -30,7 +51,23 @@ public final class NativeRevisitLineageProbe {
         zombie.ZomboidFileSystem.instance.init();
         LuaManager.init();
         LuaManager.thread.debugOwnerThread = Thread.currentThread();
-        var square = new IsoGridSquare(null, null, 100, 200, 0);
+        zombie.SoundManager.instance = new zombie.DummySoundManager();
+        var cell = new IsoCell(300, 300);
+        var chunkMap = cell.getChunkMap(0);
+        chunkMap.worldX = 100 / IsoChunkMap.CHUNK_SIZE_IN_SQUARES;
+        chunkMap.worldY = 200 / IsoChunkMap.CHUNK_SIZE_IN_SQUARES;
+        var square = loadedSquare(cell, 100, 200);
+        zombie.core.skinnedmodel.population.HairStyles.init();
+        zombie.core.skinnedmodel.population.BeardStyles.init();
+        var descriptor = new zombie.characters.SurvivorDesc();
+        descriptor.getHumanVisual().setHairColor(zombie.core.ImmutableColor.black);
+        descriptor.getHumanVisual().setBeardColor(zombie.core.ImmutableColor.black);
+        descriptor.getHumanVisual().setSkinColor(zombie.core.ImmutableColor.white);
+        descriptor.getHumanVisual().setSkinTextureName("F_White_01");
+        var player = new zombie.characters.IsoPlayer(cell, descriptor, 100, 200, 0, false);
+        player.playerIndex = 0;
+        zombie.characters.IsoPlayer.players[0] = player;
+        zombie.characters.IsoPlayer.setInstance(player);
         var building = new zombie.iso.areas.IsoBuilding();
         building.def = new zombie.iso.BuildingDef();
         building.def.id = 1;
@@ -81,7 +118,7 @@ public final class NativeRevisitLineageProbe {
         LuaManager.env.rawset("nativeSelectFixture", (JavaFunction) (frame, count) -> {
             int offset = ((Number) frame.get(0)).intValue();
             current[0] = fixtures.computeIfAbsent(offset, key -> {
-                var otherSquare = new IsoGridSquare(null, null, 100 + key, 200, 0);
+                var otherSquare = loadedSquare(cell, 100 + key, 200);
                 try { roomId.setLong(otherSquare, 1); }
                 catch (IllegalAccessException failure) { throw new IllegalStateException(failure); }
                 otherSquare.setRoom(room);

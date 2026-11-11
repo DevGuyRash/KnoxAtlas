@@ -5,6 +5,7 @@ local Text=require "KnoxAtlas/Text"
 local CatalogRelations=require "KnoxAtlas/CatalogRelations"
 local Catalog=require "KnoxAtlas/Catalog"
 local NativeLocations=require "KnoxAtlas/NativeLocations"
+local NativeIds=require "KnoxAtlas/NativeIds"
 local RoadZones=require "KnoxAtlas/RoadZones"
 local FuelObserver=require "KnoxAtlas/FuelObserver"
 local ContainerContinuity=require "KnoxAtlas/ContainerContinuity"
@@ -108,22 +109,32 @@ local function point(object)
 end
 
 local function clearInspection(self)
+    if self.inspectionIntent then self:_inspectionEvent("Ended",{attemptId=self.inspectionIntent.attemptId,reason="native_inspection_cleared"}) end
     self.inspectionIntent=nil;self.inspection=nil;self.mobileInspection=nil
 end
 
-local function visibleLootContainer(playerNum)
+local function visibleLootContainer(playerNum,inputKind)
     local loot=global("getPlayerLoot",playerNum)
-    if loot and loot.inventoryPane and not loot.collapsed and call(loot,"isVisible")==true then
-        return loot.inventoryPane.inventory
+    local pane=loot and loot.inventoryPane
+    if inputKind=="joypad" then
+        local focused=global("getFocusForPlayer",playerNum)
+        if not focused or focused~=loot and focused~=global("getPlayerInventory",playerNum)
+            or not focused.joyfocus or call(focused,"isVisible")~=true or call(focused,"isReallyVisible")~=true then return nil end
+    end
+    if pane and loot.isCollapsed==false and call(loot,"isVisible")==true and call(loot,"isReallyVisible")==true
+        and call(pane,"isVisible")==true and call(pane,"isReallyVisible")==true then
+        return pane.inventory
     end
 end
 
-local function containerContext(container)
+local function containerContext(container,playerNum)
     local parent=call(container,"getParent")
     local kind,collection,objectIndex,index="fixture"
+    local square,member
     if call(container,"isVehiclePart") or call(container,"isVehicleSeat") then
         kind,collection="vehicle","getMovingObjects"
         local part=call(container,"getVehiclePart")
+        member=part
         index=call(part,"getIndex")
         if global("instanceof",parent,"BaseVehicle")~=true or call(parent,"isRemovedFromWorld")~=false
             or call(part,"getVehicle")~=parent or call(part,"getItemContainer")~=container
@@ -137,23 +148,29 @@ local function containerContext(container)
     elseif call(container,"getContainingItem") then
         kind,collection,index="bag","getWorldObjects",0
         local item=call(container,"getContainingItem")
+        member=item
         parent=call(item,"getWorldItem")
         if global("instanceof",parent,"IsoWorldInventoryObject")~=true or call(parent,"getItem")~=item
             or call(item,"getInventory")~=container then return nil end
         objectIndex=call(parent,"getWorldObjectIndex")
-    elseif call(container,"getType")=="floor" then kind="floor" end
-    local square
+    elseif call(container,"getType")=="floor" then
+        local registered=ISInventoryPage and ISInventoryPage.floorContainer
+        local player=global("getSpecificPlayer",playerNum) or (playerNum==0 and global("getPlayer"))
+        if not registered or registered[(playerNum or 0)+1]~=container or not player then return nil end
+        kind,index,objectIndex,parent="floor",0,"floor",player
+        square=call(player,"getCurrentSquare")
+    end
     if collection then
         square=call(parent,"getCurrentSquare") or call(parent,"getSquare")
         if type(objectIndex)~="number" or objectIndex<0 or at(call(square,collection),objectIndex)~=parent then return nil end
         objectIndex=kind..":"..objectIndex
-    else
+    elseif kind~="floor" then
         square=call(container,"getSourceGrid") or call(parent,"getSquare")
         objectIndex=call(parent,"getObjectIndex")
         if type(objectIndex)=="number" and objectIndex<0 then return nil end
         index=call(parent,"getContainerIndex",container) or 0
     end
-    return {parent=parent,square=square,kind=kind,mobile=collection~=nil,objectIndex=objectIndex,containerIndex=index}
+    return {parent=parent,square=square,kind=kind,mobile=collection~=nil,objectIndex=objectIndex,containerIndex=index,member=member}
 end
 
 local function read(reader,maxBytes)
@@ -186,6 +203,7 @@ function Bridge.new(playerNum)
     sessionSequence=sessionSequence+1
     local self=setmetatable({playerNum=playerNum or 0,sessionMs=0,activeSeconds=0,
         lastWall=global("getTimestampMs") or 0,inspectionCounter=0,samples={},diagnostics={},
+        inspectionEvents={},inspectionOrdinal=0,inspectionBindings={},inspectionBindingCount=0,inspectionBindingSequence=0,
         sessionId=tostring(global("getTimestampMs") or 0)..":"..sessionSequence,mapRevision=0,worldClockGeneration=0,nativeRoadCacheOwner={}},Bridge)
     self.containerContinuity=ContainerContinuity.new(self.sessionId)
     self.mods=strings(global("getActivatedMods"))
@@ -242,8 +260,7 @@ function Bridge:advance()
     local paused=global("isGamePaused")==true
     local player=self:player()
     if not player then clearInspection(self)
-    elseif self.mobileInspection and (visibleLootContainer(self.playerNum)~=self.mobileInspection.container
-        or not self:containerLocator(self.mobileInspection.container)) then clearInspection(self) end
+    else self:validateInspection() end
     if not paused and player then self.activeSeconds=self.activeSeconds+elapsed end
     local gameHours=call(gameTime,"getWorldAgeHours")
     self.worldDiscontinuity=type(gameHours)=="number" and gameHours==gameHours and gameHours>-math.huge
@@ -338,7 +355,7 @@ function Bridge:readModFileJob(modId,path,limit)
     return job
 end
 
-function Bridge:catalogJob(onDefinitions)
+function Bridge:catalogJob(onDefinitions,priorIdentity)
     local bridge=self
     return Scheduler.job("native-definitions",5,self.modSignature..self.mapSignature,function(pulse)
         local coverage={}
@@ -479,6 +496,7 @@ function Bridge:catalogJob(onDefinitions)
             report.building=index+1;report.processed=index+1;report.progress=report.processed/math.max(1,report.total);checkpoint()
         end
         geometry=locationBuilder.finish("pending");locationBuilder=nil
+        NativeIds.reuseEqualColumns(geometry.storage.ids,priorIdentity,checkpoint);priorIdentity=nil
         phase("location_fingerprinting",nil,geometry.count)
         local columns=geometry.storage
         local geometrySignature=fingerprint({mapId=columns.mapId,names=columns.names,categories=columns.categories,buildings=columns.buildings,rooms=columns.rooms,
@@ -846,7 +864,7 @@ function Bridge:staticPopulationAt(x,y,z)
 end
 
 function Bridge:containerLocator(container)
-    local context=containerContext(container)
+    local context=containerContext(container,self.playerNum)
     if not context then
         if self.mobileInspection and self.mobileInspection.container==container then clearInspection(self) end
         return nil
@@ -863,8 +881,12 @@ function Bridge:containerLocator(container)
         if visibleLootContainer(self.playerNum)~=active.container then clearInspection(self);return nil end
         if active.container~=container then return nil end
         continuity,reason=active.token,"mobile_inspection_continuity_unverified"
-    else continuity,reason=self.containerContinuity:identify(p,objectIndex) end
-    if not continuity then return nil end
+    else
+        local retirement=self.containerContinuity.retirement
+        continuity,reason=self.containerContinuity:identify(p,objectIndex)
+        if retirement~=self.containerContinuity.retirement then self:_inspectionEvent("Invalidated",{reason="continuity_registry_capacity_retirement"}) end
+    end
+    if not continuity then self:_inspectionEvent("Invalidated",{reason="continuity_registry_capacity"});return nil end
     return {id=table.concat({self.mapSignature,p.x,p.y,p.z,kind,index,objectIndex or "?"},":"),
         mapId=self.mapSignature,x=p.x,y=p.y,z=p.z,objectType=kind,sprite=tostring(sprite or "unknown"),
         containerKind=context.kind,containerIndex=index,objectIndex=objectIndex,continuitySession=self.sessionId,continuityReason=reason,
@@ -872,6 +894,12 @@ function Bridge:containerLocator(container)
 end
 
 function Bridge:containerLocationChanged(object,reason)
+    for id,binding in pairs(self.inspectionBindings) do
+        if object==binding.parent or object==binding.square or object==binding.chunk then
+            self.inspectionBindings[id]=nil;self.inspectionBindingCount=self.inspectionBindingCount-1
+            self:_inspectionEvent("Invalidated",{identityToken=binding.token,reason=reason})
+        end
+    end
     local mobile=self.mobileInspection
     local intent=self.inspectionIntent
     local square=call(object,"getSquare") or object
@@ -886,21 +914,53 @@ function Bridge:containerLocationChanged(object,reason)
     return changed or mobileChanged or false
 end
 
-function Bridge:beginInspection(container)
-    local context=containerContext(container)
+function Bridge:endInspection(reason)
+    local intent=self.inspectionIntent
+    if intent then self:_inspectionEvent("Ended",{attemptId=intent.attemptId,reason=reason or "inspection_ended"}) end
+    self.inspectionIntent=nil
+    clearInspection(self)
+end
+
+function Bridge:validateInspection()
+    local intent=self.inspectionIntent
+    if not intent then return nil end
+    local container=visibleLootContainer(self.playerNum,intent.inputKind)
+    local locator=container and self:containerLocator(container)
+    if not locator or locator.id~=intent.id or locator.replacementToken~=intent.replacementToken then
+        self:endInspection("selection_visibility_focus_or_identity_changed");return nil
+    end
+    return locator,container
+end
+
+function Bridge:beginInspection(container,inputKind,request)
+    if visibleLootContainer(self.playerNum,inputKind)~=container then clearInspection(self);return end
+    local context=containerContext(container,self.playerNum)
     if not context then clearInspection(self);return end
     if context.mobile then
-        if visibleLootContainer(self.playerNum)~=container then clearInspection(self);return end
         if self.mobileInspection and self.mobileInspection.container==container then
             local current=self:containerLocator(container)
-            if current and self.inspectionIntent and self.inspectionIntent.id==current.id then return end
+            if current and self.inspectionIntent and self.inspectionIntent.id==current.id
+                and self.inspectionIntent.replacementToken==current.replacementToken then
+                if inputKind then self.inspectionIntent.inputKind=inputKind end
+                return
+            end
         end
         clearInspection(self)
         self.mobileInspectionSequence=(self.mobileInspectionSequence or 0)+1
         self.mobileInspection={container=container,token=self.sessionId..":mobile-inspection:"..self.mobileInspectionSequence}
-    else clearInspection(self) end
+    end
     local locator=self:containerLocator(container)
-    if locator then self.inspectionIntent={id=locator.id,x=locator.x,y=locator.y,z=locator.z,sessionMs=self.sessionMs} end
+    local intent=self.inspectionIntent
+    if locator and intent and intent.id==locator.id and intent.replacementToken==locator.replacementToken then
+        if inputKind then intent.inputKind=inputKind end
+        return
+    end
+    self.inspection=nil
+    if not context.mobile then self.mobileInspection=nil end
+    if locator then
+        self.inspectionIntent={id=locator.id,replacementToken=locator.replacementToken,x=locator.x,y=locator.y,z=locator.z,
+            sessionMs=self.sessionMs,inputKind=inputKind,attemptId=request and request.attemptId,startCapture=request and request.capture,container=container,selectionPolicy=request and request.selectionPolicy}
+    else clearInspection(self) end
 end
 
 function Bridge:containerCounts(container,limit)
@@ -920,14 +980,7 @@ function Bridge:containerCounts(container,limit)
     return counts
 end
 
-function Bridge:visibleInventorySample(settings)
-    local container=visibleLootContainer(self.playerNum)
-    if not container or call(container,"isInCharacterInventory",self:player()) then clearInspection(self);return nil end
-    if self.mobileInspection and self.mobileInspection.container~=container then clearInspection(self) end
-    local locator=self:containerLocator(container)
-    if not locator or not self.inspectionIntent or self.inspectionIntent.id~=locator.id then clearInspection(self);return nil end
-    local counts,countReason=self:containerCounts(container,4096)
-    if not counts then return nil,countReason end
+function Bridge:_settledInventorySample(settings,counts,locator,container)
     local tokens={}; for id,n in pairs(counts) do tokens[#tokens+1]=id.."="..n end; table.sort(tokens)
     local signature=hash(table.concat(tokens,"|"))
     local current=self.inspection
@@ -969,9 +1022,250 @@ function Bridge:visibleInventorySample(settings)
         containerClass=locator.objectType,counts=counts,gameHours=self.gameHours,sessionMs=self.sessionMs,
         sessionId=self.sessionId,worldClockGeneration=self.worldClockGeneration,
         sync=client==false and "verified" or client==true and "stabilized" or "incomplete",runtimeMode=runtimeMode,
+        runtimeLane=client==false and "sp" or "unknown",definitionSignature=self.modSignature,
         visible=true,inspectionId=current.visitId,visitId=current.visitId,inspectionStartedSessionMs=current.startMs,settled=pending==0,
         pendingTransfers=pending,countSemantics="direct_item_entries",countsComplete=true,countSource="native_direct_entries",contamination={},
         buildingId=buildingDef and tostring(call(buildingDef,"getIDString")) or nil,buildingClusterId=buildingClusterId}
+end
+
+local function finiteInspection(value)
+    return type(value)=="number" and value==value and value>-math.huge and value<math.huge
+end
+
+local function selectedReadContext(self,container,locator)
+    local intent=self.inspectionIntent
+    if not intent or intent.container~=container or not locator or intent.id~=locator.id
+        or visibleLootContainer(self.playerNum,intent.inputKind)~=container
+        or call(container,"isInCharacterInventory",self:player())~=false then return nil end
+    local context=containerContext(container,self.playerNum)
+    local square=context and context.square
+    local p=point(square)
+    local chunk=call(square,"getChunk")
+    if not p or not finiteInspection(p.x) or not finiteInspection(p.y) or not finiteInspection(p.z)
+        or p.x~=locator.x or p.y~=locator.y or p.z~=locator.z or not chunk
+        or call(global("getCell"),"getGridSquare",p.x,p.y,p.z)~=square then return nil end
+    if context.kind=="fixture" then
+        local index=context.objectIndex
+        local slot=context.containerIndex
+        if call(context.parent,"getSquare")~=square or not finiteInspection(index) or index<0 or index%1~=0
+            or at(call(square,"getObjects"),index)~=context.parent or not finiteInspection(slot) or slot<0 or slot%1~=0
+            or call(context.parent,"getContainerByIndex",slot)~=container then return nil end
+    end
+    context.chunk=chunk
+    return context
+end
+
+local function sameReadContext(before,after)
+    return before and after and before.parent==after.parent and before.square==after.square and before.chunk==after.chunk
+        and before.kind==after.kind and before.objectIndex==after.objectIndex
+        and before.containerIndex==after.containerIndex and before.member==after.member
+end
+
+function Bridge:inspectionCapture()
+    self.inspectionOrdinal=self.inspectionOrdinal+1
+    local raw=global("getTimestampMs")
+    local hours=call(global("getGameTime"),"getWorldAgeHours")
+    local paused=global("isGamePaused")
+    local rollback=finiteInspection(raw) and self.inspectionRawMs and raw<self.inspectionRawMs or false
+    local worldRollback=finiteInspection(hours) and self.inspectionGameHours and hours<self.inspectionGameHours or false
+    self.inspectionClockDiscontinuity=self.inspectionClockDiscontinuity or rollback or worldRollback
+    self.inspectionWorldDiscontinuity=self.inspectionWorldDiscontinuity or worldRollback
+    self.inspectionRawMs=raw;self.inspectionGameHours=hours
+    return {ordinal=self.inspectionOrdinal,rawMs=raw,sessionId=self.sessionId,sessionMs=self.sessionMs,
+        gameHours=hours,worldClockGeneration=self.worldClockGeneration,paused=paused,
+        quality=finiteInspection(raw) and finiteInspection(hours) and type(paused)=="boolean" and "raw_getTimestampMs" or "unavailable",
+        discontinuity=self.inspectionClockDiscontinuity or false,worldDiscontinuity=self.inspectionWorldDiscontinuity or false}
+end
+
+function Bridge:_inspectionEvent(kind,data,capture)
+    local event=data or {}
+    event.kind=kind;event.capture=capture or self:inspectionCapture()
+    self.inspectionOrdinal=self.inspectionOrdinal+1
+    event.capture.ordinal=self.inspectionOrdinal
+    event.capture.discontinuity=event.capture.discontinuity or self.inspectionClockDiscontinuity or false
+    event.capture.worldDiscontinuity=event.capture.worldDiscontinuity or self.inspectionWorldDiscontinuity or false
+    self.inspectionClockDiscontinuity=nil;self.inspectionWorldDiscontinuity=nil
+    if #self.inspectionEvents>=256 then
+        self.inspectionEvents={{kind="Invalidated",reason="native_event_queue_overflow",capture=event.capture}}
+    else self.inspectionEvents[#self.inspectionEvents+1]=event end
+    if self.inspectionSink and not self.deliveringInspectionEvents then
+        self.deliveringInspectionEvents=true
+        local ok,failure=pcall(self.inspectionSink)
+        self.deliveringInspectionEvents=false
+        if not ok then
+            self.inspectionSinkFailure=tostring(failure)
+            self.inspectionEvents={{kind="Invalidated",reason="native_event_delivery_failed",capture=self:inspectionCapture()}}
+            print("KnoxAtlas inspection delivery failed: "..self.inspectionSinkFailure)
+        end
+    end
+    return event
+end
+
+function Bridge:takeInspectionEvents()
+    local events=self.inspectionEvents;self.inspectionEvents={}
+    return events
+end
+
+function Bridge:inspectionIdentity(container,locator)
+    local parent=call(container,"getParent")
+    local square=call(container,"getSourceGrid")
+    local chunk=call(square,"getChunk")
+    local objectIndex=call(parent,"getObjectIndex")
+    local containerIndex=call(parent,"getContainerIndex",container)
+    local dimension=8
+    local expected=zombie and zombie.iso and zombie.iso.IsoObject and zombie.iso.IsoObject.class
+    local class=call(parent,"getClass")
+    local exact=expected~=nil and class~=nil and rawequal(class,expected)
+    local valid=locator and locator.containerKind=="fixture" and self.build=="42.22.2" and exact
+        and square~=nil and chunk~=nil and call(parent,"getSquare")==square
+        and type(objectIndex)=="number" and objectIndex>=0 and objectIndex%1==0
+        and at(call(square,"getObjects"),objectIndex)==parent
+        and type(containerIndex)=="number" and containerIndex>=0 and containerIndex%1==0
+        and call(parent,"getContainerByIndex",containerIndex)==container
+        and dimension==8 and call(chunk,"getGridSquare",locator.x%dimension,locator.y%dimension,locator.z)==square
+    if not valid then return nil,"native_loaded_base_fixture_identity_unavailable" end
+    local old=self.inspectionBindings[locator.id]
+    if old and (old.container~=container or old.parent~=parent or old.square~=square or old.chunk~=chunk
+        or old.objectIndex~=objectIndex or old.containerIndex~=containerIndex) then
+        self.inspectionBindings[locator.id]=nil;self.inspectionBindingCount=self.inspectionBindingCount-1
+        self:_inspectionEvent("Invalidated",{identityToken=old.token,reason="native_reference_tuple_changed"})
+        old=nil
+    end
+    if not old then
+        if self.inspectionBindingCount>=2048 then return nil,"native_reference_capacity" end
+        self.inspectionBindingSequence=self.inspectionBindingSequence+1
+        old={container=container,parent=parent,square=square,chunk=chunk,objectIndex=objectIndex,
+            containerIndex=containerIndex,token=self.sessionId..":binding:"..self.inspectionBindingSequence}
+        self.inspectionBindings[locator.id]=old;self.inspectionBindingCount=self.inspectionBindingCount+1
+    end
+    return old.token
+end
+
+function Bridge:releaseInspectionBindings(retained)
+    for id,value in pairs(self.inspectionBindings) do
+        if not retained[value.token] and value.token~=self.inspectionPendingToken and not (self.inspectionIntent and self.inspectionIntent.id==id) then
+            self.inspectionBindings[id]=nil;self.inspectionBindingCount=self.inspectionBindingCount-1
+        end
+    end
+end
+
+function Bridge:inspectionSelectionAttempt(container,inputKind)
+    local intent=self.inspectionIntent
+    if intent and intent.container==container and visibleLootContainer(self.playerNum,intent.inputKind)==container then
+        return {duplicate=true,intent=intent}
+    end
+    self:endInspection("selection_switched")
+    local capture=self:inspectionCapture()
+    local locator=self:containerLocator(container)
+    local retainedIdentityToken
+    if not locator then
+        for _,binding in pairs(self.inspectionBindings) do
+            if binding.container==container then retainedIdentityToken=binding.token;break end
+        end
+    end
+    self.inspectionCounter=self.inspectionCounter+1
+    local request={attemptId=self.sessionId..":attempt:"..self.inspectionCounter,capture=capture,
+        locator=locator,inputKind=inputKind,selectionPolicy="manual_"..inputKind}
+    local token,reason=self:inspectionIdentity(container,locator)
+    request.identityToken=token;request.identityReason=reason
+    self.inspectionPendingToken=token
+    self:_inspectionEvent("SelectionAttempt",{attemptId=request.attemptId,sample=locator and
+        self:inspectionMetadata(locator,container),identityToken=token,identityReason=reason,
+        selectionPolicy=request.selectionPolicy,inputKind=inputKind,retainedIdentityToken=retainedIdentityToken},capture)
+    return request
+end
+
+function Bridge:inspectionSelectionResult(request,container,succeeded,inputKind)
+    if request and request.duplicate then
+        local intent=self.inspectionIntent
+        local locator=container and self:containerLocator(container)
+        if succeeded and intent and intent==request.intent and intent.container==container
+            and locator and locator.id==intent.id and locator.replacementToken==intent.replacementToken then
+            self:beginInspection(container,inputKind)
+        end
+        self:validateInspection();return
+    end
+    if not request then self:validateInspection();return end
+    self.inspectionPendingToken=nil
+    if not succeeded or visibleLootContainer(self.playerNum,inputKind)~=container then
+        self:_inspectionEvent("Ended",{attemptId=request.attemptId,reason="selection_failed"});return
+    end
+    self:beginInspection(container,inputKind,request)
+    self:_inspectionEvent("SelectionConfirmed",{attemptId=request.attemptId})
+end
+
+function Bridge:inspectionMetadata(locator,container)
+    local building=call(call(container,"getSourceGrid"),"getBuilding")
+    local def=call(building,"getDef")
+    local x,y,x2,y2=call(def,"getX"),call(def,"getY"),call(def,"getX2"),call(def,"getY2")
+    local geometry
+    if finiteInspection(x) and finiteInspection(y) and finiteInspection(x2) and finiteInspection(y2)
+        and x%1==0 and y%1==0 and x2%1==0 and y2%1==0 and x2>x and y2>y
+        and locator.x>=x and locator.x<x2 and locator.y>=y and locator.y<y2 then
+        geometry=table.concat({"native-building",self.mapSignature,x,y,x2,y2},"|")
+    end
+    local client=global("isClient")
+    return {scopeId=self.scopeId,locator=locator,containerKind=locator.containerKind,containerClass=locator.objectType,
+        identityQuality="composed",origin="unknown",runtimeMode=client==false and "singleplayer" or client==true and "multiplayer" or "unknown",
+        runtimeLane=client==false and "sp" or "unknown",definitionSignature=self.modSignature,
+        buildingId=def and call(def,"getIDString"),buildingClusterId=geometry}
+end
+
+function Bridge:inspectionOwnAction(container,id,phase,deltas,mergedActionId)
+    local locator=self:containerLocator(container)
+    self:_inspectionEvent("OwnAction",{locator=locator,actionId=id,phase=phase,deltas=deltas,mergedActionId=mergedActionId})
+end
+
+function Bridge:inventoryObservation(settings)
+    local tick=self:inspectionCapture()
+    local locator,container=self:validateInspection()
+    local settled,reason
+    if container and (not self.lastInspectionReadRaw or not finiteInspection(tick.rawMs)
+        or tick.rawMs-self.lastInspectionReadRaw>=200 or tick.rawMs<self.lastInspectionReadRaw) then
+        self.lastInspectionReadRaw=tick.rawMs
+        local token,identityReason=self:inspectionIdentity(container,locator)
+        local context=selectedReadContext(self,container,locator)
+        local begin=self:inspectionCapture()
+        local counts
+        if context then counts,reason=self:containerCounts(container,4096)
+        else reason="native_selected_loaded_context_unavailable" end
+        local capture=self:inspectionCapture()
+        local currentLocator,currentContainer=self:validateInspection()
+        local currentToken,currentReason
+        if currentContainer==container then currentToken,currentReason=self:inspectionIdentity(currentContainer,currentLocator) end
+        local selected=visibleLootContainer(self.playerNum,self.inspectionIntent and self.inspectionIntent.inputKind)==container
+        local currentContext=currentContainer==container and selectedReadContext(self,currentContainer,currentLocator)
+        if not sameReadContext(context,currentContext) or not selected or not currentLocator
+            or currentLocator.id~=locator.id or currentLocator.replacementToken~=locator.replacementToken then
+            counts=nil;reason="native_selected_tuple_changed_during_read"
+        end
+        if token~=currentToken then currentToken=nil;currentReason="native_learning_tuple_changed_during_read" end
+        local pending=0
+        if ISTimedActionQueue then
+            local queue=ISTimedActionQueue.getTimedActionQueue(self:player())
+            for _,action in ipairs(queue and queue.queue or {}) do
+                if action.srcContainer==container or action.destContainer==container then pending=pending+1 end
+            end
+        end
+        self:_inspectionEvent("Read",{attemptId=self.inspectionIntent and self.inspectionIntent.attemptId,
+            beginCapture=begin,counts=counts,failure=reason,identityToken=currentToken,identityReason=currentReason or identityReason,
+            selectedAndVisible=selected,pendingActions=pending},capture)
+        local settledLocator,settledContainer=self:validateInspection()
+        local settledContext=settledContainer==container and selectedReadContext(self,settledContainer,settledLocator)
+        if counts and sameReadContext(context,settledContext) and settledLocator
+            and settledLocator.id==locator.id and settledLocator.replacementToken==locator.replacementToken then
+            settled=self:_settledInventorySample(settings,counts,locator,container)
+            if settled then settled.capture=capture
+                settled.selectionPolicy=self.inspectionIntent and self.inspectionIntent.selectionPolicy
+                settled.nativeIdentityToken=currentToken
+                if currentToken then settled.continuityPolicy="42.22.2_exact_base_IsoObject_v1" end end
+        end
+    end
+    local finalLocator,finalContainer=self:validateInspection()
+    local finalToken,finalReason
+    if finalContainer then finalToken,finalReason=self:inspectionIdentity(finalContainer,finalLocator) end
+    self:_inspectionEvent("Tick",{selectedAndVisible=finalContainer~=nil,identityToken=finalToken,identityReason=finalReason},self:inspectionCapture())
+    return {events=self:takeInspectionEvents(),derivedSettledSample=settled,error=reason}
 end
 
 function Bridge:rules()
@@ -992,6 +1286,8 @@ function Bridge:shutdown()
     if self.nativeRoadPendingLabels then self.nativeRoadPendingLabels.job.cancel();self.nativeRoadPendingLabels=nil end
     NativeRoadCache.release(self)
     if self.fuelObserver then self.fuelObserver:shutdown() end
+    self:endInspection("shutdown")
+    self.inspectionBindings={};self.inspectionBindingCount=0;self.inspectionSink=nil
     self.containerContinuity:clear()
     clearInspection(self)
 end

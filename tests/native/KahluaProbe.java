@@ -64,6 +64,18 @@ public final class KahluaProbe {
             thread.debugOwnerThread = Thread.currentThread();
             environment.rawset("probeNanos", (JavaFunction) (frame, count) ->
                     frame.push((double) System.nanoTime()));
+            environment.rawset("probeSameReference", (JavaFunction) (frame, count) -> {
+                if (count != 2) {
+                    throw new IllegalArgumentException("probeSameReference requires two values");
+                }
+                return frame.push(frame.get(0) == frame.get(1));
+            });
+            environment.rawset("probeFreshString", (JavaFunction) (frame, count) -> {
+                if (count != 1 || !(frame.get(0) instanceof String value)) {
+                    throw new IllegalArgumentException("probeFreshString requires one String");
+                }
+                return frame.push(new String(value.toCharArray()));
+            });
             Map<String, Object> modules = new HashMap<>();
             List<WeakReference<Object>> watched = new ArrayList<>();
             environment.rawset("probeWatch", (JavaFunction) (frame, count) -> {
@@ -106,6 +118,29 @@ public final class KahluaProbe {
                     return frame.push(Files.readString(fixture));
                 } catch (java.io.IOException failure) {
                     throw new IllegalArgumentException("Cannot load fixture " + filename, failure);
+                }
+            });
+            environment.rawset("dofile", (JavaFunction) (frame, count) -> {
+                if (count != 1 || !(frame.get(0) instanceof String filename)) {
+                    throw new IllegalArgumentException("dofile requires one test support filename");
+                }
+                try {
+                    Path fixtureRoot = moduleRoot.resolve("../../../../../../../tests/support").toRealPath();
+                    Path fixture = fixtureRoot.getParent().getParent().resolve(filename).toRealPath();
+                    if (!fixture.startsWith(fixtureRoot) || !Files.isRegularFile(fixture)
+                            || !fixture.getFileName().toString().endsWith(".lua")) {
+                        throw new IllegalArgumentException("Lua fixture is outside the test support folder");
+                    }
+                    LuaClosure loaded = LuaCompiler.loadstring(Files.readString(fixture), fixture.toString(), environment);
+                    Object[] values = thread.pcall(loaded, new Object[0]);
+                    if (values.length == 0 || !Boolean.TRUE.equals(values[0])) {
+                        throw new IllegalStateException("Cannot execute test support file " + filename
+                                + ": " + Arrays.deepToString(values));
+                    }
+                    for (int result = 1; result < values.length; result++) frame.push(values[result]);
+                    return values.length - 1;
+                } catch (java.io.IOException failure) {
+                    throw new IllegalArgumentException("Cannot load test support file " + filename, failure);
                 }
             });
             environment.rawset("require", (JavaFunction) (frame, count) -> {

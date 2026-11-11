@@ -7,6 +7,7 @@ local App = require "KnoxAtlas/App"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Json = require "KnoxAtlas/Json"
 local Storage = require "KnoxAtlas/Storage"
+local Fixture = dofile(root .. "/tests/support/learning_fixture.lua")
 local passed, failed = 0, 0
 
 local function equal(actual, expected, reason)
@@ -24,6 +25,21 @@ local function copy(value)
     local result = {}
     for key, item in pairs(value) do result[key] = copy(item) end
     return result
+end
+
+local function historicalForecast(memory, state, id, bucket)
+    local reference=assert(state.containers[id].forecasts[bucket],"the actual saved reference remains present")
+    local stored=assert(state.learning.forecasts[reference.id],"the saved reference joins the sole forecast store")
+    for _,record in ipairs(memory:records()) do
+        if record.kind=="memory_container" and record.properties.memoryId==id then
+            local forecast=assert(record.properties.forecasts[bucket],"the actual public history remains present")
+            assert(stored.id==reference.id and forecast.id==reference.id and forecast.baselineId==reference.baselineId,
+                "the public history resolves the saved reference ID and baseline")
+            assert(forecast.historicalStatus==stored.public.status,"the historical status resolves the original stored payload")
+            return forecast
+        end
+    end
+    error("the public Memory records must contain the observed container")
 end
 
 local function point(x, y)
@@ -85,7 +101,10 @@ local function bridgeFixture(records, profile)
     function bridge:advance() self.sessionMs=self.sessionMs+50; self.wallMs=self.wallMs+50 end
     function bridge:capabilities() return {registry=true, streets=true} end
     function bridge:telemetry() return {position=copy(self.position), vehicle=copy(self.vehicle), sessionMs=self.sessionMs, gameHours=self.gameHours} end
-    function bridge:visibleInventorySample() return nil end
+    function bridge:inventoryObservation() return {events={}} end
+    function bridge:takeInspectionEvents() return {} end
+    function bridge:endInspection() end
+    function bridge:releaseInspectionBindings() end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
     function bridge:explorationGrid() return 1,"fixture-unit-grid" end
@@ -133,33 +152,46 @@ local app=App.new(bridge,store(ioFixture,bridge:scope()),{global={
     ["respawn.contamination"]="balanced",["memory.dwellSeconds"]=0,["memory.reminders"]=true}})
 settle(app)
 local sampleBridge
+local sampleRawMs=0
 if nativeContainer then
     local Bridge=require "KnoxAtlas/Bridge"
     local Continuity=require "KnoxAtlas/ContainerContinuity"
+    getTimestampMs=function() return sampleRawMs end
+    getGameTime=function() return {getWorldAgeHours=function() return sampleBridge and sampleBridge.gameHours or 0 end} end
+    isGamePaused=function() return false end
     sampleBridge=Bridge.new(0)
     sampleBridge.sessionId="app-native-session"
     sampleBridge.scopeId=app.scope.id
     sampleBridge.mapSignature=app.scope.maps
     sampleBridge.containerContinuity=Continuity.new(sampleBridge.sessionId)
-    getPlayerLoot=function() return {inventoryPane={inventory=nativeContainer},isVisible=function() return true end} end
+    getPlayerLoot=function() return {isCollapsed=false,inventoryPane={inventory=nativeContainer,isVisible=function() return true end,isReallyVisible=function() return true end},isVisible=function() return true end,isReallyVisible=function() return true end} end
     nativeClearItems();nativeAddItem("Base.Hammer")
 end
 local function observed(hours,nails)
     if sampleBridge then
         if nails>0 then nativeAddItem("Base.Nails") end
         sampleBridge.gameHours,sampleBridge.sessionMs=hours,hours*3600000
-        sampleBridge.inspection=nil;sampleBridge:beginInspection(nativeContainer)
-        return assert(sampleBridge:visibleInventorySample({["memory.dwellSeconds"]=0,["memory.settleMs"]=0}))
+        sampleRawMs=sampleBridge.sessionMs
+        sampleBridge:endInspection("test_revisit")
+        local request=sampleBridge:inspectionSelectionAttempt(nativeContainer,"mouse")
+        sampleBridge:inspectionSelectionResult(request,nativeContainer,true,"mouse")
+        local observation=sampleBridge:inventoryObservation({["memory.dwellSeconds"]=0,["memory.settleMs"]=0})
+        app:observeInspection(observation.events)
+        return assert(observation.derivedSettledSample)
     end
-    return {visible=true,scopeId=app.scope.id,identityQuality="composed",origin="unknown",containerKind="fixture",
+    return Fixture.fullSample({visible=true,scopeId=app.scope.id,identityQuality="verified",origin="natural",containerKind="fixture",
         containerClass="crate",buildingId="B",ownStorage=false,gameHours=hours,sessionMs=hours*3600000,
         sessionId="app-native-session",inspectionId="visit-"..hours,sync="verified",runtimeMode="singleplayer",
         settled=true,pendingTransfers=0,countsComplete=true,counts={["Base.Hammer"]=1,["Base.Nails"]=nails>0 and nails or nil},
         countSemantics="direct_item_entries",countSource="native_direct_entries",contamination={},
         locator={x=100,y=200,z=0,mapId=app.scope.maps,objectIndex=0,containerIndex=0,objectType="crate",
-            sprite="crate",continuitySession="app-native-session",replacementToken="app-native-epoch"}}
+            sprite="crate",continuitySession="app-native-session",replacementToken="app-native-epoch"}})
 end
-for visit=0,5 do app:observe(observed(1+visit*24,visit)) end
+for visit=0,5 do
+    local value=observed(1+visit*24,visit)
+    if not sampleBridge then Fixture.reserve(app,value,currentRules) end
+    app:observe(value)
+end
 app:publish()
 local id=app.memory:serialize().order[1]
 local function estimates(records)
@@ -193,7 +225,7 @@ if sampleBridge then sampleBridge:shutdown() end
 app:shutdown()
 assert(public==0 and visible==0 and delivered==1,"App's confirmed rules transition must withdraw incompatible current estimates without another inspection\n"..summary)
 local storage=store(ioFixture,bridge:scope())
-local job=storage:saveJob("memory",{schema=1,state=oldSaved})
+local job=storage:saveJob("memory",{schema=2,kind="knoxatlas_memory",state=oldSaved})
 local complete
 for _=1,10000 do
     local result=job.step(128)
@@ -206,7 +238,7 @@ local restored=App.new(bridge,storage,{global={
 assert(restored.scope.rules==currentRules.signature,"startup scope already contains the current rules")
 assert(estimates(restored.memory:records())==0,"startup retires saved old forecasts before another inventory inspection")
 assert(estimates(restored:view().memory.records)==0,"the first public App view cannot expose incompatible saved forecasts")
-local historical=restored.memory:serialize().containers[id].forecasts["24_72h"]
+local historical=historicalForecast(restored.memory,restored.memory:serialize(),id,"24_72h")
 assert(historical.historicalStatus=="estimated" and historical.applicability=="historical")
 assert(restored.memory:serialize().containers[id].note=="Keep my private reminder")
 settle(restored)
@@ -215,7 +247,8 @@ restored:flush()
 settle(restored)
 local saved=assert(storage:load("memory")).state
 assert(saved.rulesSignature==currentRules.signature,"the standalone transition persists without a private observation")
-assert(saved.containers[id].forecasts["24_72h"].historicalStatus=="estimated","bounded maintenance preserves inactive prediction history")
+local savedHistorical=historicalForecast(restored.memory,saved,id,"24_72h")
+assert(savedHistorical.historicalStatus=="estimated","bounded maintenance preserves inactive prediction history")
 local revision=restored.memory:serialize().revision
 for _=1,60 do restored:tick() end
 assert(restored.memory:serialize().revision==revision,"repeated unchanged rules cannot mutate memory or train outcomes")

@@ -87,7 +87,10 @@ local function bridgeFixture(records, profile)
     function bridge:advance() self.sessionMs=self.sessionMs+50; self.wallMs=self.wallMs+50 end
     function bridge:capabilities() return {registry=true, streets=true} end
     function bridge:telemetry() return {position=copy(self.position), vehicle=copy(self.vehicle), sessionMs=self.sessionMs, gameHours=self.gameHours} end
-    function bridge:visibleInventorySample() return nil end
+    function bridge:inventoryObservation() return {events={}} end
+    function bridge:takeInspectionEvents() return {} end
+    function bridge:endInspection() end
+    function bridge:releaseInspectionBindings() end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
     function bridge:explorationGrid() return 1,"fixture-unit-grid" end

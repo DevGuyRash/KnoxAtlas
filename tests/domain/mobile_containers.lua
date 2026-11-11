@@ -2,15 +2,29 @@ local root=(arg and arg[0] and arg[0]:match("^(.*)/tests/domain/[^/]+$")) or "."
 if package and package.path then package.path=root.."/Contents/mods/KnoxAtlas/42/media/lua/client/?.lua;"..package.path end
 local Bridge=require "KnoxAtlas/Bridge"
 local player={}
-local loot={inventoryPane={},isVisible=function() return true end}
+local loot={isCollapsed=false,inventoryPane={isVisible=function() return true end,isReallyVisible=function() return true end},
+    isVisible=function() return true end,isReallyVisible=function() return true end}
 getSpecificPlayer=function() return player end
 getPlayer=function() return nil end
 getPlayerLoot=function() return loot end
 instanceof=function(object,class) return object and object.nativeClass==class or false end
 local settings={["memory.dwellSeconds"]=0,["memory.settleMs"]=0}
+local rawMs,selectedSquare=0
+getTimestampMs=function() return rawMs end
+getGameTime=function() return {getWorldAgeHours=function() return 1 end} end
+isGamePaused=function() return false end
+getCell=function() return {getGridSquare=function(_,x,y,z)
+    if selectedSquare and x==selectedSquare:getX() and y==selectedSquare:getY() and z==selectedSquare:getZ() then return selectedSquare end
+end} end
+local function poll(bridge)
+    rawMs=rawMs+200;bridge.sessionMs=rawMs
+    return bridge:inventoryObservation(settings).derivedSettledSample
+end
 local function vehicleFixture()
     local state={reads=0,removed=false}
     local square={getX=function() return 100 end,getY=function() return 200 end,getZ=function() return 0 end}
+    local chunk={}
+    square.getChunk=function() return chunk end
     local parent={nativeClass="BaseVehicle",getObjectIndex=function() return -1 end,getMovingObjectIndex=function() return 0 end,
         getCurrentSquare=function() return square end,isRemovedFromWorld=function() return state.removed end}
     local container={getType=function() return "TruckBed" end,getParent=function() return parent end,
@@ -26,9 +40,10 @@ end
 local function open(state)
     local bridge=Bridge.new(0)
     bridge.scopeId="pure-mobile-world";bridge.gameHours=1
+    selectedSquare=state.square
     loot.inventoryPane.inventory=state.container
     bridge:beginInspection(state.container)
-    return bridge,bridge:visibleInventorySample(settings)
+    return bridge,poll(bridge)
 end
 for _,case in ipairs({
     {name="removed vehicle",change=function(f) f.removed=true end},
@@ -57,12 +72,12 @@ bridge:advance()
 assert(bridge.mobileInspection==nil and bridge.inspectionIntent==nil,"a removed flag releases the active native reference on the next tick")
 fixture.removed=false
 bridge:beginInspection(fixture.container)
-local reopened=assert(bridge:visibleInventorySample(settings))
+local reopened=assert(poll(bridge))
 assert(reopened.locator.replacementToken~=first.locator.replacementToken,"lost continuity cannot reuse a former observation identity")
-loot.collapsed=true
+loot.isCollapsed=true
 bridge:advance()
 assert(bridge.mobileInspection==nil and bridge.inspectionIntent==nil,"collapse cleanup runs even when sampling is disabled")
-loot.collapsed=false
+loot.isCollapsed=false
 bridge:beginInspection(fixture.container)
 player=nil
 bridge:advance()
@@ -72,7 +87,7 @@ local nested={getContainingItem=function() return {getWorldItem=function() retur
 loot.inventoryPane.inventory=nested
 local unsupported=Bridge.new(0)
 unsupported:beginInspection(nested)
-assert(unsupported:visibleInventorySample(settings)==nil and unsupported.mobileInspection==nil,
+assert(poll(unsupported)==nil and unsupported.mobileInspection==nil,
     "a nested bag without a directly verified world parent remains unavailable")
 unsupported:shutdown()
 player={}

@@ -388,7 +388,7 @@ function App.new(bridge,storage,savedSettings)
     local function load(kind,target)
         target=target or storage
         local value,status=target:load(kind)
-        if status and status.readOnly then
+        if status and (status.readOnly or kind=="memory" and status.state=="corrupt") then
             local id=target==self.publicStore and "public:"..kind or kind
             self.recovery[id]={value=value,raw=status.raw,state=status.state or "future",store=target,kind=kind}
             self:_error("Storage",id.." uses a newer schema. It was not activated. Recovery export is available.")
@@ -413,7 +413,18 @@ function App.new(bridge,storage,savedSettings)
     end
     local execution=load("execution"); self.execution=execution and execution.execution
     if self.execution then self.execution.status="paused" end
-    local memory=load("memory"); self.memory=Memory.new(memory and memory.state,self:_memoryOptions())
+    local memory=load("memory")
+    local memoryFailure
+    if memory and (type(memory)~="table" or type(memory.state)~="table" or memory.schema~=1 and memory.schema~=2 or memory.schema==2 and memory.kind~="knoxatlas_memory") then
+        memoryFailure="unsupported_memory_envelope"
+    else self.memory,memoryFailure=Memory.new(memory and memory.state,self:_memoryOptions()) end
+    if memoryFailure then
+        self.recovery.memory={value=memory,state="invalid",store=storage,kind="memory"}
+        self:_error("Memory",memoryFailure..". Recovery export is available.")
+    end
+    self.memory=self.memory or Memory.new(nil,self:_memoryOptions())
+    if memory and memory.schema==1 and not self.recovery.memory then self.dirtyKinds.memory=true end
+    bridge.inspectionSink=function() self:observeInspection(bridge:takeInspectionEvents()) end
     local learning=load("learning"); self.revisitModel=learning and learning.revisit; self.travelModel=learning and learning.travel
     self.travel=TravelTracker.new(self.travelModel)
     local risk=load("risk"); self.risk=Risk.new(risk and risk.state)
@@ -568,7 +579,9 @@ function App:_queueLocalCatalog()
             return true
         end
     end
-    job=self.bridge:catalogJob(publish)
+    local current=self.partitions.local_game
+    local native=current and current.recordSource and current.recordSource.nativeLocations
+    job=self.bridge:catalogJob(publish,native and native.ids)
     self.nativeJob=job; self.nativePending=true
     self.scheduler:submit(job,function(partition,failure)
         if self.nativeJob~=job then return end
@@ -640,7 +653,7 @@ function App:_publishCatalog(catalog)
     if self.searchVisible or self.searchRequested or self.searchPending then self:runQuery() end
 end
 
-function App:_queueIndex()
+function App:_queueIndex(validatedSources)
     if self.erasingProfile or self.purgeFailed then return end
     local configuration=tostring(self.settings["storage.ramMiB"])..":"..tostring(self.settings["search.maxFieldBytes"])
     local lanes=self.catalogLanes
@@ -666,6 +679,7 @@ function App:_queueIndex()
         else self:_publishCatalog(safe) end
     end
     lanes.policy=policy; lanes.accessPolicy=accessPolicy
+    if validatedSources then lanes.publicBlocked=false end
     local privateInputs,publicInputs={},{}
     for _,key in ipairs(keys(self.partitions)) do
         local partition=self.partitions[key]
@@ -1185,8 +1199,12 @@ function App:refreshSources(reason,selectedSourceIds)
         self.indexDirty=true; self:_queueIndex()
         local config=copy(self.sourceConfig)
         local checks=copy(self.packChecks)
-        local enabled,embedded={},{}
-        for _,manifest in ipairs(discovery.manifests) do
+        local enabled,embedded,policyManifests={},{},{}
+        for _,manifest in ipairs(discovery.manifests) do policyManifests[#policyManifests+1]=manifest end
+        for id,partition in pairs(self.packCache) do
+            if discovery.quarantined[id] and partition.manifest then policyManifests[#policyManifests+1]=partition.manifest end
+        end
+        for _,manifest in ipairs(policyManifests) do
             local id=manifest.providerId
             if embeddedGameSource(manifest) then
                 embedded[id]=true
@@ -1213,7 +1231,6 @@ function App:refreshSources(reason,selectedSourceIds)
             if epoch~=self.sourceEpoch then return end
             self.sourceLoading=false
             if failure then self:_error("Snapshot packs",failure); return end
-            if self.catalogLanes then self.catalogLanes.publicBlocked=false end
             self.packPartitions={}; self.packRoads={}
             local previousCache=self.packCache
             self.packCache=refresh.cache or {}; self.packChecks=refresh.checks or {}
@@ -1237,13 +1254,23 @@ function App:refreshSources(reason,selectedSourceIds)
                 source.enabledDomains=copy(saved.domains or source.availableDomains or source.domains)
                 byId[source.id]=source
             end
-            for i,source in ipairs(self.sources) do if byId[source.id] then self.sources[i]=byId[source.id]; byId[source.id]=nil end end
-            for _,source in pairs(byId) do self.sources[#self.sources+1]=source end
+            for i,source in ipairs(self.sources) do
+                local refreshed=byId[source.id]
+                if refreshed then
+                    if refreshed.retainedSnapshot then
+                        local row={}; for key,value in pairs(refreshed) do row[key]=value end
+                        row.rejectedSource=source; row.reason=source.reason or refreshed.reason; row.name=source.name
+                        if hidden[source.id] then row.retainedSnapshot.contributionState="inspection"; row.retainedSnapshot.reason="The current stale-data policy hides this snapshot." end
+                        self.sources[i]=row
+                    else self.sources[i]=refreshed; byId[source.id]=nil end
+                end
+            end
+            for _,source in pairs(byId) do if not source.retainedSnapshot then self.sources[#self.sources+1]=source end end
             self.lastPackCheck=self.bridge:clock().wallMs or 0
             self:_savePublicPacks(refresh.cacheChanges,previousCache)
             self:_refreshLocationBindings()
             self:_mergeRoads()
-            self.indexDirty=true; self:_queueIndex(); self:publish()
+            self.indexDirty=true; self:_queueIndex(true); self:publish()
         end)
     end)
 end
@@ -1777,7 +1804,12 @@ function App:_save(kind,value,store)
         if error then
             self.failedSaves[key]=pending or {kind=kind,value=snapshot,store=target}
             self:_error("Save "..kind,error)
-        else self.failedSaves[key]=nil end
+        else
+            self.failedSaves[key]=nil
+            if kind=="memory" and target==self.storage and self.memory.state.migration then
+                self.memory.state.migration.status="schema2_save_completed"
+            end
+        end
         if pending then self:_save(pending.kind,pending.value,pending.store) end
     end)
     return true
@@ -1790,7 +1822,7 @@ function App:flush()
     local execution=Navigation.serialize(self.execution)
     local values={settings={schema=1,values=self.prefs.world},waypoints={schema=1,records=self.waypoints},
         library={schema=1,plans=self.library},draft={schema=1,plan=self.plan,dirty=self.planDirty==true},execution={schema=1,execution=execution},
-        memory={schema=1,state=self.memory:serialize()},risk={schema=1,state=self.risk and self.risk:serialize()},learning={schema=1,travel=self.travel and self.travel:serialize() or self.travelModel},
+        memory={schema=2,kind="knoxatlas_memory",state=self.memory:serialize()},risk={schema=1,state=self.risk and self.risk:serialize()},learning={schema=1,travel=self.travel and self.travel:serialize() or self.travelModel},
         query_state={schema=1,text=self.settings["search.rememberFilters"] and self.queryText or "",scope=self.settings["search.rememberFilters"] and self.queryScope or nil},
         collections={schema=1,values=self.collections},annotations={schema=1,values=self.annotations},searches={schema=1,values=self.searches},sources={schema=1,values=self.sourceConfig}}
     for kind in pairs(self.dirtyKinds) do if values[kind] and (kind~="draft" or self.settings["library.autosave"]) then self:_save(kind,values[kind]) end end
@@ -1811,6 +1843,7 @@ function App:observe(sample)
 end
 
 function App:observeTransfer(record)
+    if self.recovery.memory then return false end
     if not self.running or self.profileNeedsReview or self.erasingProfile or self.purgeFailed or record.scopeId~=self.scope.id then return false end
     local result=self.memory:transfer(record)
     if result.changed or result.stateChanged then
@@ -1819,10 +1852,25 @@ function App:observeTransfer(record)
     return result
 end
 
+function App:observeInspection(events)
+    if self.recovery.memory or self.profileNeedsReview or self.erasingProfile or self.purgeFailed or not self.running then return end
+    local rules=self.bridge:rules();rules.memoryOptions=self:_memoryOptions()
+    local result=self.memory:observeInspection(events,rules)
+    if result.changed then
+        self.dirtyKinds.memory=true;self:_privatePartitions();self:_queueIndex()
+        self.bridge:releaseInspectionBindings(self.memory:inspectionBindingTokens())
+    end
+end
+
 function App:tick()
     if not self.running then return end
     self.bridge:advance()
     local clock=self.bridge:clock()
+    if not self.recovery.memory and not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed then
+        local observation=self.bridge:inventoryObservation(self.settings)
+        self:observeInspection(observation.events)
+        if observation.derivedSettledSample then self:observe(observation.derivedSettledSample) end
+    end
     if clock.worldDiscontinuity then
         self.memory:invalidateForecasts("game_clock_discontinuity"); self.dirtyKinds.memory=true
         self:_privatePartitions(); self:_queueIndex()
@@ -1852,10 +1900,6 @@ function App:tick()
                 local visit=self.memory:observeVisit(self.telemetry.position,visitClock)
                 if visit.changed then self.dirtyKinds.memory=true; self:_privatePartitions() end
             end
-        end
-        if not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed then
-            local sample,error=self.bridge:visibleInventorySample(self.settings)
-            if sample then self:observe(sample) elseif error then self:_error("Inspection",error) end
         end
         if self.execution and self.execution.status=="active" and self.calculation and self.calculation.vehicleSignature
             and self.calculation.vehicleSignature~=self:_routingSignature(self.telemetry,self.plan,true) then
@@ -2966,7 +3010,11 @@ function App:dispatch(action)
             if result.state=="partial" then self:_error("Cache purge","Some corrupt cache files require manual cleanup") end
             self.packPartitions={}; self.packCache={}; self.packChecks={}
         end
-        for _,source in ipairs(self.sources) do
+        for i,source in ipairs(self.sources) do
+            if not self.packCache[source.id] then
+                if source.rejectedSource then source=source.rejectedSource; self.sources[i]=source end
+                source.retainedSnapshot=nil
+            end
             if source.accessStatus=="approved" and (not action.sourceId or source.id==action.sourceId or source.status=="loading") then
                 source.status=not source.enabled and "disabled" or self.packCache[source.id] and "cached" or "cleared"
                 source.reason="Refresh cancelled by cache purge; the Workshop source remains installed"
@@ -3174,7 +3222,9 @@ function App:dispatch(action)
         accepted,error=self.memory:annotate(action.memoryId,{note=action.note,bookmark=action.bookmark,ownStorage=action.ownStorage,reminderGameHours=action.reminderGameHours})
         if accepted then self.dirtyKinds.memory=true; self:_privatePartitions(); self:_queueIndex() end
     elseif kind=="resetLearning" then
-        self.memory.state.learning=nil; self.travelModel=nil; self.travelRate=nil; self.revisitModel=nil
+        self.bridge:endInspection("explicit_private_learning_reset");self.memory:resetLearning()
+        self.bridge:releaseInspectionBindings({})
+        self.travelModel=nil; self.travelRate=nil; self.revisitModel=nil
         if self.travel then self.travel:reset() end
         for _,record in pairs(self.memory.state.containers) do record.forecasts={}; record.needsForecast=true end
         self.dirtyKinds.memory=true; self.dirtyKinds.learning=true
@@ -3264,6 +3314,10 @@ function App:shutdown()
     if not self.running then return end
     for _,entry in ipairs(self.scheduler:status().queued) do
         if entry.key:sub(1,8)~="persist:" and entry.key~="private-purge" then self.scheduler:cancel(entry.key) end
+    end
+    self.bridge:endInspection("shutdown")
+    if not self.recovery.memory then
+        self.memory:invalidateForecasts("shutdown");self.dirtyKinds.memory=true
     end
     self:flush()
     for _=1,4096 do if #self.scheduler.jobs==0 then break end; self.scheduler:tick(10,8192) end

@@ -4,6 +4,11 @@ local Json=require "KnoxAtlas/Json"
 local Continuity=require "KnoxAtlas/ContainerContinuity"
 
 local bridge=Bridge.new(0)
+local previousLoot=getPlayerLoot
+getPlayerLoot=function()
+    return {isCollapsed=false,inventoryPane={inventory=nativeContainer,isVisible=function() return true end,
+        isReallyVisible=function() return true end},isVisible=function() return true end,isReallyVisible=function() return true end}
+end
 bridge.sessionId="native-container-session-one"
 bridge.mapSignature="native-container-map"
 bridge.containerContinuity=Continuity.new(bridge.sessionId)
@@ -56,6 +61,7 @@ local afterRestart=restored:accept(sample(5,{["Base.Nails"]=1}))
 assert(afterRestart.containerId~=reloaded.containerId,"a new native session cannot inherit an unverified fixture baseline")
 assert(restored.state.containers[reloaded.containerId].quarantineReason=="continuity_unverified_after_session")
 assert(not restored.state.containers[afterRestart.containerId].manualComplete)
+getPlayerLoot=previousLoot
 bridge:shutdown()
 assert(bridge.containerContinuity.count==0 and bridge.inspectionIntent==nil)
 print("PASS native object/slot identity, event-bus replacement, deliberate inspection, reload, restart and historical quarantine")

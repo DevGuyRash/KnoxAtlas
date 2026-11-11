@@ -34,8 +34,10 @@ local initialAllowance=Composition.allowance(initialPrivate,96*1048576)
 local initialPublic=build({publicSource},initialAllowance)
 local initial=finish(Composition.job(initialPrivate,initialPublic,{metadataMiB=96}))
 assert(initial.catalog and initial.catalog.resources.accountedBytes<=96*1048576)
-local moderatePartition=partition("knoxatlas:private","private",records("waypoint",1901,string.rep("private growth ",531)))
+local moderatePartition=partition("knoxatlas:private","private",records("waypoint",1901,string.rep("private growth ",545)))
 local moderatePrivate=build({moderatePartition},96*1048576-4096)
+assert(Catalog.count(initialPublic)==3500 and Catalog.count(moderatePrivate)==1901,
+    "The pressure fixture must retain all 3500 public and 1901 private records")
 assert(initialPublic.resources.accountedBytes>Composition.allowance(moderatePrivate,96*1048576),
     "private growth lowers future admission below the already completed public catalog")
 local policy,configuration="fixture-policy","96:128"

@@ -40,6 +40,56 @@ initialBridge:shutdown()
 local installed,detached={},{}
 local stockBackpack=function() end
 ISInventoryPage={onBackpackClick=stockBackpack,onJoypadDown=function() end}
+local NativeQueue={queues={}}
+function NativeQueue:indexOf(action)
+    for index,value in ipairs(self.queue) do if value==action then return index end end
+    return -1
+end
+function NativeQueue:addToQueue(action)
+    local empty=#self.queue==0
+    self.queue[#self.queue+1]=action
+    if empty then self.current=action;action:begin() end
+end
+function NativeQueue:removeFromQueue(action)
+    local index=self:indexOf(action)
+    if index~=-1 then table.remove(self.queue,index) end
+end
+function NativeQueue:onCompleted(action)
+    self:removeFromQueue(action)
+    self.current=self.queue[1]
+    if self.current then self.current:begin() end
+end
+function NativeQueue.getTimedActionQueue(character)
+    local queue=NativeQueue.queues[character]
+    if not queue then
+        queue=setmetatable({character=character,queue={}},{__index=NativeQueue})
+        NativeQueue.queues[character]=queue
+    end
+    return queue
+end
+function NativeQueue.add(action)
+    local queue=NativeQueue.getTimedActionQueue(action.character)
+    queue:addToQueue(action)
+    return queue
+end
+function NativeQueue.addAfter(previous,action)
+    local queue=NativeQueue.getTimedActionQueue(action.character)
+    local index=queue:indexOf(previous)
+    if index~=-1 then table.insert(queue.queue,index+1,action);return queue,action end
+end
+ISTimedActionQueue=NativeQueue
+local begun={}
+local queueFirst={character=first,begin=function(self) begun[#begun+1]=self end}
+local queueSecond={character=first,begin=function(self) begun[#begun+1]=self end}
+local stockQueue=NativeQueue.add(queueFirst)
+assert(stockQueue.queue[1]==queueFirst and begun[1]==queueFirst,"The native queue contract begins its first nonempty action")
+local inserted,insertedAction=NativeQueue.addAfter(queueFirst,queueSecond)
+assert(inserted==stockQueue and insertedAction==queueSecond and stockQueue.queue[2]==queueSecond and #begun==1,
+    "The native queue contract inserts after an existing action without beginning it early")
+stockQueue:onCompleted(queueFirst)
+assert(stockQueue.queue[1]==queueSecond and begun[2]==queueSecond,"Native queue completion advances to the next action")
+stockQueue:onCompleted(queueSecond)
+assert(#stockQueue.queue==0 and stockQueue.current==nil,"Completed native queue actions release their actor queue")
 ISInventoryTransferAction={start=function() end,perform=function() end,stop=function() end,checkQueueList=function() end}
 ISServerDisconnectUI_OnServerDisconnectUI=function() end
 local stockRequire=require
@@ -49,6 +99,7 @@ require=function(name)
         return function() detached[#detached+1]=app end
     end,open=function(app) return app end,update=function() end} end
     if name=="TimedActions/ISInventoryTransferAction" then return ISInventoryTransferAction end
+    if name=="TimedActions/ISTimedActionQueue" then return NativeQueue end
     return stockRequire(name)
 end
 local atlas=require "KnoxAtlas"

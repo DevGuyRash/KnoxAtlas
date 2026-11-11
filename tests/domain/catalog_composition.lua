@@ -68,7 +68,7 @@ check("composition preserves flat entity merge ranks claims aliases and cross-re
 end)
 check("public ordinal text chunks remain shared while private fallbacks stay sorted",function()
     for ordinal=1,Catalog.count(public) do local id=Catalog.idAt(public,ordinal);assert(Catalog.idAt(composed,ordinal)==id,"public ordinal must stay unchanged") end
-    assert(composed.postings.text.grams==public.postings.text.grams)
+    assert(composed.postings.text.gramBlocks==public.postings.text.gramBlocks and type(public.postings.text.gramBlocks)=="table")
     assert(composed.coverage.relationCount==public.coverage.relationCount)
     local previous
     for _,id in ipairs(composed.postings.text.fallbackIds) do assert(not previous or previous<id); previous=id end

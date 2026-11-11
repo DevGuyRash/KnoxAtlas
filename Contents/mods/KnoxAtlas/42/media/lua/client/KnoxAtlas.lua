@@ -10,36 +10,136 @@ local TransferObserver=require "KnoxAtlas/TransferObserver"
 KnoxAtlas={version="0.1.1",installed=true,apps={},detachers={},pending={},errors={},sessionSynchronized=false}
 local Atlas=KnoxAtlas
 local observers={}
+local inputContexts={}
+
+local function pack(...)
+    return {n=select("#",...),...}
+end
 
 local function observeMethod(owner,name,after,before)
     if not owner or type(owner[name])~="function" then return end
     local original=owner[name]
+    local record={owner=owner,name=name,original=rawget(owner,name),active=true}
     local wrapper=function(self,...)
-        local args={...}
+        if not record.active then return original(self,...) end
+        local args=pack(...)
         local captured
         if before then
-            local ok,value=pcall(before,self,unpack(args))
+            local ok,value=pcall(before,self,unpack(args,1,args.n))
             if ok then captured=value else print("KnoxAtlas observation preparation: "..tostring(value)) end
         end
-        local results={original(self,unpack(args))}
-        local ok,failure=pcall(after,self,captured,unpack(args))
-        if not ok then print("KnoxAtlas observation: "..tostring(failure)) end
-        return unpack(results)
+        local results=pack(pcall(original,self,unpack(args,1,args.n)))
+        if after then
+            local ok,failure=pcall(after,self,captured,results[1],unpack(args,1,args.n))
+            if not ok then print("KnoxAtlas observation: "..tostring(failure)) end
+        end
+        if not results[1] then error(results[2],0) end
+        return unpack(results,2,results.n)
     end
     owner[name]=wrapper
-    observers[#observers+1]={owner=owner,name=name,original=original,wrapper=wrapper}
+    record.wrapper=wrapper
+    observers[#observers+1]=record
 end
 
 local function installObservers()
     if Atlas.transferDetach then return end
-    local function selected(page)
-        local app=Atlas.apps[page.player or 0]
-        if app and type(getPlayerLoot)=="function" and page==getPlayerLoot(app.playerNum) and page.inventoryPane then
-            app.bridge:beginInspection(page.inventoryPane.inventory)
+    local function lootApp(page)
+        local app=page and Atlas.apps[page.player or 0]
+        if app and type(getPlayerLoot)=="function" and page==getPlayerLoot(app.playerNum) then return app end
+    end
+    local function workspaceApp(page)
+        local app=lootApp(page)
+        if app then return app end
+        app=page and Atlas.apps[page.player or 0]
+        if app and type(getPlayerInventory)=="function" and page==getPlayerInventory(app.playerNum) then return app end
+    end
+    local function inputFinished(page,captured,succeeded)
+        if captured then inputContexts[captured.playerNum]=captured.previous end
+        local app=workspaceApp(page)
+        if app then
+            if succeeded then app.bridge:validateInspection() else app.bridge:endInspection() end
         end
     end
-    observeMethod(ISInventoryPage,"onBackpackClick",selected)
-    observeMethod(ISInventoryPage,"onJoypadDown",selected)
+    local function inputStarted(kind,accept)
+        return function(page,...)
+            if not workspaceApp(page) then return end
+            if accept and not accept(...) then return end
+            local playerNum=page.player or 0
+            local captured={playerNum=playerNum,previous=inputContexts[playerNum]}
+            inputContexts[playerNum]=kind
+            return captured
+        end
+    end
+    observeMethod(ISInventoryPage,"onBackpackClick",inputFinished,inputStarted("mouse"))
+    observeMethod(ISInventoryPage,"onMouseWheel",inputFinished,inputStarted("mouse"))
+    observeMethod(ISInventoryPage,"onJoypadDown",inputFinished,inputStarted("joypad",function(button)
+        return Joypad and (button==Joypad.LBumper or button==Joypad.RBumper)
+    end))
+    observeMethod(ISInventoryPage,"onJoypadDirUp",inputFinished,inputStarted("joypad"))
+    observeMethod(ISInventoryPage,"onJoypadDirDown",inputFinished,inputStarted("joypad"))
+    local function selectionBefore(page,button)
+        local app=lootApp(page)
+        if app then
+            local input=inputContexts[page.player or 0]
+            return {app=app,container=page.inventoryPane and page.inventoryPane.inventory,
+                request=input and button and app.bridge:inspectionSelectionAttempt(button.inventory,input)}
+        end
+    end
+    local function selectionChanged(page,captured,succeeded)
+        if not captured then return end
+        local container=page.inventoryPane and page.inventoryPane.inventory
+        if not captured.request and (not succeeded or container~=captured.container) then captured.app.bridge:endInspection("passive_selection_changed") end
+        captured.app.bridge:validateInspection()
+    end
+    observeMethod(ISInventoryPage,"selectContainer",function(page,captured,succeeded,button)
+        selectionChanged(page,captured,succeeded)
+        local input=inputContexts[page.player or 0]
+        if captured and input and button then
+            captured.app.bridge:inspectionSelectionResult(captured.request,button.inventory,succeeded,input)
+        end
+    end,selectionBefore)
+    observeMethod(ISInventoryPage,"setNewContainer",selectionChanged,selectionBefore)
+    observeMethod(ISInventoryPage,"refreshBackpacks",selectionChanged,selectionBefore)
+    local function endPage(page)
+        local app=workspaceApp(page)
+        local intent=app and app.bridge.inspectionIntent
+        if app and (lootApp(page) or intent and intent.inputKind=="joypad") then app.bridge:endInspection() end
+    end
+    local function validatePage(page)
+        local app=workspaceApp(page)
+        if app then app.bridge:validateInspection() end
+    end
+    local function endPane(pane)
+        local page=pane.inventoryPage
+        if page and page.inventoryPane==pane then endPage(page) end
+    end
+    local function validatePane(pane)
+        local page=pane.inventoryPage
+        if page and page.inventoryPane==pane then validatePage(page) end
+    end
+    for _,name in ipairs({"close","collapseNow","removeFromUIManager"}) do
+        observeMethod(ISInventoryPage,name,validatePage,endPage)
+    end
+    observeMethod(ISInventoryPage,"setVisible",validatePage,function(page,visible)
+        if visible==false then endPage(page) end
+    end)
+    observeMethod(ISInventoryPage,"onToggleVisible",validatePage,endPage)
+    local function validateWorkspace(page)
+        local app=workspaceApp(page)
+        if app then app.bridge:validateInspection() end
+    end
+    observeMethod(ISInventoryPage,"onLoseJoypadFocus",validateWorkspace,validateWorkspace)
+    observeMethod(ISInventoryPane,"setVisible",validatePane,function(pane,visible)
+        if visible==false then endPane(pane) end
+    end)
+    observeMethod(ISInventoryPane,"removeFromUIManager",validatePane,endPane)
+    observeMethod(ISUIHandler,"setVisibleAllUI",nil,function(visible)
+        if visible==false then
+            for _,app in pairs(Atlas.apps) do
+                if app.bridge.inspectionIntent then app.bridge:endInspection() end
+            end
+        end
+    end)
     Atlas.transferDetach,Atlas.transferForget=TransferObserver.install(function(playerNum) return Atlas.apps[playerNum] end)
 end
 
@@ -112,9 +212,11 @@ local function shutdown()
     Atlas.apps={}; Atlas.detachers={}; Atlas.pending={}
     Atlas.sessionSynchronized=false
     for _,record in ipairs(observers) do
+        record.active=false
         if record.owner[record.name]==record.wrapper then record.owner[record.name]=record.original end
     end
     observers={}
+    inputContexts={}
     if Atlas.transferDetach then Atlas.transferDetach(); Atlas.transferDetach=nil end
     Atlas.transferForget=nil
 end
@@ -162,6 +264,7 @@ end
 if Events.OnObjectAboutToBeRemoved then Events.OnObjectAboutToBeRemoved.Add(function(object) containerLocationChanged(object,"observed_object_removal") end) end
 if Events.OnObjectAdded then Events.OnObjectAdded.Add(function(object) containerLocationChanged(object,"observed_object_addition") end) end
 if Events.LoadGridsquare then Events.LoadGridsquare.Add(function(square) containerLocationChanged(square,"loaded_tile_continuity_changed") end) end
+if Events.ReuseGridsquare then Events.ReuseGridsquare.Add(function(square) containerLocationChanged(square,"observed_square_reuse") end) end
 local tickEvent=Events.OnTickEvenPaused or Events.OnTick
 tickEvent.Add(tick)
 Events.OnMainMenuEnter.Add(shutdown)

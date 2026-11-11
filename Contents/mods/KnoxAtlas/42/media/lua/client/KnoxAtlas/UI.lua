@@ -1224,10 +1224,26 @@ function Workspace:editSource(source)
     if configured then domains=config.domains else domains=source.enabledDomains or source.domains or source.availableDomains or source.manifest and source.manifest.domains end
     local domainMode=domains==nil and "all" or #domains==0 and "none" or "selected"
     local contribution=configured and configured.precedence or source.precedence or "supplementary"
+    local retained=source.retainedSnapshot;local metadata=retained or source
     local coverage={}
-    for key,value in pairs(source.coverage or {}) do coverage[#coverage+1]=key.." "..clean(value) end
-    local description=configuredSourceText(source).."\n"..clean(source.description).."\n"..label("Lineage").." "..clean(source.lineageId).."\n"..label("License").." "..clean(source.license or source.attribution).."\n"..label("Data revision").." "..clean(source.datasetVersion or source.revision or source.version).."\n"..label("Dataset date").." "..clean(source.datasetDate).."\n"..label("Coverage").." "..table.concat(coverage,", ").."\n"..clean(source.error or source.reason).."\n"..label("Pack checks reread installed files. Steam Workshop delivers updates.")
-    if source.checkedAtMs then description=description.."\n"..label("Hours since successful check").." "..string.format("%.1f",math.max(0,getTimestampMs()-source.checkedAtMs)/3600000) end
+    for key,value in pairs(metadata.coverage or {}) do coverage[#coverage+1]=key.." "..describe(value) end
+    table.sort(coverage)
+    local revisionLabel=(retained or source.stale) and "Retained data revision" or "Data revision"
+    local coverageLabel=metadata.contentHash and "Retained snapshot coverage" or "Coverage"
+    local description=configuredSourceText(source).."\n"..clean(source.description)
+    if retained then
+        description=description.."\n"..label(retained.contributionState=="active" and "The last valid snapshot remains active under the current source policy. The installed manifest was rejected."
+            or "Retained snapshot metadata is for inspection only. This source currently contributes no data. The installed manifest was rejected.")
+        if retained.reason then description=description.."\n"..label(retained.reason) end
+    end
+    description=description.."\n"..label(retained and "Retained lineage" or "Lineage").." "..clean(metadata.lineageId).."\n"..label(retained and "Retained license" or "License").." "..clean(metadata.license or metadata.attribution).."\n"..label(retained and "Retained attribution" or "Attribution").." "..clean(metadata.attribution).."\n"..label(revisionLabel).." "..clean(metadata.datasetVersion or metadata.revision or metadata.version).."\n"..label(retained and "Retained dataset date" or "Dataset date").." "..clean(metadata.datasetDate).."\n"..label(coverageLabel).." "..table.concat(coverage,", ").."\n"..clean(source.error or source.reason).."\n"..label("Pack checks reread installed files. Steam Workshop delivers updates.")
+    if retained then
+        local rejected=source.rejectedSource or source
+        description=description.."\n"..label("Rejected installed manifest lineage").." "..clean(rejected.lineageId).."\n"..label("Rejected installed manifest license").." "..clean(rejected.license).."\n"..label("Rejected installed manifest attribution").." "..clean(rejected.attribution).."\n"..label("Rejected installed manifest revision").." "..clean(rejected.datasetVersion).."\n"..label("Rejected installed manifest dataset date").." "..clean(rejected.datasetDate)
+    elseif source.contentHash and source.manifest and (source.manifest.datasetVersion~=source.datasetVersion or source.manifest.effectiveDate~=source.datasetDate) then
+        description=description.."\n"..label("Installed manifest revision").." "..clean(source.manifest.datasetVersion).."\n"..label("Installed manifest dataset date").." "..clean(source.manifest.effectiveDate)
+    end
+    if metadata.checkedAtMs then description=description.."\n"..label(retained and "Hours since retained snapshot check" or "Hours since successful check").." "..string.format("%.1f",math.max(0,getTimestampMs()-metadata.checkedAtMs)/3600000) end
     if source.localData then description=description.."\n"..label("Bundled game facts load with the mod. They describe possible vanilla sources; server changes and current contents remain unknown.") end
     self:form(source.name or id,{{key="enabled",label="Use this source",value=enabled,options={{label="Enabled",value=true},{label="Disabled",value=false}}},
         {key="domainMode",label="Allowed domain policy",value=domainMode,options={{label="All domains",value="all"},{label="Selected domains",value="selected"},{label="No domains",value="none"}}},
@@ -2611,6 +2627,20 @@ function Workspace:sync()
             local p=item.properties or {}
             if p.memoryId then
                 local detailStart=#text
+                local terminal=p.localInspection
+                if terminal then
+                    local outcome=terminal.phase=="baseline" and (terminal.baselineAdmission and "Local baseline recorded" or "Baseline not established")
+                        or terminal.result=="completed" and (terminal.y and "Item-count increase observed" or "No sampled item-count increase") or "Unknown"
+                    text=text.."\n"..label("Last local inspection").." "..label(outcome)
+                    text=text.."\n"..label("Full inventory and cause remain unknown.")
+                    if terminal.result~="completed" or terminal.phase=="baseline" and not terminal.baselineAdmission then
+                        text=text.."\n"..label("Close and reopen the container to begin another deliberate inspection.") end
+                    local coverage=view.memory and view.memory.summary and view.memory.summary.detection
+                    if coverage then
+                        text=text.."\n"..label("First revisit attempts").." "..clean(coverage.attempts).." | "..label("Completed inspection windows").." "..clean(coverage.completed)
+                        text=text.."\n"..label("Unknown inspection windows").." "..clean(coverage.unknown).." | "..label("Scored held-out outcomes").." "..clean(coverage.scored)
+                    end
+                end
                 for _,field in ipairs({"entered","inspected","observedEmpty","contentsRemembered","changedSinceObservation","manualComplete","retention","sync","identityQuality","lastGameHours","uncertainty"}) do text=text.."\n"..field.." "..clean(p[field]==nil and "Unknown" or p[field]) end
                 text=text.."\n"..label("Changed contents do not establish restock cause. A timer does not confirm current contents.")
                 if p.lastChange then
@@ -2619,7 +2649,7 @@ function Workspace:sync()
                 end
                 for bucket,forecast in pairs(p.forecasts or {}) do
                     text=text.."\n"..clean(bucket).." "..clean(forecast.message or forecast.status).."\n"..label("Evidence").." "..clean(forecast.evidence)
-                    if prefs["respawn.display"]=="validated_percent" and type(forecast.probability)=="number" and forecast.probability>=0 and forecast.probability<=1 then text=text.."\n"..label("Validated detectable-change estimate").." "..tostring(math.floor(forecast.probability*100+0.5)).."%" end
+                    if prefs["respawn.display"]=="validated_percent" and type(forecast.probability)=="number" and forecast.probability>=0 and forecast.probability<=1 then text=text.."\n"..label(forecast.targetId=="local_inspection_signal_v1" and "Validated 3-second local inspection estimate" or "Validated detectable-change estimate").." "..tostring(math.floor(forecast.probability*100+0.5)).."%" end
                 end
                 summary=summary..text:sub(detailStart+1)
             end

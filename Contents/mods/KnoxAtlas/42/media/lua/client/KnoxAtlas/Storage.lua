@@ -54,51 +54,77 @@ local function callWrite(io, path, text)
     return true
 end
 
-local function validateData(value, dataLimits, yield)
+local function validateData(value, dataLimits, yield, documentKind)
     local seen, nodes, future = {}, 0, false
-    local function visit(item, depth)
-        nodes = nodes + 1
-        if nodes > dataLimits.maxNodes or depth > dataLimits.maxDepth then JobBoundary.fail("stored data nesting or count limit exceeded", 0) end
-        if nodes % 64 == 0 and yield then yield() end
-        if item == Json.null then return end
-        local kind = type(item)
-        if kind == "number" then
-            if not finite(item) then JobBoundary.fail("stored numbers must be finite", 0) end
-        elseif kind == "string" then
-            if #item > dataLimits.maxString then JobBoundary.fail("stored string limit exceeded", 0) end
-        elseif kind == "table" then
-            if not Json.isDataTable(item) then JobBoundary.fail("stored data cannot have metatables", 0) end
-            if seen[item] then JobBoundary.fail("cyclic stored data", 0) end
-            seen[item] = true
-            local schema = item.schema
-            if schema ~= nil and schema ~= Json.null then
-                if not integer(schema) or schema < 1 then JobBoundary.fail("invalid stored schema", 0) end
-                if schema > 1 then future = true end
-            end
-            if item.x ~= nil and item.y ~= nil then
-                if not finite(item.x) or not finite(item.y) or math.abs(item.x) > 10000000 or math.abs(item.y) > 10000000 then
-                    JobBoundary.fail("stored coordinates are outside supported bounds", 0)
-                end
-                if item.z ~= nil and item.z ~= Json.null and (not integer(item.z) or item.z < -32 or item.z > 64) then
-                    JobBoundary.fail("stored floor is outside supported bounds", 0)
-                end
-            end
-            local count = 0
-            for key, entry in pairs(item) do
-                count = count + 1
-                if count > dataLimits.maxContainer then JobBoundary.fail("stored container limit exceeded", 0) end
-                if type(key) ~= "string" and (not integer(key) or key < 1) then JobBoundary.fail("invalid stored data key", 0) end
-                visit(entry, depth + 1)
-            end
-            seen[item] = nil
-        elseif kind ~= "boolean" and kind ~= "nil" then JobBoundary.fail("stored values must be data only", 0) end
+    local ownsMemory=documentKind=="memory" and type(value)=="table" and value.schema==2 and value.kind=="knoxatlas_memory"
+        and type(value.state)=="table" and value.state.schema==2 and value.state.kind=="knoxatlas_memory_state"
+    local path={}
+    local function ownedPath(depth,first,second)
+        return #path==depth and (depth==0 or path[1]==first) and (depth<2 or path[2]==second)
     end
-    visit(value, 1)
-    return future
+    local function visit(item, depth)
+        nodes=nodes+1
+        if nodes>dataLimits.maxNodes or depth>dataLimits.maxDepth then JobBoundary.fail("stored data nesting or count limit exceeded",0) end
+        if nodes%64==0 and yield then yield() end
+        if item==Json.null then return end
+        local kind=type(item)
+        if kind=="number" then
+            if not finite(item) then JobBoundary.fail("stored numbers must be finite",0) end
+        elseif kind=="string" then
+            if #item>dataLimits.maxString then JobBoundary.fail("stored string limit exceeded",0) end
+        elseif kind=="table" then
+            if not Json.isDataTable(item) then JobBoundary.fail("stored data cannot have metatables",0) end
+            if seen[item] then JobBoundary.fail("cyclic stored data",0) end
+            seen[item]=true
+            local schema=item.schema
+            local learningPath=documentKind=="memory" and ownedPath(2,"state","learning")
+            if documentKind=="memory" and ownedPath(1,"state") and item.schema==2
+                and item.kind=="knoxatlas_memory_state" and item.detectionVersion~=1 then future=true end
+            if learningPath and (item.kind~="revisit" or item.schema~=(ownsMemory and 2 or 1)
+                or item.version~=(ownsMemory and 2 or 1)) then future=true end
+            if integer(schema) and schema>1 then
+                local owned=ownsMemory and schema==2 and (
+                    ownedPath(0) and item.kind=="knoxatlas_memory"
+                    or ownedPath(1,"state") and item.kind=="knoxatlas_memory_state"
+                    or learningPath and item.kind=="revisit" and item.version==2)
+                if not owned then future=true end
+            end
+            local count=0
+            for key,entry in pairs(item) do
+                count=count+1
+                if count>dataLimits.maxContainer then JobBoundary.fail("stored container limit exceeded",0) end
+                if type(key)~="string" and (not integer(key) or key<1) then JobBoundary.fail("invalid stored data key",0) end
+                path[#path+1]=key
+                visit(entry,depth+1)
+                path[#path]=nil
+            end
+            seen[item]=nil
+        elseif kind~="boolean" and kind~="nil" then JobBoundary.fail("stored values must be data only",0) end
+    end
+    visit(value,1)
+    if future then return true end
+    local function semantics(item)
+        if type(item)~="table" or item==Json.null then return end
+        if yield then yield() end
+        if item.schema~=nil and item.schema~=Json.null and (not integer(item.schema) or item.schema<1) then
+            JobBoundary.fail("invalid stored schema",0)
+        end
+        if item.x~=nil and item.y~=nil then
+            if not finite(item.x) or not finite(item.y) or math.abs(item.x)>10000000 or math.abs(item.y)>10000000 then
+                JobBoundary.fail("stored coordinates are outside supported bounds",0)
+            end
+            if item.z~=nil and item.z~=Json.null and (not integer(item.z) or item.z< -32 or item.z>64) then
+                JobBoundary.fail("stored floor is outside supported bounds",0)
+            end
+        end
+        for _,child in pairs(item) do semantics(child) end
+    end
+    semantics(value)
+    return false
 end
 
-local function stagedValidation(value, dataLimits, yield)
-    local future = validateData(value, dataLimits, yield)
+local function stagedValidation(value, dataLimits, yield, documentKind)
+    local future = validateData(value, dataLimits, yield, documentKind)
     local function plans(item)
         if type(item) ~= "table" or item == Json.null then return end
         if yield then yield() end
@@ -414,7 +440,7 @@ function Store:_readSlot(kind, slot, yield)
             if NativeRoadCodec.checksum(chunks,yield)~=envelope.checksum then return nil,{slot=slot,error="native road cache checksum mismatch"} end
             local decoded,decodeError=decodeNativeRoads(chunks,limits.maxBytes,yield)
             if not decoded then return nil,{slot=slot,error=decodeError} end
-            local future=decoded.readOnly or stagedValidation(decoded.value,dataLimits,yield)
+            local future=decoded.readOnly or stagedValidation(decoded.value,dataLimits,yield,kind)
             return {slot=slot,generation=envelope.generation,value=decoded.value,readOnly=future,envelope=envelope}, {slot=slot,valid=true,readOnly=future}
         end
         payload = table.concat(chunks)
@@ -425,7 +451,7 @@ function Store:_readSlot(kind, slot, yield)
     local future
     if yield then
         local validator = JobBoundary.create(function()
-            return stagedValidation(value, dataLimits, function() coroutine.yield() end)
+            return stagedValidation(value, dataLimits, function() coroutine.yield() end, kind)
         end)
         while true do
             local ok, checked = JobBoundary.resume(validator)
@@ -434,7 +460,7 @@ function Store:_readSlot(kind, slot, yield)
             yield()
         end
     else
-        local ok, checked = pcall(stagedValidation, value, dataLimits)
+        local ok, checked = pcall(stagedValidation, value, dataLimits, nil, kind)
         if not ok then return nil, {slot = slot, error = tostring(checked)} end
         future = checked
     end
@@ -510,7 +536,7 @@ function Store:saveJob(kind, value)
             while store.publicOwner and store.publicOwner ~= owner do yield() end
             store.publicOwner = owner
         end
-        local future = stagedValidation(value, dataLimits, yield)
+        local future = stagedValidation(value, dataLimits, yield, kind)
         if future or store.readOnly[kind] then JobBoundary.fail("future schema is read-only; export before changing it", 0) end
         local nativeRoads=kind=="public_graph" and NativeRoadCodec.isPayload(value)
         local encoder = nativeRoads and NativeRoadCodec.encodeJob(value,limits.maxBytes) or Json.encodeJob(value, dataLimits)
@@ -651,7 +677,7 @@ function Store:import(text, kind)
     local dataLimits = limitsFor(kind).data
     local value, err = Json.decode(text, dataLimits)
     if value == nil then return nil, err end
-    local ok, future = pcall(stagedValidation, value, dataLimits)
+    local ok, future = pcall(stagedValidation, value, dataLimits, nil, kind)
     if not ok then return nil, tostring(future) end
     return value, nil, {readOnly = future, state = future and "future" or "staged", kind = kind}
 end
@@ -665,7 +691,7 @@ function Store:importJob(text, kind)
         local function yield() coroutine.yield(); return workBudget end
         local value,err=decode(text,dataLimits,yield)
         if value==nil then JobBoundary.fail(err) end
-        local future=stagedValidation(value,dataLimits,yield)
+        local future=stagedValidation(value,dataLimits,yield,kind)
         return {value=value,status={readOnly=future,state=future and "future" or "staged",kind=kind}}
     end)
     return {key="import-data",priority=2,signature=tostring(kind),

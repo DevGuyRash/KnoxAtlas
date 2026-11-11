@@ -45,7 +45,10 @@ local function fixture(files,records)
     function bridge:advance() self.sessionMs=self.sessionMs+50 end
     function bridge:capabilities() return self.flags end
     function bridge:telemetry() return {position={x=0,y=0,z=0,mapId="settings-map"},sessionMs=self.sessionMs} end
-    function bridge:visibleInventorySample() end
+    function bridge:inventoryObservation() return {events={}} end
+    function bridge:takeInspectionEvents() return {} end
+    function bridge:endInspection() end
+    function bridge:releaseInspectionBindings() end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
     function bridge:explorationGrid() return 1,"fixture-unit-grid" end

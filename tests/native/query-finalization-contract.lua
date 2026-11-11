@@ -125,7 +125,10 @@ function bridge:wallNow() return probeNanos()/1000000 end
 function bridge:advance() self.sessionMs=(probeNanos()-started)/1000000;self.wallMs=self.sessionMs end
 function bridge:capabilities() return {} end
 function bridge:telemetry() return nil end
-function bridge:visibleInventorySample() return nil end
+function bridge:inventoryObservation() return {events={}} end
+    function bridge:takeInspectionEvents() return {} end
+    function bridge:endInspection() end
+    function bridge:releaseInspectionBindings() end
 function bridge:rules() return {} end
 function bridge:isExplored() return true end
 function bridge:explorationGrid() return 1,"fixture" end

@@ -11,7 +11,7 @@ local function key(point)
 end
 
 function ContainerContinuity.new(sessionId,limit)
-    return setmetatable({sessionId=tostring(sessionId),limit=limit or 4096,sequence=0,count=0,tiles={}},ContainerContinuity)
+    return setmetatable({sessionId=tostring(sessionId),limit=limit or 4096,sequence=0,count=0,retirement=0,tiles={}},ContainerContinuity)
 end
 
 function ContainerContinuity:identify(point,objectIndex)
@@ -19,7 +19,7 @@ function ContainerContinuity:identify(point,objectIndex)
     if not id then return nil end
     local tile=self.tiles[id]
     if not tile then
-        if self.count>=self.limit then self.tiles={};self.count=0 end
+        if self.count>=self.limit then self.tiles={};self.count=0;self.retirement=self.retirement+1 end
         self.sequence=self.sequence+1
         tile={revision=self.sequence,reason="loaded_fixture_continuity_unverified"}
         self.tiles[id]=tile;self.count=self.count+1

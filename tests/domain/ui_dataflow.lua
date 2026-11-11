@@ -27,6 +27,7 @@ local UI=require "KnoxAtlas/UI"
 local Overlay=require "KnoxAtlas/MapOverlay"
 local Routing=require "KnoxAtlas/Routing"
 local Settings=require "KnoxAtlas/Settings"
+local Fixture=dofile(root.."/tests/support/learning_fixture.lua")
 local Workspace=classes.KnoxAtlasWorkspace
 local passed=0
 local function test(name,run) run(); passed=passed+1; print("PASS "..name) end
@@ -1153,31 +1154,15 @@ test("inspector controls fit at 250 pixels and width changes apply on the next v
 end)
 
 test("revisit percentages consume prospectively qualified Learning forecasts",function()
-    local Learning=require "KnoxAtlas/Learning"
-    local function holdout(id)
-        local hash=0; for i=1,#id do hash=(hash*31+id:byte(i))%104729 end
-        return hash%5==0
-    end
-    local training,heldouts=nil,{}
-    for n=1,1000 do
-        local id="ui-building-"..n
-        if holdout(id) then if #heldouts<20 then heldouts[#heldouts+1]=id end else training=training or id end
-    end
-    local model
-    for n=1,20 do
-        model=select(1,Learning.updateRevisit(model,{id="train-"..n,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=training,windowId="train-"..n,
-            lowerHours=0,upperHours=12,elapsedHours=12,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
-    end
-    local unqualified=Learning.forecast(model,{id="early",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=24,baselineId="early-baseline"})
+    local unqualified
+    local memory=Fixture.calibratedMemory(function(value) unqualified=value end, {estimateDisplay="validated_percent"})
     assert(unqualified.probability==nil,"sparse prospective coverage must withhold a percentage")
-    for n=1,100 do
-        local window=math.floor((n-1)/20)+1; local id="prospective-"..n; local building=heldouts[(n-1)%20+1]
-        local forecast
-        forecast,model=Learning.forecast(model,{id=id,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,elapsedHours=12,gameHours=window*24,baselineId=id.."-baseline"})
-        model=select(1,Learning.updateRevisit(model,{id=id.."-outcome",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,windowId="window-"..window,
-            lowerHours=window*24,upperHours=window*24+12,elapsedHours=12,baselineId=id.."-baseline",forecastId=id,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
-    end
-    local forecast=Learning.forecast(model,{id="qualified",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=200,baselineId="qualified-baseline"})
+    local result=Fixture.accept(memory,Fixture.fullSample({visible=true,scopeId="private-fixture-world",
+        locator={id="ui-qualified",x=5000,y=200,z=0,objectIndex=1,containerIndex=0,objectType="crate",sprite="fixture-crate",generation="one"},
+        identityQuality="verified",origin="natural",containerKind="fixture",containerClass="crate",buildingId="B",
+        gameHours=625,sessionMs=625*3600000,sessionId="fixture-session",inspectionId="qualified",
+        sync="verified",settled=true,counts={A=1},countSemanticsVerified=true}))
+    local forecast=result.forecasts["6_24h"]
     assert(forecast.probability==0.5 and forecast.status=="estimated","balanced training and held-out outcomes must produce the actual qualified producer contract")
     local view={mode="Memory",settings={values=Settings.defaults()},inspector={id="crate",properties={memoryId="crate",forecasts={tools=forecast}}}}
     local work=renderableWorkspace(view)
@@ -2490,7 +2475,10 @@ local function uiAppFixture(options)
     function bridge:advance() self.sessionMs=self.sessionMs+50; self.wallMs=self.wallMs+50 end
     function bridge:capabilities() return {} end
     function bridge:telemetry() return {position={x=0,y=0,z=0,mapId="ui-map"},sessionMs=self.sessionMs,gameHours=self.gameHours,chosenCruiseTilesPerSecond=self.chosenCruiseTilesPerSecond} end
-    function bridge:visibleInventorySample() return nil end
+    function bridge:inventoryObservation() return {events={}} end
+    function bridge:takeInspectionEvents() return {} end
+    function bridge:endInspection() end
+    function bridge:releaseInspectionBindings() end
     function bridge:rules() return {} end
     function bridge:isExplored() return true end
     function bridge:explorationGrid() return 1,"fixture-unit-grid" end
