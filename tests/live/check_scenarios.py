@@ -184,7 +184,10 @@ def check_menu_readiness(work):
         result = subprocess.run([sys.executable, "-B", str(Path(menu.__file__)), "--plan", str(plan), "--journal", str(journal),
                                  "--action", str(action), "--frame", str(paths[frame])],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-        require(result.returncode == expected, "the actual matcher CLI must distinguish the authored full-brightness shapes and absent or dim regions")
+        require(result.returncode == expected,
+                "the actual matcher CLI must distinguish the authored full-brightness shapes and absent or dim regions. "
+                + json.dumps({"action": action, "frame": frame, "expectedReturncode": expected,
+                              "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}, sort_keys=True))
         value = json.loads(result.stdout)
         require(value["matched"] == (expected == 0) and value["policy"] == {"glyph_iou": 0.85, "core_luminance": 0.80, "local_contrast": 0.50},
                 "CLI evidence must retain the declared absolute thresholds")
