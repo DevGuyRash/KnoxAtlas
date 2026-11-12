@@ -1431,12 +1431,15 @@ end
 local function departureContext(graph,plan,context)
     return context.departureSignature or signature({scope=context.scopeId,model=modelSignature(plan,context,graph)})
 end
+local function sameDeparturePoint(a,b)
+    return type(a)=='table' and type(b)=='table' and a.x==b.x and a.y==b.y and a.z==b.z and a.mapId==b.mapId and a.roadId==b.roadId
+end
 function Routing.departureCurrent(graph,plan,context,departure)
     if not departure or not Routing.canReuseGraph(graph) then return false end
     local origin,kind=Routing.effectiveOrigin(plan,context)
     return departure.planId==plan.id and departure.planRevision==plan.revision
         and departure.graphSignature==graph.signature and departure.contextSignature==departureContext(graph,plan,context)
-        and departure.originKind==kind and signature(departure.origin)==signature(origin)
+        and departure.originKind==kind and sameDeparturePoint(departure.origin,origin)
 end
 local function departureOptions(graph,plan,context,origin,kind,candidates)
     local out={origin=copy(origin),originKind=kind,planId=plan.id,planRevision=plan.revision,
@@ -1464,7 +1467,7 @@ local function departureOptions(graph,plan,context,origin,kind,candidates)
                     label=tostring(road.name or candidate.roadId):sub(1,256),
                     direction=(road.properties or {}).direction or (road.properties or {}).oneway,
                     segment={copy(segment.a),copy(segment.b)}}
-                row.id=signature({graph.signature,row.roadId,row.sourceId,row.mapSignature,row.z,row.s,row.point})
+                row.id=tostring(#out.candidates+1)..':'..signature({graph.signature,row.roadId,row.sourceId,row.mapSignature,row.z,row.s,row.point})
                 out.candidates[#out.candidates+1]=row
             end
         end
@@ -1533,10 +1536,14 @@ function Routing.calculateJob(graph,plan,context,editScope,previous)
             local receipt=context.departureReceipt
             if not departure.overflow and Routing.departureCurrent(graph,plan,context,receipt) then
                 for _,candidate in ipairs(departure.candidates) do
-                    if candidate.id==receipt.candidateId then
+                    if candidate.id==receipt.candidateId and candidate.roadId==receipt.roadId and candidate.s==receipt.s
+                        and sameDeparturePoint(candidate.point,receipt.point) and candidate.z==receipt.z
+                        and candidate.sourceId==receipt.sourceId and candidate.mapSignature==receipt.mapSignature then
                         originLocation={roadId=candidate.roadId,s=candidate.s,point=copy(candidate.point),distance=candidate.distance,
                             z=candidate.z,inferredLevel=candidate.inferredLevel}
-                        departureReceipt=copy(receipt); break
+                        departureReceipt=copy(candidate); departureReceipt.candidateId=candidate.id; departureReceipt.id=nil; departureReceipt.segment=nil
+                        for _,field in ipairs({'origin','originKind','planId','planRevision','graphSignature','contextSignature'}) do departureReceipt[field]=copy(departure[field]) end
+                        break
                     end
                 end
             end
@@ -1602,6 +1609,9 @@ function Routing.calculateJob(graph,plan,context,editScope,previous)
         local retained=editScope.kind~='all' and editScope.kind~='remaining' and editScope.kind~='fromStop' and editScope.kind~=nil
             and (not automaticReuse or retainedCount>0)
         local hasPrefix=first>1 and first<=last and editScope.kind~='remaining'
+        if hasPrefix and previous and departureReceipt and signature(previous.dependencies and previous.dependencies.departure)~=signature(resolvedDeparture) then
+            conflicts[#conflicts+1]=fail('stale_retained_departure','The retained first leg starts on a different departure projection. Recalculate the entire route.')
+        end
         if (retained or hasPrefix) and not previous then conflicts[#conflicts+1]=fail('retained_route_required','This scope needs a compatible previously calculated route') end
         if previous and previous.graphSignature~=graph.signature and (retained or hasPrefix) then conflicts[#conflicts+1]=fail('stale_retained_graph','Retained route geometry belongs to a changed graph') end
         if previous and previous.dependencies and previous.dependencies.modelSignature~=modelSig and (retained or hasPrefix) then conflicts[#conflicts+1]=fail('stale_retained_costs','Material costs or restrictions changed; recalculate the wider route') end
@@ -1891,9 +1901,16 @@ function Routing.optimizeJob(graph,plan,context)
             local request={schema=1,id=plan.id..'-optimization-arc',revision=plan.revision,
                 origin={mode='fixed',point=copy(from and (from.approach or from.target) or origin)},
                 stops={destination},roads={},settings=copy(plan.settings),blocks=plan.blocks,vehicleProfile=plan.vehicleProfile,scope=plan.scope}
-            if not from and best.departureReceipt then request.origin.point.roadId=best.departureReceipt.roadId end
             request.settings.alternativeCount=0; request.settings.returnToOrigin=false
-            local result=calculate(request,arcContext); arcSearches=arcSearches+1
+            local requestContext=arcContext
+            if not from and best.departureReceipt then
+                requestContext=copy(arcContext)
+                local selected=copy(best.departureReceipt)
+                selected.planId=request.id; selected.planRevision=request.revision; selected.originKind='fixed'
+                selected.origin=copy(request.origin.point); selected.contextSignature=departureContext(graph,request,requestContext)
+                requestContext.departureReceipt=selected
+            end
+            local result=calculate(request,requestContext); arcSearches=arcSearches+1
             arcCache[cacheKey]=result.feasible and result.cost or huge
             return arcCache[cacheKey]
         end
