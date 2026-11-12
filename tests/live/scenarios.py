@@ -483,7 +483,7 @@ def run_scenario(scenario, context, subject_state, *, expected, inputs, evidence
         receipt["observations"] = run.legs
         native = run.legs[0]["native"]
         version = native.get("gameVersion")
-        if version != "42.22.2":
+        if version != "42.22.2 3d39148846":
             raise Blocked("actual native gameVersion does not establish 42.22.2 Stable")
         configuration = {"selected": (PROBE.cache_path(manifest, "client", state) / "mods/default.txt").read_text(),
                          "installed": manifest["installed_files"]}

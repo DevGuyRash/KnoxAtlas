@@ -236,6 +236,115 @@ def check_wait(work):
     require('"actions_only" if scenario == "T14"' in Path(scenarios.__file__).read_text(), "T14 cannot declare a behavioral phase result")
 
 
+def check_window_readiness(work):
+    driver = scenarios.driver
+    class InputAdmitted(Exception):
+        pass
+
+    def exercise(name, results, *, seconds=60, window=None, pid="12345", owned=True, launch_sha=None, direct=False):
+        state = work / ("window-" + name)
+        state.mkdir()
+        cache = state / "cache"
+        (cache / "mods/KnoxAtlas").mkdir(parents=True)
+        clock = [1000.0]
+        launch = {"started_epoch": 1000.0, "started_monotonic": 1000.0}
+        for phase, span in (("optional", 100), ("quit", 110), ("cleanup", 120)):
+            launch.update({phase + "_seconds": span, phase + "_epoch": 1000.0 + span, phase + "_monotonic": 1000.0 + span})
+        (state / "launch.json").write_text(json.dumps(launch))
+        record = {"pid": 12345, "launch_sha256": launch_sha or driver.digest(state / "launch.json")}
+        manifest = {"processes": {"client": record}, "observer": False}
+        authority, lock, socket = (state / name for name in ("authority", "lock", "socket"))
+        authority.write_text("neutral authority")
+        authority.chmod(0o600)
+        lock.write_text("67890")
+        socket.touch()
+        display = {"DISPLAY": ":neutral", "XAUTHORITY": str(authority), "authority_identity": [1, 2],
+                   "authority_sha256": driver.digest(authority), "lock": str(lock), "lock_identity": [1, 2],
+                   "socket": str(socket), "socket_identity": [1, 2], "xvfb": {"pid": 67890}}
+        if window is not None:
+            display["window"] = window
+        (state / "display.json").write_text(json.dumps(display))
+        reads = Path.read_bytes
+        inputs, searches = [], []
+        failures = []
+        def native(argv, **kwargs):
+            require(not inputs, "no native lookup or readiness retry may follow input admission in this control")
+            require(kwargs["check"] is True and kwargs["stdin"] == subprocess.DEVNULL,
+                    "the real native boundary must retain checked status and closed stdin")
+            if argv == ["xdotool", "search", "--all", "--pid", "12345", "--name", "^Project Zomboid$"]:
+                searches.append(clock[0])
+                status, out, err = results[min(len(searches) - 1, len(results) - 1)]
+            elif argv == ["xdotool", "getwindowpid", "77"]:
+                status, out, err = (0, pid + "\n", "") if isinstance(pid, str) else pid
+            else:
+                raise AssertionError("unexpected native operation " + repr(argv))
+            if status:
+                failure = subprocess.CalledProcessError(status, argv, output=out, stderr=err)
+                failures.append(failure)
+                raise failure
+            return subprocess.CompletedProcess(argv, status, out, err)
+        def command(args, *, owner=False):
+            require(owner and args[0] == "launch", "readiness cannot issue an input command")
+            run.owner = SimpleNamespace(process=SimpleNamespace(poll=lambda: None), wait=forbidden)
+        def replay(actions):
+            require(json.loads((state / "display.json").read_text()).get("window") == "77",
+                    "input requires a persisted admitted window")
+            inputs.append(clock[0])
+            raise InputAdmitted()
+        with mock.patch.object(driver, "load", return_value=manifest), \
+                mock.patch.object(driver.PROBE, "owned_process", return_value=owned), \
+                mock.patch.object(driver.PROBE, "validate_artifacts", return_value=None), \
+                mock.patch.object(driver.PROBE, "cache_path", return_value=cache), \
+                mock.patch.object(driver, "display_server", return_value=None), \
+                mock.patch.object(driver, "file_identity", return_value=[1, 2]), \
+                mock.patch.object(driver.stat, "S_ISSOCK", return_value=True), \
+                mock.patch.object(Path, "read_bytes", lambda path: ("DISPLAY=:neutral\0XAUTHORITY=" + str(authority) + "\0").encode()
+                                  if path == Path("/proc/12345/environ") else reads(path)), \
+                mock.patch.object(subprocess, "run", side_effect=native) as commands, \
+                mock.patch.object(scenarios.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(scenarios.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(scenarios.time, "sleep", side_effect=lambda span: clock.__setitem__(0, clock[0] + span)):
+            run = scenarios.Run(state, state, scenarios.Deadline(seconds, 1))
+            with mock.patch.object(run, "command", side_effect=command), mock.patch.object(run, "replay", side_effect=replay):
+                try:
+                    if direct:
+                        driver.owned(state)
+                    else:
+                        run.leg("first", (), {"enter": []}, [], [], {}, "T18")
+                except (InputAdmitted, ValueError, subprocess.CalledProcessError) as failure:
+                    result = failure
+                else:
+                    raise AssertionError("control must reach either refusal or first input admission")
+            if not owned or launch_sha:
+                require(not commands.called, "stale process or launch must refuse before native discovery")
+        return result, searches, inputs, clock[0] - 1000.0, failures
+
+    empty = (1, "", "")
+    ready = (0, "77\n", "")
+    result, searches, inputs, elapsed, _ = exercise("appears", [empty, ready])
+    require(isinstance(result, InputAdmitted) and len(searches) == 2 and inputs == [searches[-1]] and elapsed > 0,
+            "an initial zero-match search must retry before the first admitted input, got " + repr(result))
+    for seconds, bound in ((60, 30), (20, 20)):
+        result, searches, inputs, elapsed, _ = exercise("never-" + str(seconds), [empty], seconds=seconds)
+        require(isinstance(result, ValueError) and len(searches) > 1 and not inputs and bound <= elapsed < bound + 0.11,
+                "never-ready discovery must refuse input at the original readiness or scenario deadline")
+    for name, outputs, options in (("wrong-pid", [ready], {"pid": "54321"}),
+                                    ("ambiguous", [(0, "77\n88\n", "")], {}),
+                                    ("stale-process", [ready], {"owned": False}),
+                                    ("stale-launch", [ready], {"launch_sha": "changed"})):
+        result, _, inputs, _, _ = exercise(name, outputs, **options)
+        require(isinstance(result, ValueError) and not inputs, "unowned, stale, or ambiguous windows cannot admit input")
+    for name, outputs, options in (("auth", [(1, "", "Authorization required\n")], {}),
+                                    ("display", [(1, "", "Error: Can't open display\n")], {}),
+                                    ("other-status", [(2, "", "")], {}),
+                                    ("output-with-failure", [(1, "77\n", "")], {}),
+                                    ("lost-window", [empty], {"window": "77", "direct": True}),
+                                    ("pid-command-failure", [ready], {"pid": empty})):
+        result, _, inputs, elapsed, failures = exercise(name, outputs, **options)
+        require(failures and result is failures[-1] and not inputs and elapsed == 0,
+                "native diagnostics, other failures, and admitted-window loss must propagate unchanged without retry")
+
+
 def authority_clause(path):
     tree = ast.parse(path.read_text())
     return next(node for node in ast.walk(tree) if isinstance(node, ast.Try) and node.body and
@@ -296,6 +405,57 @@ def check_observer(work):
         refuses(lambda: scenarios.validate_observer({}, work), "a changed installed observer cannot establish reviewed native facts")
 
 
+def check_version_receipts(work):
+    cache = work / "version-cache"
+    (cache / "mods").mkdir(parents=True)
+    (cache / "mods/default.txt").write_text("mod = KnoxAtlas\nmod = AtlasVerify\n")
+    initial = observation()
+    scope = initial["storageScope"]
+    snapshot = closed(scope, 7)
+    baseline = work / "version-baseline.json"
+    baseline.write_text(json.dumps(snapshot))
+    rules = [{"key": scenarios.readback.digest(scope) + "/settings", "path": ["values", "chosen"],
+              "source": "independently chosen seven", "value": 7}]
+    manifest = {"archive": "unused-control.zip", "installed_files": {},
+                "game_jar_sha256": "3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287"}
+    versions = ("42.22.2 3d39148846", "42.22.2", "42.22.20 3d39148846", "42.22.2bogus 3d39148846",
+                "42.22.3 3d39148846", "42.22.2 0000000000", "42.22.2 3d39148846 extra",
+                " 42.22.2 3d39148846", "42.22.2 3d39148846\n", None, 42)
+    for index, version in enumerate(versions):
+        evidence = work / ("version-receipt-" + str(index))
+        def leg(run, name, phases, inputs, quits, expected, before, scenario):
+            observed = {**initial, "path": name + ".observer.json", "applicationFindings": [
+                {"expected": 7, "observed": 7, "result": "equal"}]}
+            native = {"gameVersion": version, "readOnly": True}
+            run.copy_bytes(json.dumps(observed).encode(), observed["path"])
+            run.copy_bytes(json.dumps(native).encode(), name + ".native-facts.json")
+            run.legs.append({"name": name, "native": native, "observations": [observed], "storageScope": scope})
+            return snapshot
+        with mock.patch.object(scenarios, "preflight", return_value=(manifest, {}, [], rules, {})), \
+                mock.patch.object(scenarios, "validate_observer", return_value=None), \
+                mock.patch.object(scenarios.PROBE, "cache_path", return_value=cache), \
+                mock.patch.object(scenarios.COMPLETION, "package_identity", return_value="control-package"), \
+                mock.patch.object(scenarios.readback, "capture_state", return_value={"artifact": str(baseline)}), \
+                mock.patch.object(scenarios.Run, "leg", new=leg):
+            receipt = scenarios.run_scenario("T18", "sp", work / "unused-state", expected=work / "unused-expected",
+                                             inputs=work / "unused-inputs", evidence=evidence, seconds=5, cleanup_seconds=1)
+        saved = json.loads((evidence / "receipt.json").read_text())
+        require(saved == receipt and receipt["qualification"]["complete"] is False,
+                "version admission must preserve the persisted incomplete receipt contract")
+        require(all(item["native"]["gameVersion"] == version for item in saved["observations"]),
+                "receipt observations must preserve the complete native version without normalization")
+        if index == 0:
+            require(receipt["status"] == "partial" and receipt["environment"]["build"] == "42.22.2 Stable",
+                    "the recorded stock 42.22.2 revision must reach partial receipt completion")
+            execution = json.loads((evidence / "execution.json").read_text())
+            require(all(item["native"]["gameVersion"] == "42.22.2 3d39148846" for item in execution["legs"]),
+                    "execution evidence must retain the complete observed stock version")
+        else:
+            require(receipt["status"] == "blocked" and receipt["requirements"] == {} and receipt["environment"]["tags"] == [],
+                    "a short, different, malformed, or absent native version cannot establish the pinned build")
+            require(not (evidence / "execution.json").exists(), "a refused version cannot emit admitted execution evidence")
+
+
 def main():
     if sys.platform != "linux" or ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
         raise SystemExit("Linux child-subreaper ownership is required")
@@ -312,11 +472,13 @@ def main():
                 mock.patch.object(scenarios.PROBE, "active_cache", side_effect=forbidden):
             check_scope()
             check_wait(work)
+            check_window_readiness(work)
             check_cleanup(work)
             check_receipts(work)
             check_observer(work)
+            check_version_receipts(work)
     print(json.dumps({"status": "pass", "liveGame": "not_run", "positiveClientReceipts": 0,
-                      "checks": ["blocked CLI and immutable receipts", "independent native-format readback", "journal admission", "neutral Python ownership", "same observed scope and restored values", "after-final-action capture", "native cleanup preservation", "native-derived subject and blocked MP"],
+                      "checks": ["blocked CLI and immutable receipts", "independent native-format readback", "journal admission", "neutral Python ownership", "same observed scope and restored values", "after-final-action capture", "bounded owned-window startup discovery", "native cleanup preservation", "native-derived subject and blocked MP", "exact native version receipt admission"],
                       "affinity": sorted(os.sched_getaffinity(0)), "coreLimits": list(resource.getrlimit(resource.RLIMIT_CORE))}))
 
 

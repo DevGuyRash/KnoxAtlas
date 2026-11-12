@@ -224,7 +224,12 @@ def owned(state, *, quit_action=False):
     env = dict(os.environ, **{key: display[key] for key in ("DISPLAY", "XAUTHORITY")})
     phase = "quit" if quit_action else "optional"
     env.update({"__ATLAS_DEADLINE_EPOCH": str(launch[phase + "_epoch"]), "__ATLAS_DEADLINE_MONOTONIC": str(launch[phase + "_monotonic"])})
-    matches = native(["xdotool", "search", "--all", "--pid", record["pid"], "--name", "^Project Zomboid$"], env, timeout=min(10, remaining)).stdout.splitlines()
+    try:
+        matches = native(["xdotool", "search", "--all", "--pid", record["pid"], "--name", "^Project Zomboid$"], env, timeout=min(10, remaining)).stdout.splitlines()
+    except subprocess.CalledProcessError as failure:
+        if display.get("window") or failure.returncode != 1 or failure.stdout != "" or failure.stderr != "":
+            raise
+        matches = []
     if len(matches) != 1:
         raise ValueError("expected one window matching both exact PID and title")
     window = matches[0]
