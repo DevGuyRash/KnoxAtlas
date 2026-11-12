@@ -3,6 +3,7 @@ package.path = root .. "/Contents/mods/KnoxAtlas/42/media/lua/client/?.lua;" .. 
 
 local Catalog = require "KnoxAtlas/Catalog"
 local Json = require "KnoxAtlas/Json"
+local Tables = require "KnoxAtlas/Tables"
 
 local function record()
     return {
@@ -41,7 +42,7 @@ local function original(value)
     assert(value.properties.nested.label == "Original")
     assert(Json.isArray(value.properties.values) and value.properties.values[1] == false)
     assert(value.properties.values[2] == "" and value.properties.values[3] == Json.null)
-    assert(Json.isArray(value.properties.empty) and next(value.properties.empty) == nil)
+    assert(Json.isArray(value.properties.empty) and not Tables.any(value.properties.empty))
     assert(1 / value.properties.zero == math.huge)
     assert(value.claims[1].id == "fixture-definition" and value.claims[1].evidence == "definition")
 end
@@ -75,7 +76,7 @@ local changes = {
     {apply = function(raw) raw.properties.labels[1] = nil end,
         check = function(value) assert(value.properties.labels[1] == nil and value.properties.labels["1"] == "text") end},
     {apply = function(raw) raw.properties.empty = Json.object() end,
-        check = function(value) assert(not Json.isArray(value.properties.empty) and next(value.properties.empty) == nil) end},
+        check = function(value) assert(not Json.isArray(value.properties.empty) and not Tables.any(value.properties.empty)) end},
     {apply = function(raw) raw.properties.zero = -1 / math.huge end,
         check = function(value) assert(1 / value.properties.zero == -math.huge) end}
 }
