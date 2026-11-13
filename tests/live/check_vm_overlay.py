@@ -189,6 +189,28 @@ class OverlayChecks(unittest.TestCase):
         vm.save(self.state / "fixture.json", manifest)
         return manifest
 
+    @contextmanager
+    def process_reads(self, simulation, phases):
+        original = vm.identity
+        pending = iter(phases)
+
+        def sample(pid):
+            actual = original(pid)
+            if simulation.alive:
+                phase = next(pending, "stable")
+                record = json.loads((self.state / "vm.json").read_text())
+                if phase == "preexec":
+                    return record["launch_process"]
+                if phase == "empty-argv":
+                    return {**record["process"], "argv": []}
+                if phase == "exited":
+                    simulation.alive = False
+                    raise ProcessLookupError(pid)
+            return actual
+
+        with patch.object(vm, "identity", side_effect=sample), patch.object(vm.time, "sleep"):
+            yield
+
     def test_binding_preserves_fixture_and_all_consumers_use_recorded_path(self):
         manifest = self.bind()
         expected = {**self.fixture, "provisioned": False, "overlay": manifest["overlay"]}
@@ -527,6 +549,133 @@ print(json.dumps({"denied": denied}))
             self.assertFalse(self.cli("stop")["running"])
             self.assertEqual(simulation.qmp.count("quit"), 1)
             self.assertFalse(simulation.alive)
+
+    def test_cli_start_and_stop_wait_for_preexec_and_observed_empty_argv(self):
+        fixture = self.provisioned_binding()
+        for operation in ("start", "stop"):
+            with self.subTest(operation=operation), self.simulated_vm() as simulation:
+                if operation == "stop":
+                    self.cli("start")
+                with self.process_reads(simulation, ("preexec", "empty-argv", "empty-argv")):
+                    result = self.cli(operation)
+                if operation == "start":
+                    record = json.loads((self.state / "vm.json").read_text())
+                    self.assertEqual(result["host_process"], record["process"])
+                    self.assertEqual(result["network"], "restricted")
+                    self.assertEqual(result["uuid"], fixture["uuid"])
+                    self.assertTrue(simulation.alive)
+                    self.cli("stop")
+                else:
+                    self.assertFalse(result["running"])
+                self.assertEqual(simulation.qmp.count("quit"), 1)
+                self.assertEqual(simulation.reaped, [700001])
+                self.assertFalse(simulation.alive)
+                self.assertFalse((self.state / "vm.json").exists())
+                self.assertFalse((self.state / "qemu.pid").exists())
+                self.assertEqual(vm.fixture_manifest(self.state), fixture)
+
+    def test_cli_transition_timeout_preserves_ownership_without_quitting(self):
+        fixture = self.provisioned_binding()
+        for operation in ("start", "stop"):
+            for phase in ("preexec", "empty-argv"):
+                with self.subTest(operation=operation, phase=phase), self.simulated_vm() as simulation:
+                    if operation == "stop":
+                        self.cli("start")
+                    simulation.qmp.clear()
+                    ticks = iter(range(0, 160, 16))
+                    with self.process_reads(simulation, [phase] * 8), patch.object(vm.time, "monotonic", side_effect=lambda: next(ticks)):
+                        with self.assertRaisesRegex(ValueError, "did not start within 15 seconds"):
+                            self.cli(operation)
+                    self.assertTrue(simulation.alive)
+                    self.assertEqual(simulation.qmp, [])
+                    self.assertEqual(simulation.reaped, [])
+                    record = json.loads((self.state / "vm.json").read_text())
+                    self.assertEqual(record["process"], simulation.process)
+                    self.assertEqual(record["overlay"], fixture["overlay"])
+                    self.assertTrue((self.state / "qemu.pid").exists())
+                    self.assertFalse(self.cli("stop")["running"])
+                    self.assertEqual(simulation.qmp.count("quit"), 1)
+                    self.assertEqual(simulation.reaped, [700001])
+                    self.assertFalse((self.state / "vm.json").exists())
+                    self.assertFalse((self.state / "qemu.pid").exists())
+                    self.assertEqual(vm.fixture_manifest(self.state), fixture)
+
+    def test_cli_transition_exit_cleans_only_the_recorded_child(self):
+        self.provisioned_binding()
+        for operation in ("start", "stop"):
+            with self.subTest(operation=operation), self.simulated_vm() as simulation:
+                if operation == "stop":
+                    self.cli("start")
+                simulation.qmp.clear()
+                with self.process_reads(simulation, ("empty-argv", "empty-argv", "exited")):
+                    if operation == "start":
+                        with self.assertRaises(ProcessLookupError):
+                            self.cli(operation)
+                    else:
+                        self.assertFalse(self.cli(operation)["running"])
+                self.assertFalse(simulation.alive)
+                self.assertEqual(simulation.qmp, [])
+                self.assertEqual(simulation.reaped, [700001])
+                self.assertFalse((self.state / "vm.json").exists())
+                self.assertFalse((self.state / "qemu.pid").exists())
+
+    def test_cli_transition_never_relaxes_doctor_or_legacy_identity(self):
+        self.provisioned_binding()
+        with self.simulated_vm() as simulation:
+            self.cli("start")
+            original = json.loads((self.state / "vm.json").read_text())
+            for legacy in (False, True):
+                with self.subTest(legacy=legacy):
+                    record = copy.deepcopy(original)
+                    if legacy:
+                        record.pop("launch_process")
+                    vm.save(self.state / "vm.json", record)
+                    before = (self.state / "vm.json").read_bytes()
+                    with self.process_reads(simulation, ("empty-argv",)):
+                        with self.assertRaises(ValueError):
+                            self.cli("doctor")
+                    if legacy:
+                        with self.process_reads(simulation, ("empty-argv",)):
+                            with self.assertRaises(ValueError):
+                                self.cli("stop")
+                    self.assertTrue(simulation.alive)
+                    self.assertEqual(simulation.qmp.count("quit"), 0)
+                    self.assertEqual((self.state / "vm.json").read_bytes(), before)
+            vm.save(self.state / "vm.json", original)
+            self.assertFalse(self.cli("stop")["running"])
+
+    def test_cli_rejects_wrong_identity_after_exec_transition(self):
+        self.provisioned_binding()
+        changes = ({"pid": 700002}, {"start_ticks": "734146"}, {"exe": "/foreign/qemu"},
+                   {"argv": ["/foreign/process"]}, {"pid": 700002, "argv": []},
+                   {"start_ticks": "734146", "argv": []}, {"exe": "/foreign/qemu", "argv": []},
+                   {"uuid": "ffffffff-ffff-ffff-ffff-ffffffffffff"})
+        for operation in ("start", "stop"):
+            for change in changes:
+                def changed(simulation):
+                    if "uuid" in change:
+                        simulation.uuid = change["uuid"]
+                    else:
+                        simulation.process.update(copy.deepcopy(change))
+
+                with self.subTest(operation=operation, change=change), self.simulated_vm(on_launch=changed if operation == "start" else None) as simulation:
+                    if operation == "stop":
+                        self.cli("start")
+                        changed(simulation)
+                    simulation.qmp.clear()
+                    with self.process_reads(simulation, ("empty-argv", "empty-argv")):
+                        with self.assertRaisesRegex(ValueError, "QEMU (process identity|UUID) differs"):
+                            self.cli(operation)
+                    self.assertTrue(simulation.alive)
+                    self.assertEqual(simulation.qmp.count("quit"), 0)
+                    self.assertEqual(simulation.reaped, [])
+                    record = json.loads((self.state / "vm.json").read_text())
+                    self.assertTrue((self.state / "qemu.pid").exists())
+                    simulation.process = copy.deepcopy(record["process"])
+                    simulation.uuid = self.fixture["uuid"]
+                    self.assertFalse(self.cli("stop")["running"])
+                    self.assertEqual(simulation.qmp.count("quit"), 1)
+                    self.assertEqual(simulation.reaped, [700001])
 
     def test_cli_cleans_exited_child_record_without_quitting_a_pidfile_process(self):
         self.provisioned_binding()

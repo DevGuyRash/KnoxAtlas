@@ -227,12 +227,21 @@ def owned_vm(state):
     return _validate_vm(state, json.loads((state / "vm.json").read_text()))
 
 
-def _validate_vm(state, manifest):
+def _launch_pending(manifest, actual):
+    if "launch_process" not in manifest:
+        return False
+    return actual == manifest["launch_process"] or actual == {**manifest["process"], "argv": []}
+
+
+def _validate_vm(state, manifest, *, _launching=False):
     if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
         raise ValueError("VM purpose or state identity differs")
     if manifest.get("overlay") != fixture_manifest(state).get("overlay"):
         raise ValueError("VM overlay binding differs from its fixture")
-    if identity(manifest["process"]["pid"]) != manifest["process"]:
+    actual = identity(manifest["process"]["pid"])
+    if _launching and _launch_pending(manifest, actual):
+        return None
+    if actual != manifest["process"]:
         raise ValueError("QEMU process identity differs")
     if manifest["process"]["exe"] != str(Path(shutil.which("qemu-system-x86_64")).resolve()):
         raise ValueError("QEMU executable differs")
@@ -471,12 +480,12 @@ def _launch(state, manifest):
 def _await_launch(state, manifest):
     deadline = time.monotonic() + 15
     while True:
-        actual = identity(manifest["process"]["pid"])
-        if actual != manifest.get("launch_process"):
-            try:
-                return _validate_vm(state, manifest)
-            except (ConnectionError, socket.timeout):
-                pass
+        try:
+            ready = _validate_vm(state, manifest, _launching=True)
+            if ready is not None:
+                return ready
+        except (ConnectionError, socket.timeout):
+            pass
         if time.monotonic() >= deadline:
             raise ValueError("owned QEMU did not start within 15 seconds; inspect qemu.log")
         time.sleep(0.1)
@@ -576,7 +585,7 @@ def _stop(state, manifest=None):
     except (FileNotFoundError, ProcessLookupError, ValueError):
         actual = None
     if actual is not None:
-        if actual == manifest.get("launch_process"):
+        if _launch_pending(manifest, actual):
             try:
                 _await_launch(state, manifest)
             except (FileNotFoundError, ProcessLookupError):
