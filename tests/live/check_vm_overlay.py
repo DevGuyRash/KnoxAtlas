@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -231,6 +232,7 @@ class OverlayChecks(unittest.TestCase):
             self.assertIn("user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:22001-:22", argv)
             process = {"pid": 12345, "start_ticks": "987654321", "exe": "/usr/bin/qemu-system-x86_64", "argv": argv}
             manifest["process"] = process
+            manifest["launch_process"] = process
             vm.save(self.state / "vm.json", manifest)
             with patch.object(vm, "identity", return_value=process), patch.object(vm, "qmp", return_value={"UUID": manifest["uuid"]}):
                 self.assertEqual(vm.owned_vm(self.state), manifest)
@@ -764,19 +766,23 @@ print(json.dumps({"denied": denied}))
 
     def test_cli_accepts_only_exact_legacy_daemon_arguments_for_old_records(self):
         self.provisioned_binding()
-        for legacy, extra in ((True, False), (True, True), (False, False)):
-            with self.subTest(legacy=legacy, extra=extra), self.simulated_vm() as simulation:
+        cases = ((True, "16384", 0, False), (True, "8192", 0, False), (True, "16384", 1, False),
+                 (True, "4096", 1, False), (True, "8192", 2, False), (True, "8192", 1, True),
+                 (False, "8192", 1, False), (True, "8192", 1, False))
+        for legacy, memory, daemons, extra in cases:
+            with self.subTest(legacy=legacy, memory=memory, daemons=daemons, extra=extra), self.simulated_vm() as simulation:
                 self.cli("start")
                 original = json.loads((self.state / "vm.json").read_text())
                 record = copy.deepcopy(original)
                 if legacy:
                     record.pop("launch_process")
-                record["process"]["argv"].append("-daemonize")
+                record["process"]["argv"][record["process"]["argv"].index("-m") + 1] = memory
+                record["process"]["argv"].extend(["-daemonize"] * daemons)
                 if extra:
                     record["process"]["argv"].append("-foreign-option")
                 simulation.process = copy.deepcopy(record["process"])
                 vm.save(self.state / "vm.json", record)
-                if legacy and not extra:
+                if legacy and memory == "8192" and daemons == 1 and not extra:
                     self.assertFalse(self.cli("stop")["running"])
                     self.assertFalse(simulation.alive)
                     self.assertEqual(simulation.qmp.count("quit"), 1)
@@ -955,6 +961,143 @@ print(json.dumps({"denied": denied}))
             self.assertEqual(completed.returncode, code, completed.stderr)
             self.assertIn(expected, completed.stdout + completed.stderr)
         self.assertEqual(json.loads((self.state / "fixture.json").read_text()), self.fixture)
+
+    def test_identity_samples_and_failures(self):
+        proc = self.work / "proc" / "42"
+        proc.mkdir(parents=True)
+        stat = proc / "stat"
+        stat.write_text("42 (owned) S " + "0 " * 18 + "123\n")
+        (proc / "exe").symlink_to(sys.executable)
+        (proc / "cmdline").write_bytes(b"foreign\0arg\0")
+        original_path = vm.Path
+
+        def path(value):
+            return self.work / "proc" if value == "/proc" else original_path(value)
+
+        with patch.object(vm, "Path", side_effect=path):
+            expected = {"pid": 42, "start_ticks": "123", "exe": str(Path(sys.executable).resolve()),
+                        "argv": ["foreign", "arg"]}
+            self.assertEqual(vm.identity(42), expected)
+            read_bytes = Path.read_bytes
+            attempts = 0
+
+            def transient_cmdline(file):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise FileNotFoundError(file)
+                return read_bytes(file)
+
+            with patch.object(Path, "read_bytes", autospec=True, side_effect=transient_cmdline):
+                self.assertEqual(vm.identity(42), expected)
+            resolve = Path.resolve
+            attempts = 0
+
+            def transient_exe(file, *args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise FileNotFoundError(file)
+                return resolve(file, *args, **kwargs)
+
+            with patch.object(Path, "resolve", autospec=True, side_effect=transient_exe):
+                self.assertEqual(vm.identity(42), expected)
+            with patch.object(Path, "read_bytes", autospec=True,
+                              side_effect=[b"old\0", b"new\0", b"new\0", b"new\0"]):
+                self.assertEqual(vm.identity(42), {**expected, "argv": ["new"]})
+            with patch.object(Path, "read_bytes", autospec=True,
+                              side_effect=[b"old\0", b"new\0"] * 5):
+                with self.assertRaises(vm.UnstableProcessIdentity):
+                    vm.identity(42)
+            with patch.object(Path, "read_bytes", autospec=True, side_effect=PermissionError):
+                with self.assertRaises(vm.UnstableProcessIdentity):
+                    vm.identity(42)
+            (proc / "cmdline").write_bytes(b"")
+            self.assertEqual(vm.identity(42), {**expected, "argv": []})
+            (proc / "exe").unlink()
+            with self.assertRaises(vm.UnstableProcessIdentity):
+                vm.identity(42)
+            stat.write_text("42 (owned) Z " + "0 " * 18 + "123\n")
+            with self.assertRaises(ProcessLookupError):
+                vm.identity(42)
+            stat.write_text("malformed")
+            with self.assertRaises(vm.UnstableProcessIdentity):
+                vm.identity(42)
+            stat.unlink()
+            with self.assertRaises(ProcessLookupError):
+                vm.identity(42)
+
+    def test_identity_observes_owned_exec_and_exit(self):
+        pid = os.fork()
+        if pid == 0:
+            os.execv("/bin/sleep", ["sleep", "10"])
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    actual = vm.identity(pid)
+                except vm.UnstableProcessIdentity:
+                    actual = None
+                if actual is not None and actual["exe"] == str(Path("/bin/sleep").resolve()):
+                    break
+                if time.monotonic() >= deadline:
+                    self.fail("owned child did not exec")
+            self.assertEqual(actual["argv"], ["sleep", "10"])
+        finally:
+            os.kill(pid, signal.SIGTERM)
+            os.waitpid(pid, 0)
+        with self.assertRaises(ProcessLookupError):
+            vm.identity(pid)
+
+    def test_unstable_identity_preserves_stop_records(self):
+        self.provisioned_binding()
+        for after_quit in (False, True):
+            with self.subTest(after_quit=after_quit), self.simulated_vm() as simulation:
+                self.cli("start")
+                original = vm.identity
+                calls = 0
+
+                def unstable(pid):
+                    nonlocal calls
+                    calls += 1
+                    if not after_quit or calls == 3:
+                        raise vm.UnstableProcessIdentity("unreadable")
+                    return original(pid)
+
+                with patch.object(vm, "identity", side_effect=unstable):
+                    with self.assertRaises(vm.UnstableProcessIdentity):
+                        self.cli("stop")
+                self.assertTrue((self.state / "vm.json").exists())
+                self.assertTrue((self.state / "qemu.pid").exists())
+                self.assertEqual(simulation.qmp.count("quit"), int(after_quit))
+                self.cli("stop")
+
+    def test_launch_retries_unstable_identity_but_not_foreign_identity(self):
+        self.provisioned_binding()
+        with self.simulated_vm() as simulation:
+            original = vm.identity
+            calls = 0
+
+            def transient(pid):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise vm.UnstableProcessIdentity("transient")
+                return original(pid)
+
+            with patch.object(vm, "identity", side_effect=transient), patch.object(vm.time, "sleep"):
+                self.cli("start")
+            self.assertGreater(calls, 2)
+            self.cli("stop")
+
+        with self.simulated_vm() as simulation:
+            self.cli("start")
+            simulation.process["argv"] = ["foreign"]
+            with self.assertRaises(ValueError):
+                vm._await_launch(self.state, json.loads((self.state / "vm.json").read_text()))
+            self.assertEqual(simulation.qmp.count("quit"), 0)
+            simulation.process = json.loads((self.state / "vm.json").read_text())["process"]
+            self.cli("stop")
 
 
 if __name__ == "__main__":

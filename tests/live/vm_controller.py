@@ -55,13 +55,48 @@ def run(argv, **kwargs):
                           capture_output=True, timeout=kwargs.pop("timeout", 120), **kwargs)
 
 
+class UnstableProcessIdentity(RuntimeError):
+    pass
+
+
 def identity(pid):
     proc = Path("/proc") / str(pid)
-    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
-    if fields[0] == "Z":
-        raise ProcessLookupError("owned QEMU process exited")
-    return {"pid": pid, "start_ticks": fields[19], "exe": str((proc / "exe").resolve(strict=True)),
-            "argv": [x.decode() for x in (proc / "cmdline").read_bytes().split(b"\0") if x]}
+
+    def birth():
+        try:
+            fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            if fields[0] == "Z":
+                raise ProcessLookupError("owned QEMU process exited")
+            return fields[19]
+        except FileNotFoundError as failure:
+            raise ProcessLookupError("owned QEMU process exited") from failure
+        except ProcessLookupError:
+            raise
+        except (OSError, ValueError, IndexError) as failure:
+            raise UnstableProcessIdentity("cannot read process identity") from failure
+
+    def sample():
+        before = birth()
+        try:
+            exe = str((proc / "exe").resolve(strict=True))
+            argv = [x.decode() for x in (proc / "cmdline").read_bytes().split(b"\0") if x]
+        except FileNotFoundError:
+            birth()
+            return None
+        except (OSError, UnicodeError, ValueError) as failure:
+            raise UnstableProcessIdentity("cannot read process identity") from failure
+        after = birth()
+        if before != after:
+            return None
+        return {"pid": pid, "start_ticks": before, "exe": exe, "argv": argv}
+
+    for _ in range(5):
+        first = sample()
+        second = sample()
+        if first is not None and first == second:
+            return first
+        time.sleep(0.001)
+    raise UnstableProcessIdentity("process identity did not stabilize")
 
 
 def host_inputs():
@@ -245,10 +280,11 @@ def _validate_vm(state, manifest, *, _launching=False):
         raise ValueError("QEMU process identity differs")
     if manifest["process"]["exe"] != str(Path(shutil.which("qemu-system-x86_64")).resolve()):
         raise ValueError("QEMU executable differs")
-    arguments = [qemu_argv(state, manifest)]
+    arguments = qemu_argv(state, manifest)
     if "launch_process" not in manifest:
-        arguments.append(arguments[0] + ["-daemonize"])
-    if manifest["process"]["argv"] not in arguments:
+        arguments[arguments.index("-m") + 1] = "8192"
+        arguments.append("-daemonize")
+    if manifest["process"]["argv"] != arguments:
         raise ValueError("QEMU arguments differ from the private-input fixture")
     if manifest["host_boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
         raise ValueError("host kernel restarted; rebuild the guest identity seed")
@@ -484,7 +520,7 @@ def _await_launch(state, manifest):
             ready = _validate_vm(state, manifest, _launching=True)
             if ready is not None:
                 return ready
-        except (ConnectionError, socket.timeout):
+        except (ConnectionError, socket.timeout, UnstableProcessIdentity):
             pass
         if time.monotonic() >= deadline:
             raise ValueError("owned QEMU did not start within 15 seconds; inspect qemu.log")
@@ -604,7 +640,10 @@ def _stop(state, manifest=None):
         except (OSError, ValueError):
             break
         if actual != manifest["process"]:
-            raise ValueError("QEMU PID was reused during stop")
+            differing = sorted(key for key in actual.keys() | manifest["process"].keys()
+                               if actual.get(key) != manifest["process"].get(key))
+            raise ValueError(f"QEMU process identity differs during stop: {', '.join(differing)}; "
+                             f"argv counts {len(actual['argv'])}/{len(manifest['process']['argv'])}")
         if time.monotonic() >= deadline:
             raise ValueError("owned QEMU did not exit within 15 seconds")
         time.sleep(0.1)
