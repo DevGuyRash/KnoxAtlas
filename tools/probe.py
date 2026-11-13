@@ -276,7 +276,7 @@ def free_port(requested=0):
 
 def stage(args, state):
     state = private_path(state)
-    binding = verification_root(state)
+    destination_root_binding = verification_root(state)
     if state.exists() and any(state.iterdir()):
         raise ValueError("stage requires a fresh empty --state directory")
     game = args.game.expanduser().resolve()
@@ -292,7 +292,7 @@ def stage(args, state):
     server = private_path(getattr(args, "server_cache", None) or state / "server")
     evidence = private_path(getattr(args, "evidence", None) or state / "evidence")
     paths = (client, server, evidence, *(path for role in MAIN for path in jvm_paths(state, role)))
-    if any(verification_root(path) != binding for path in paths):
+    if any(verification_root(path) != destination_root_binding for path in paths):
         raise ValueError("state, caches, and evidence must share one verification root")
     if any(left == right or left.is_relative_to(right) or right.is_relative_to(left) for index, left in enumerate(paths) for right in paths[index + 1:]):
         raise ValueError("cache, evidence, and JVM destinations must be separate")
@@ -306,11 +306,11 @@ def stage(args, state):
             if any(path == clone or path.is_relative_to(clone) or clone.is_relative_to(path) for path in (state, *paths)):
                 raise ValueError("clone source and every destination must be separate")
             owner = clone / ".knoxatlas-owner.json"
-            binding = json.loads(owner.read_text())
-            source_state = private_path(binding["state"])
+            source_owner = json.loads(owner.read_text())
+            source_state = private_path(source_owner["state"])
             source = leases.enter_context(launch_lease(source_state, "client"))
-            binding = json.loads(owner.read_text())
-            if binding.get("state") != str(source_state) or binding.get("cache") != str(clone) or binding.get("role") != "client":
+            source_owner = json.loads(owner.read_text())
+            if source_owner.get("state") != str(source_state) or source_owner.get("cache") != str(clone) or source_owner.get("role") != "client":
                 raise ValueError("clone source ownership changed")
             if source.get("state") != str(source_state) or source.get("schema_version") != 1 or cache_path(source, "client", source_state) != clone:
                 raise ValueError("clone source ownership changed")
@@ -383,8 +383,8 @@ def stage(args, state):
                 "port": port, "udp_port": udp_port, "fixture_sha256": fixture_digest.hexdigest(),
                 "created_at": time.time(), "processes": {}, "subject": args.subject,
                 "mod_id": mod_id, "server_opt_in": args.server_opt_in}
-    if binding is not None:
-        manifest["verification_root"] = binding
+    if destination_root_binding is not None:
+        manifest["verification_root"] = destination_root_binding
     manifest.update({"caches": {"client": str(client), "server": str(server)}, "evidence": str(evidence),
                      "observer": args.observer, "runtime_files": {name: digest(game / name) for name in ("projectzomboid.jar", "jre64/bin/java")},
                      "installed_files": {role: tree_files(cache / "mods" / mod_id) for role, cache in (("client", client), ("server", server)) if (cache / "mods" / mod_id).exists()}})

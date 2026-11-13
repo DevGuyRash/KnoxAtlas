@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "tools/probe.py"
 DRIVER = ROOT / "tests/live/driver.py"
 READBACK = ROOT / "tests/live/readback.py"
+SCENARIOS = ROOT / "tests/live/scenarios.py"
 MARKER = ".knoxatlas-root.json"
 
 
@@ -87,6 +88,9 @@ def check_boundaries(work):
                                   (DRIVER, ("finish",)), (DRIVER, ("key", "--value", "Escape")),
                                   (READBACK, ("capture", "--label", "refused"))):
             command(script, *arguments, "--state", state, succeeds=False)
+        command(SCENARIOS, "--scenario", "T01", "--context", "sp", "--subject-state", state,
+                "--inputs", work / "absent-inputs", "--expected", work / "absent-expected",
+                "--evidence", root / "scenario-refused", "--seconds", "1", "--cleanup-seconds", "1", succeeds=False)
         require(snapshot(root) == saved, "invalid ownership must fail before lock, signal, input, or evidence writes")
 
     for key, value in (("path", str(work)), ("device", marker_value["device"] + 1),
@@ -142,6 +146,105 @@ def check_boundaries(work):
     print("PASS external root initialization, strict children, dry-run writes, readback, pinned identities, and non-destructive refusals")
 
 
+def metadata(path):
+    return {str(item.relative_to(path)): (item.lstat().st_mode, item.lstat().st_ino,
+            item.lstat().st_mtime_ns, item.lstat().st_ctime_ns,
+            hashlib.sha256(item.read_bytes()).hexdigest() if item.is_file() else None)
+            for item in (path, *path.rglob("*"))}
+
+
+def check_clones(work):
+    root = work / "clones/app-verification/KnoxAtlas"
+    root.parent.mkdir(parents=True)
+    binding = initialize(root)
+    other = work / "other-clones/app-verification/KnoxAtlas"
+    other.parent.mkdir(parents=True)
+    other_binding = initialize(other)
+    game = fake_game(work / "clone-game")
+    legacy = Path.home() / ".local/state/app-verification/KnoxAtlas"
+    legacy.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="external-root-clone-", dir=legacy) as directory:
+        home = Path(directory)
+        sources = ((home / "source", (home / "clone", root / "home-clone")),
+                   (root / "source", (root / "clone", other / "clone")))
+        for source, targets in sources:
+            source_manifest = command(PROBE, "stage", "--state", source, "--game", game)
+            saved = source / "client/native-save"
+            saved.write_bytes(b"independent disposable native save")
+            (source / "client/.knoxatlas-launch.lock").touch()
+            before = metadata(source)
+            for target in targets:
+                manifest = command(PROBE, "stage", "--state", target, "--game", game,
+                                   "--clone-cache", source / "client")
+                expected_root = (source_manifest.get("verification_root") if target.is_relative_to(home)
+                                 else other_binding if target.is_relative_to(other) else binding)
+                require(manifest.get("verification_root") == expected_root,
+                        "clone staging must retain the destination root instead of the source cache owner")
+                require(command(PROBE, "status", "--state", target) == {}, "a public clone must reload through status")
+                for role in ("client", "server"):
+                    dry = command(PROBE, "launch-" + role, "--state", target, "--dry-run")
+                    require(dry["cache"] == str(target / role), "clone launch must use its destination cache")
+                refusal = command(DRIVER, "finish", "--state", target, succeeds=False)
+                require("result.json" in refusal.stderr and "verification root" not in refusal.stderr,
+                        "the driver must admit the clone manifest before refusing its absent closure result: " + refusal.stderr)
+                readback = command(READBACK, "capture", "--state", target, "--label", "cloned")
+                require(readback["phase"] == "before_launch" and (target / "client/native-save").read_bytes() == saved.read_bytes(),
+                        "closed readback must load the clone while preserving independent native save bytes")
+                require(metadata(source) == before, "clone staging and consumption must preserve the entire source")
+    print("PASS public home-to-home, home-to-external, and external clone round trips with unchanged sources")
+
+
+def check_scenario_roots(work):
+    roots = []
+    for name in ("subject", "other"):
+        root = work / name / "app-verification/KnoxAtlas"
+        root.parent.mkdir(parents=True)
+        initialize(root)
+        roots.append(root)
+    root, other = roots
+    state = root / "state"
+    game = fake_game(work / "scenario-game")
+    command(PROBE, "stage", "--state", state, "--game", game)
+
+    def scenario(evidence, context):
+        return command(SCENARIOS, "--scenario", "T01", "--context", context, "--subject-state", state,
+                       "--inputs", work / "absent-inputs", "--expected", work / "absent-expected",
+                       "--evidence", evidence, "--seconds", "1", "--cleanup-seconds", "1", succeeds=False)
+
+    marker = root / MARKER
+    original = marker.read_bytes()
+    for changed in (False, True):
+        if changed:
+            value = json.loads(original)
+            value["nonce"] = "0" * 64 if value["nonce"] != "0" * 64 else "1" * 64
+            marker.write_text(json.dumps(value))
+        for context in ("sp", "mp"):
+            destination_root = root if changed else other
+            for existing in (False, True):
+                evidence = destination_root / f"refused-{changed}-{context}-{existing}"
+                if existing:
+                    evidence.mkdir(mode=0o755)
+                before = metadata(work)
+                result = scenario(evidence, context)
+                require(result.returncode == 1 and "receipt" not in result.stdout,
+                        "invalid staged or mixed evidence roots must fail before a receipt")
+                require(metadata(work) == before, "scenario root refusal must not create, chmod, write, or lock any destination")
+        marker.write_bytes(original)
+    for context in ("mp", "sp"):
+        if context == "sp":
+            (state / "client/mods/KnoxAtlasProbe/42/mod.info").write_bytes(b"independent changed installed fixture")
+        evidence = root / ("admitted-" + context)
+        result = scenario(evidence, context)
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        expected_status = "blocked" if context == "mp" else "failed"
+        require(result.returncode == (2 if context == "mp" else 1) and receipt["status"] == expected_status
+                and receipt["qualification"]["complete"] is False and receipt["requirements"] == {},
+                "admitted same-root workflows must retain truthful blocked or failed receipts")
+        require(evidence.stat().st_mode & 0o777 == 0o700 and (evidence / "receipt.json").stat().st_mode & 0o777 == 0o600,
+                "admitted same-root receipts must remain private")
+    print("PASS scenario root admission precedes all evidence mutation in SP and MP, with admitted failure receipts")
+
+
 def check_lifecycle(work):
     spec = importlib.util.spec_from_file_location("atlas_fake_harness", ROOT / "tests/live/check_harness.py")
     harness = importlib.util.module_from_spec(spec)
@@ -190,6 +293,8 @@ def main():
         work = Path(directory).resolve()
         require(not work.is_relative_to(Path.home().resolve()), "external-root checks require a real scratch location outside HOME")
         check_boundaries(work)
+        check_clones(work)
+        check_scenario_roots(work)
         if args.isolated_fake_process_window:
             check_lifecycle(work)
 

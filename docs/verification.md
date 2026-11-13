@@ -170,7 +170,7 @@ The stop command checks process identity, launch time, role, main class, and the
 
 ## Run finite scenario workflows
 
-The [finite scenario runner](https://github.com/DevGuyRash/KnoxAtlas/blob/prd-completion/tests/live/README.md) composes the existing foreground driver, normal input journals, native Quit, and independent closed readback for bounded T01, T14, and T18 workflows. It emits incomplete completion receipts. MP remains blocked. T14 emits no memory requirement satisfaction without independent native container and synchronization evidence. Real game verification remains required.
+The [finite scenario runner](https://github.com/DevGuyRash/KnoxAtlas/blob/prd-completion/tests/live/README.md) composes the existing foreground driver, normal input journals, native Quit, and independent closed readback for bounded T01, T14, and T18 workflows. It admits the staged manifest and the same-root scenario evidence destination before creating evidence or changing permissions. Invalid ownership produces no receipt. After admission, it emits incomplete completion receipts for supported workflows and their failures. MP remains blocked. T14 emits no memory requirement satisfaction without independent native container and synchronization evidence. Real game verification remains required.
 
 Use `--menu-readiness "$PLAN"` to require declared menu regions before the existing Load and Play clicks in each initial journal. Without this option, the receipt records `menuReadiness.status` as `not_requested`. Existing window and geometry admission does not establish that menu controls accept input. A requested plan fails closed if any gate is missing, duplicated, out of range, unexecuted, or bound to different journal or reference bytes.
 
