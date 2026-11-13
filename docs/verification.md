@@ -84,6 +84,12 @@ Use Linux, Python 3.10 or later, a legally installed stock runtime, and a frozen
 
 Choose fresh disposable paths beneath a child of `~/.../app-verification/KnoxAtlas/`. Set `GAME` to the directory containing `projectzomboid.jar` and `jre64/bin/java`. Set `ARCHIVE` and `ARCHIVE_SHA` to the exact built archive and its independently recorded SHA-256. Keep these local paths outside Git.
 
+To keep disposable game caches, JVM homes, temporary files, and evidence on another disk, initialize a dedicated root with `python3 tools/probe.py init-root --root /path/on/other/disk/app-verification/KnoxAtlas`. Create the parent directory first. The command accepts a nonexistent root or an owned empty directory with mode `0700`. It refuses nonempty unregistered directories and symbolic links. Repeating initialization of a valid registered root returns the same identity without changing it. Keep the generated `.knoxatlas-root.json` file in place with mode `0600` and one hard link.
+
+Set `STATE` to a fresh strict child of that root and keep every explicit cache and evidence destination beneath the same root. The probe, foreground driver, normal input commands, and closed readback share the root checks. Each staged manifest pins the root directory identity, marker file identity, and initialization nonce. Copying a marker or moving a staged root does not transfer ownership. Existing disposable home paths continue to work without initialization. No command changes the parent process's `HOME` or registers a personal game cache.
+
+The VM controller and the separate native performance helpers retain their existing home-only path rules. External-root support here covers the stock probe, foreground driver, readback, and scenario runner.
+
 ```sh
 STATE="$HOME/.local/state/app-verification/KnoxAtlas/fresh-sp"
 CACHE="$STATE/client"

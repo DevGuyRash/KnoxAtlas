@@ -220,7 +220,8 @@ def check_menu_readiness(work):
             launch.update({phase + "_seconds": seconds, phase + "_epoch": 1000 + seconds, phase + "_monotonic": 1000 + seconds})
         (state / "launch.json").write_text(json.dumps(launch))
         record = {"pid": 12345, "start_ticks": "neutral", "launch_sha256": driver.digest(state / "launch.json")}
-        manifest = {"evidence": str(frames)}
+        manifest = {"schema_version": 1, "state": str(state), "processes": {}, "evidence": str(frames)}
+        (state / "probe.json").write_text(json.dumps(manifest))
         inputs, captures, input_calls = [], [], []
         current_geometry = [geometry]
         original_admit = menu.admit
@@ -525,7 +526,7 @@ def check_window_readiness(work):
         for phase, span in (("optional", 100), ("quit", 110), ("cleanup", 120)):
             launch.update({phase + "_seconds": span, phase + "_epoch": 1000.0 + span, phase + "_monotonic": 1000.0 + span})
         (state / "launch.json").write_text('{"previous_launch":true}')
-        record = {"pid": 12345, "start_ticks": "1"}
+        record = {"pid": 12345, "start_ticks": "1", "role": "client"}
         manifest = {"schema_version": 1, "state": str(state), "processes": {"client": record}, "observer": False,
                     "archive_sha256": "neutral-package", "evidence": str(evidence)}
         authority, lock, socket = (state / item for item in ("authority", "lock", "socket"))
