@@ -236,7 +236,10 @@ def _validate_vm(state, manifest):
         raise ValueError("QEMU process identity differs")
     if manifest["process"]["exe"] != str(Path(shutil.which("qemu-system-x86_64")).resolve()):
         raise ValueError("QEMU executable differs")
-    if manifest["process"]["argv"] != qemu_argv(state, manifest):
+    arguments = [qemu_argv(state, manifest)]
+    if "launch_process" not in manifest:
+        arguments.append(arguments[0] + ["-daemonize"])
+    if manifest["process"]["argv"] not in arguments:
         raise ValueError("QEMU arguments differ from the private-input fixture")
     if manifest["host_boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
         raise ValueError("host kernel restarted; rebuild the guest identity seed")

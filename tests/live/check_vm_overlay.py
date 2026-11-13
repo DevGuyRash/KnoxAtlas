@@ -613,6 +613,33 @@ print(json.dumps({"denied": denied}))
                 self.assertFalse(self.cli("stop")["running"])
                 self.assertFalse(simulation.alive)
 
+    def test_cli_accepts_only_exact_legacy_daemon_arguments_for_old_records(self):
+        self.provisioned_binding()
+        for legacy, extra in ((True, False), (True, True), (False, False)):
+            with self.subTest(legacy=legacy, extra=extra), self.simulated_vm() as simulation:
+                self.cli("start")
+                original = json.loads((self.state / "vm.json").read_text())
+                record = copy.deepcopy(original)
+                if legacy:
+                    record.pop("launch_process")
+                record["process"]["argv"].append("-daemonize")
+                if extra:
+                    record["process"]["argv"].append("-foreign-option")
+                simulation.process = copy.deepcopy(record["process"])
+                vm.save(self.state / "vm.json", record)
+                if legacy and not extra:
+                    self.assertFalse(self.cli("stop")["running"])
+                    self.assertFalse(simulation.alive)
+                    self.assertEqual(simulation.qmp.count("quit"), 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.cli("stop")
+                    self.assertTrue(simulation.alive)
+                    self.assertEqual(simulation.qmp.count("quit"), 0)
+                    simulation.process = copy.deepcopy(original["process"])
+                    vm.save(self.state / "vm.json", original)
+                    self.cli("stop")
+
     def test_failed_launch_cleanup_preserves_process_and_binding_guards(self):
         self.provisioned_binding()
 
