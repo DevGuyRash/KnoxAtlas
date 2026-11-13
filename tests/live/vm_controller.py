@@ -29,7 +29,7 @@ IMAGE_BASE = "https://cloud-images.ubuntu.com/minimal/releases/noble/release/"
 IMAGE_NAME = "ubuntu-24.04-minimal-cloudimg-amd64.img"
 IMAGE_PIN = "406630c08b5e545fcc7209854b129d47e3af822db128c9f19336593b5a2d3fe0"
 SIGNER = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"
-PACKAGES = ["build-essential", "python3", "xvfb", "x11vnc", "xdotool", "xclip", "xauth",
+PACKAGES = ["build-essential", "python3", "imagemagick", "xvfb", "x11vnc", "xdotool", "xclip", "xauth",
             "libgl1-mesa-dri", "libglx-mesa0", "mesa-utils", "libxrandr2", "libxcursor1",
             "libxi6", "libxinerama1", "libxtst6", "libxxf86vm1", "libasound2t64",
             "libpulse0", "libglib2.0-0t64", "libnss3", "libgtk-3-0t64", "unzip"]
@@ -622,7 +622,7 @@ def _stop(state, manifest=None):
     return result
 
 
-def main():
+def _main():
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
     for signum in (signal.SIGTERM, signal.SIGHUP):
@@ -675,11 +675,23 @@ def main():
     print(json.dumps(result, indent=2))
 
 
+def main():
+    try:
+        _main()
+    except subprocess.CalledProcessError as error:
+        print(json.dumps({"exit_code": error.returncode, "stdout": error.stdout,
+                          "stderr": error.stderr}, indent=2), file=sys.stderr, flush=True)
+        if error.returncode < 0:
+            signum = -error.returncode
+            if signum not in (signal.SIGKILL, signal.SIGSTOP):
+                signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+        raise SystemExit(error.returncode)
+
+
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
-        if isinstance(error, subprocess.CalledProcessError):
-            print(error.stdout, error.stderr, file=sys.stderr)
         raise SystemExit(1)

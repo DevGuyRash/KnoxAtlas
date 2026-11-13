@@ -886,6 +886,63 @@ print(json.dumps({"denied": denied}))
             path.unlink()
             retained.rename(path)
 
+    def test_cli_reports_remote_command_failure_and_preserves_success(self):
+        self.provisioned_binding()
+        fork, waitpid = os.fork, os.waitpid
+        with self.simulated_vm() as simulation:
+            vm.start(self.state)
+            guest = vm.guest_run
+
+            def execute(state, manifest, argv, **kwargs):
+                if argv == ["independent-command"]:
+                    return subprocess.run([sys.executable, "-c", script], check=True, text=True,
+                                          capture_output=True, timeout=10)
+                return guest(state, manifest, argv, **kwargs)
+
+            for status in (0, 23):
+                script = ("import sys; print('independent stdout'); "
+                          "print('independent stderr', file=sys.stderr); "
+                          f"sys.exit({status})")
+                stdout_path, stderr_path = self.work / "cli.stdout", self.work / "cli.stderr"
+                with self.subTest(status=status), patch.object(vm, "DEFAULT_STATE", self.state), \
+                        patch.object(vm, "guest_run", side_effect=execute), \
+                        patch.object(sys, "argv", ["vm_controller.py", "exec", "--", "independent-command"]), \
+                        stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
+                    pid = fork()
+                    if pid == 0:
+                        os.dup2(stdout.fileno(), 1)
+                        os.dup2(stderr.fileno(), 2)
+                        try:
+                            vm.main()
+                        except SystemExit as error:
+                            sys.stdout.flush()
+                            sys.stderr.flush()
+                            os._exit(error.code)
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                        os._exit(0)
+                    _, child_status = waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(child_status), status)
+                output, error = stdout_path.read_text(), stderr_path.read_text()
+                result = json.loads(error if status else output)
+                self.assertEqual(output if status else error, "")
+                self.assertEqual(result, {"exit_code": status, "stdout": "independent stdout\n",
+                                          "stderr": "independent stderr\n"})
+            self.assertNotIn("quit", simulation.qmp)
+
+    def test_cli_preserves_remote_signal_status(self):
+        script = ("import signal, subprocess, vm_controller as vm; "
+                  "failure = subprocess.CalledProcessError(-signal.SIGTERM, ['remote'], "
+                  "output='signal stdout', stderr='signal stderr'); "
+                  "vm._main = lambda: (_ for _ in ()).throw(failure); vm.main()")
+        completed = subprocess.run([sys.executable, "-B", "-c", script],
+                                   cwd=Path(vm.__file__).parent, stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=10)
+        self.assertEqual(completed.returncode, -signal.SIGTERM)
+        self.assertEqual(json.loads(completed.stderr), {"exit_code": -signal.SIGTERM,
+                         "stdout": "signal stdout", "stderr": "signal stderr"})
+        self.assertEqual(completed.stdout, "")
+
     def test_cli_requires_explicit_flags_and_refuses_foreign_state(self):
         cases = [(["--help"], 0, "bind-overlay"),
                  (["bind-overlay"], 2, "requires --overlay and --overlay-dir"),
