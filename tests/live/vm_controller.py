@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -33,8 +34,11 @@ PACKAGES = ["build-essential", "python3", "xvfb", "x11vnc", "xdotool", "xclip", 
 
 
 def digest(path):
+    sha = hashlib.sha256()
     with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+        for block in iter(lambda: source.read(1048576), b""):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def save(path, value):
@@ -74,6 +78,79 @@ def owned_state(raw):
     return state
 
 
+def fixture_manifest(state):
+    manifest = json.loads((state / "fixture.json").read_text())
+    if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
+        raise ValueError("fixture purpose or state identity differs")
+    return manifest
+
+
+def owned_path(raw, *, directory=False):
+    path = Path(raw)
+    if not path.is_absolute() or path.is_symlink() or path.resolve(strict=True) != path:
+        raise ValueError("overlay paths must be canonical and contain no symlinks")
+    metadata = path.stat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected(metadata.st_mode) or metadata.st_uid != os.geteuid():
+        raise ValueError("overlay storage must have an owned directory and regular file")
+    if metadata.st_mode & (0o077 if directory else 0o022):
+        raise ValueError("overlay directory must be private and files must not be writable by others")
+    if not directory and metadata.st_nlink != 1:
+        raise ValueError("overlay files must not have other hard links")
+    if any(character in str(path) for character in (",", "\n", "\r")):
+        raise ValueError("overlay paths cannot contain QEMU option separators")
+    return path, metadata
+
+
+def overlay_path(state, manifest):
+    binding = manifest.get("overlay")
+    if binding is None:
+        return owned_path(state / "guest.qcow2")[0]
+    directory, _ = owned_path(binding["directory"], directory=True)
+    path, metadata = owned_path(binding["path"])
+    if directory not in path.parents:
+        raise ValueError("overlay must be beneath its explicitly selected directory")
+    if (metadata.st_dev, metadata.st_ino) != (binding["device"], binding["inode"]):
+        raise ValueError("overlay file identity differs from its binding")
+    _, backing = owned_path(state / "image" / IMAGE_NAME)
+    if (backing.st_dev, backing.st_ino) != (binding["backing_device"], binding["backing_inode"]):
+        raise ValueError("overlay backing image identity differs from its binding")
+    return path
+
+
+def stopped_overlay(state, manifest=None):
+    if any(path.exists() or path.is_symlink() for path in (state / "vm.json", state / "qemu.pid")):
+        raise ValueError("a prior VM ownership record exists; stop it before selecting an overlay")
+    manifest = fixture_manifest(state) if manifest is None else manifest
+    path = overlay_path(state, manifest)
+    base, _ = owned_path(state / "image" / IMAGE_NAME)
+    if manifest["image_sha256"] != IMAGE_PIN or digest(base) != IMAGE_PIN:
+        raise ValueError("overlay backing image checksum differs")
+    image = json.loads(run(["qemu-img", "info", "-f", "qcow2", "--output=json", path]).stdout)
+    if (image.get("format") != "qcow2" or image.get("filename") != str(path)
+            or image.get("full-backing-filename") != str(base)
+            or image.get("backing-filename-format") != "qcow2"
+            or "data-file" in image.get("format-specific", {}).get("data", {})):
+        raise ValueError("overlay must use only the validated cloud image as its backing image")
+    return path
+
+
+def bind_overlay(state, overlay, directory):
+    manifest = fixture_manifest(state)
+    if manifest["host_boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        raise ValueError("host kernel restarted; rebuild the guest identity seed")
+    directory, _ = owned_path(directory, directory=True)
+    path, metadata = owned_path(overlay)
+    _, backing = owned_path(state / "image" / IMAGE_NAME)
+    manifest["overlay"] = {"path": str(path), "directory": str(directory),
+                           "device": metadata.st_dev, "inode": metadata.st_ino,
+                           "backing_device": backing.st_dev, "backing_inode": backing.st_ino}
+    stopped_overlay(state, manifest)
+    manifest["provisioned"] = False
+    save(state / "fixture.json", manifest)
+    return manifest
+
+
 def download(url, target):
     partial = target.with_suffix(target.suffix + ".part")
     with urllib.request.urlopen(url, timeout=60) as source, partial.open("wb") as output:
@@ -109,6 +186,8 @@ def owned_vm(state):
     manifest = json.loads((state / "vm.json").read_text())
     if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
         raise ValueError("VM purpose or state identity differs")
+    if manifest.get("overlay") != fixture_manifest(state).get("overlay"):
+        raise ValueError("VM overlay binding differs from its fixture")
     if identity(manifest["process"]["pid"]) != manifest["process"]:
         raise ValueError("QEMU process identity differs")
     if manifest["process"]["exe"] != str(Path(shutil.which("qemu-system-x86_64")).resolve()):
@@ -263,7 +342,7 @@ def qemu_argv(state, manifest):
     network += f",hostfwd=tcp:127.0.0.1:{manifest['ssh_port']}-:22"
     return [shutil.which("qemu-system-x86_64"), "-name", "KnoxAtlas-owned-controller", "-uuid", manifest["uuid"],
             "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", "8192", "-nodefaults",
-            "-drive", f"file={state / 'guest.qcow2'},if=virtio,format=qcow2,cache=unsafe",
+            "-drive", f"file={overlay_path(state, manifest)},if=virtio,format=qcow2,cache=unsafe",
             "-drive", f"file={state / 'seed.iso'},if=virtio,format=raw,readonly=on",
             "-fsdev", f"local,id=runtime,path={RUNTIME.resolve()},security_model=none,readonly=on",
             "-device", "virtio-9p-pci,fsdev=runtime,mount_tag=runtime",
@@ -277,9 +356,8 @@ def qemu_argv(state, manifest):
 
 
 def start(state, provision=False):
-    manifest = json.loads((state / "fixture.json").read_text())
-    if (state / "vm.json").exists():
-        raise ValueError("a prior VM record exists; stop it before starting")
+    manifest = fixture_manifest(state)
+    stopped_overlay(state, manifest)
     if not provision and not manifest["provisioned"]:
         raise ValueError("first start requires --provision for official guest package downloads")
     if provision and manifest["provisioned"]:
@@ -386,16 +464,25 @@ def main():
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["prepare", "start", "doctor", "dummy", "exec", "input", "stop", "sync"])
+    parser.add_argument("operation", choices=["prepare", "bind-overlay", "start", "doctor", "dummy", "exec", "input", "stop", "sync"])
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
     parser.add_argument("--provision", action="store_true")
+    parser.add_argument("--overlay", type=Path, help="existing qcow2 to bind to the stopped fixture")
+    parser.add_argument("--overlay-dir", type=Path, help="explicitly owned private directory containing the overlay")
     arguments = sys.argv[1:]
     separator = arguments.index("--") if "--" in arguments else len(arguments)
     command = arguments[separator + 1:]
     args = parser.parse_args(arguments[:separator])
+    if args.operation == "bind-overlay":
+        if args.overlay is None or args.overlay_dir is None:
+            parser.error("bind-overlay requires --overlay and --overlay-dir")
+    elif args.overlay is not None or args.overlay_dir is not None:
+        parser.error("--overlay and --overlay-dir require bind-overlay")
     state = owned_state(args.state)
     if args.operation == "prepare":
         result = prepare(state)
+    elif args.operation == "bind-overlay":
+        result = bind_overlay(state, args.overlay, args.overlay_dir)
     elif args.operation == "start":
         result = start(state, args.provision)
     elif args.operation == "stop":
