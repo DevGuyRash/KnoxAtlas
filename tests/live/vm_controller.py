@@ -59,7 +59,7 @@ def identity(pid):
     proc = Path("/proc") / str(pid)
     fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
     if fields[0] == "Z":
-        raise ValueError("owned QEMU process exited")
+        raise ProcessLookupError("owned QEMU process exited")
     return {"pid": pid, "start_ticks": fields[19], "exe": str((proc / "exe").resolve(strict=True)),
             "argv": [x.decode() for x in (proc / "cmdline").read_bytes().split(b"\0") if x]}
 
@@ -407,7 +407,76 @@ def qemu_argv(state, manifest):
             "-device", "virtio-vga", "-vnc", f"127.0.0.1:{manifest['vnc_port'] - 5900}",
             "-qmp", f"tcp:127.0.0.1:{manifest['qmp_port']},server=on,wait=off",
             "-display", "none", "-serial", f"file:{state / 'serial.log'}", "-monitor", "none",
-            "-pidfile", str(state / "qemu.pid"), "-daemonize"]
+            "-pidfile", str(state / "qemu.pid")]
+
+
+def _launch(state, manifest):
+    argv = qemu_argv(state, manifest)
+    reader, writer = os.pipe()
+    pid = None
+    admitted = False
+    deferred = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, deferred)
+    try:
+        try:
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    os.close(writer)
+                    if os.read(reader, 1) != b"1":
+                        os._exit(0)
+                    os.close(reader)
+                    os.setsid()
+                    descriptor = os.open(state / "qemu.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                    os.dup2(descriptor, 1)
+                    os.dup2(descriptor, 2)
+                    os.close(descriptor)
+                    descriptor = os.open(os.devnull, os.O_RDONLY)
+                    os.dup2(descriptor, 0)
+                    os.close(descriptor)
+                    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+                        if hasattr(signal, name):
+                            signal.signal(getattr(signal, name), signal.SIG_DFL)
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+                    os.execv(argv[0], argv)
+                finally:
+                    os._exit(127)
+        finally:
+            if pid != 0:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        os.close(reader)
+        reader = None
+        manifest["launch_process"] = identity(pid)
+        manifest["process"] = {**manifest["launch_process"],
+                               "exe": str(Path(argv[0]).resolve()), "argv": argv}
+        save(state / "vm.json", manifest)
+        admitted = True
+        os.write(writer, b"1")
+    finally:
+        if pid != 0:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, deferred)
+            try:
+                if reader is not None:
+                    os.close(reader)
+                os.close(writer)
+                if pid is not None and not admitted:
+                    os.waitpid(pid, 0)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+def _await_launch(state, manifest):
+    deadline = time.monotonic() + 15
+    while True:
+        actual = identity(manifest["process"]["pid"])
+        if actual != manifest.get("launch_process"):
+            try:
+                return _validate_vm(state, manifest)
+            except (ConnectionError, socket.timeout):
+                pass
+        if time.monotonic() >= deadline:
+            raise ValueError("owned QEMU did not start within 15 seconds; inspect qemu.log")
+        time.sleep(0.1)
 
 
 def start(state, provision=False):
@@ -427,9 +496,8 @@ def _start(state, provision=False):
     manifest["ssh_port"], manifest["vnc_port"], manifest["qmp_port"] = free_ports()
     manifest["network"] = "package-provisioning" if provision else "restricted"
     try:
-        run(qemu_argv(state, manifest))
-        manifest["process"] = identity(int((state / "qemu.pid").read_text()))
-        save(state / "vm.json", manifest)
+        _launch(state, manifest)
+        _await_launch(state, manifest)
         deadline = time.monotonic() + 180
         while True:
             owned_vm(state)
@@ -444,7 +512,7 @@ def _start(state, provision=False):
             guest_run(state, manifest, ["cloud-init", "status", "--wait"], timeout=900)
             guest_run(state, manifest, ["test", "-f", "/var/lib/atlas-provisioned"])
             manifest["provisioned"] = True
-            save(state / "fixture.json", {k: v for k, v in manifest.items() if k not in ("process", "ssh_port", "vnc_port", "qmp_port", "network")})
+            save(state / "fixture.json", {k: v for k, v in manifest.items() if k not in ("process", "launch_process", "ssh_port", "vnc_port", "qmp_port", "network")})
             _stop(state, manifest)
             return {"provisioned": True, "running": False, "next": "start without --provision"}
         return _doctor(state)
@@ -505,6 +573,14 @@ def _stop(state, manifest=None):
     except (FileNotFoundError, ProcessLookupError, ValueError):
         actual = None
     if actual is not None:
+        if actual == manifest.get("launch_process"):
+            try:
+                _await_launch(state, manifest)
+            except (FileNotFoundError, ProcessLookupError):
+                actual = None
+            else:
+                actual = identity(manifest["process"]["pid"])
+    if actual is not None:
         if actual != manifest["process"]:
             raise ValueError("QEMU process identity differs before stop")
         _validate_vm(state, manifest)
@@ -520,6 +596,10 @@ def _stop(state, manifest=None):
         if time.monotonic() >= deadline:
             raise ValueError("owned QEMU did not exit within 15 seconds")
         time.sleep(0.1)
+    try:
+        os.waitpid(manifest["process"]["pid"], os.WNOHANG)
+    except ChildProcessError:
+        pass
     remaining = {key: value for key, value in host_inputs().items() if value.startswith("Atlas isolated pad ")}
     result = {"running": False, "qemu_process": manifest["process"], "host_atlas_input_nodes": remaining}
     save(state / "stopped.json", result)

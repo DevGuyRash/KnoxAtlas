@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check owned overlay bindings without a VM, process observation, or image tools."""
-
 import copy
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -65,30 +65,88 @@ class OverlayChecks(unittest.TestCase):
             operation()
         self.assertEqual((self.state / "fixture.json").read_bytes(), before)
 
+    def cli(self, operation):
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            with patch.object(vm, "DEFAULT_STATE", self.state), patch.object(sys, "argv", ["vm_controller.py", operation]), redirect_stdout(io.StringIO()) as output:
+                vm.main()
+            return json.loads(output.getvalue())
+        finally:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
+
     @contextmanager
-    def simulated_vm(self, on_launch=None, on_guest=None):
+    def simulated_vm(self, on_launch=None, on_guest=None, on_capture=None, on_admission=None):
         runtime = self.work / "runtime"
         runtime.mkdir(exist_ok=True)
         jar = runtime / "projectzomboid.jar"
         jar.write_bytes(b"independent approved runtime fixture")
-        simulation = SimpleNamespace(launches=[], qmp=[], guest=[], process={}, alive=False)
+        simulation = SimpleNamespace(launches=[], qmp=[], guest=[], process={}, alive=False,
+                                     gated=False, reaped=[], argv=[], writer=None, uuid=self.fixture["uuid"])
+        original_pipe, original_close, original_waitpid = os.pipe, os.close, os.waitpid
+        original_argv = vm.qemu_argv
+
+        def arguments(state, manifest):
+            simulation.argv = original_argv(state, manifest)
+            return simulation.argv
 
         def command(argv, **kwargs):
             argv = [str(item) for item in argv]
             if argv[:2] == ["qemu-img", "info"]:
                 return SimpleNamespace(stdout=json.dumps(self.info))
-            self.assertEqual(argv[0], "/usr/bin/qemu-system-x86_64")
-            simulation.launches.append(argv)
-            simulation.process.update(pid=700001, start_ticks="734145", exe=argv[0], argv=argv)
-            simulation.alive = True
-            if on_launch:
-                on_launch(simulation)
-            (self.state / "qemu.pid").write_text("700001")
-            return SimpleNamespace(stdout="")
+            raise AssertionError("QEMU cannot detach through subprocess.run")
+
+        def pipe():
+            reader, simulation.writer = original_pipe()
+            return reader, simulation.writer
+
+        def fork():
+            simulation.gated = True
+            simulation.process = {"pid": 700001, "start_ticks": "734145", "exe": "/usr/bin/python3",
+                                  "argv": ["python3", "vm_controller.py", "start"]}
+            return 700001
+
+        def close(descriptor):
+            original_close(descriptor)
+            if descriptor == simulation.writer:
+                simulation.gated = False
+
+        def write(descriptor, packet):
+            self.assertEqual((descriptor, packet), (simulation.writer, b"1"))
+            record = json.loads((self.state / "vm.json").read_text())
+            self.assertEqual(record["process"]["start_ticks"], "734145")
+            try:
+                if on_admission:
+                    on_admission(simulation)
+            finally:
+                simulation.launches.append(list(simulation.argv))
+                simulation.process = {"pid": 700001, "start_ticks": "734145",
+                                      "exe": "/usr/bin/qemu-system-x86_64", "argv": list(simulation.argv)}
+                simulation.gated = False
+                simulation.alive = True
+            try:
+                if on_launch:
+                    on_launch(simulation)
+            finally:
+                (self.state / "qemu.pid").write_text("700001")
+            return 1
+
+        def waitpid(pid, flags):
+            if pid != 700001:
+                return original_waitpid(pid, flags)
+            if pid in simulation.reaped:
+                raise ChildProcessError(pid)
+            if simulation.alive or simulation.gated:
+                self.assertEqual(flags, os.WNOHANG)
+                return (0, 0)
+            simulation.reaped.append(pid)
+            return (pid, 0)
 
         def identity(pid):
             self.assertEqual(pid, 700001)
-            if not simulation.alive:
+            if simulation.gated and on_capture:
+                on_capture(simulation)
+            if not simulation.alive and not simulation.gated:
                 raise ProcessLookupError(pid)
             return copy.deepcopy(simulation.process)
 
@@ -98,7 +156,7 @@ class OverlayChecks(unittest.TestCase):
                 simulation.alive = False
                 return None
             self.assertEqual(operation, "query-uuid")
-            return {"UUID": self.fixture["uuid"]}
+            return {"UUID": simulation.uuid}
 
         def guest(state, manifest, argv, **kwargs):
             simulation.guest.append(argv)
@@ -114,10 +172,14 @@ class OverlayChecks(unittest.TestCase):
         with ExitStack() as stack:
             for name, value in (("RUNTIME", runtime), ("JAR_PIN", hashlib.sha256(jar.read_bytes()).hexdigest()),
                                 ("run", command), ("identity", identity), ("qmp", qmp),
+                                ("qemu_argv", arguments),
                                 ("guest_run", guest), ("host_inputs", lambda: {}),
                                 ("free_ports", lambda: [22001, 5901, 22002]),
                                 ("loopback_listeners", lambda manifest: [22001, 5901, 22002])):
                 stack.enter_context(patch.object(vm, name, value))
+            for name, value in (("pipe", pipe), ("fork", fork), ("close", close),
+                                ("write", write), ("waitpid", waitpid)):
+                stack.enter_context(patch.object(vm.os, name, value))
             stack.enter_context(patch.object(vm.shutil, "which", return_value="/usr/bin/qemu-system-x86_64"))
             yield simulation
 
@@ -235,7 +297,7 @@ class OverlayChecks(unittest.TestCase):
         self.state.chmod(0o700)
         self.assertEqual(vm.stopped_overlay(self.state), legacy)
 
-    def test_start_excludes_competing_public_and_cli_mutations_before_publication(self):
+    def test_start_excludes_competing_public_and_cli_mutations_before_pidfile(self):
         manifest = self.provisioned_binding()
         other = self.directory / "other.qcow2"
         other.write_bytes(b"other private disk")
@@ -283,7 +345,7 @@ print(json.dumps({"denied": denied}))
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             receipts.append(json.loads(completed.stdout))
-            self.assertFalse((self.state / "vm.json").exists())
+            self.assertTrue((self.state / "vm.json").exists())
             self.assertFalse((self.state / "qemu.pid").exists())
 
         with self.simulated_vm(on_launch=competing) as simulation:
@@ -337,7 +399,7 @@ print(json.dumps({"denied": denied}))
             self.assertFalse((self.state / "vm.json").exists())
             self.assertFalse((self.state / "qemu.pid").exists())
 
-    def test_start_publication_failure_and_cancellation_quit_the_validated_launch(self):
+    def test_publication_failure_blocks_launch_and_readiness_cancellation_stops_it(self):
         manifest = self.provisioned_binding()
         save = vm.save
 
@@ -349,7 +411,9 @@ print(json.dumps({"denied": denied}))
         with self.simulated_vm() as simulation, patch.object(vm, "save", side_effect=publication_failure):
             with self.assertRaisesRegex(OSError, "independent ownership publication failure"):
                 vm.start(self.state)
-            self.assertEqual(simulation.qmp, ["query-uuid", "quit"])
+            self.assertEqual(simulation.qmp, [])
+            self.assertEqual(simulation.launches, [])
+            self.assertEqual(simulation.reaped, [700001])
             self.assertFalse(simulation.alive)
             self.assertFalse((self.state / "vm.json").exists())
             self.assertFalse((self.state / "qemu.pid").exists())
@@ -367,6 +431,188 @@ print(json.dumps({"denied": denied}))
             self.assertFalse((self.state / "qemu.pid").exists())
         self.assertEqual(vm.stopped_overlay(self.state), self.overlay)
 
+    def test_cli_cancellation_before_identity_and_after_admission_preserves_ownership(self):
+        self.provisioned_binding()
+        for error in (KeyboardInterrupt, SystemExit, OSError):
+            def cancellation(simulation):
+                raise error("independent launch boundary cancellation")
+
+            for seam in ("on_capture", "on_admission", "on_launch"):
+                with self.subTest(seam=seam, error=error), self.simulated_vm(**{seam: cancellation}) as simulation:
+                    with self.assertRaises(error):
+                        self.cli("start")
+                    admitted = seam != "on_capture"
+                    self.assertEqual(len(simulation.launches), int(admitted))
+                    self.assertEqual(simulation.qmp.count("quit"), int(admitted))
+                    self.assertEqual(simulation.reaped, [700001])
+                    self.assertFalse(simulation.gated or simulation.alive)
+                    self.assertFalse((self.state / "vm.json").exists())
+                    self.assertFalse((self.state / "qemu.pid").exists())
+                    self.assertEqual(self.cli("stop"), {"running": False})
+                    self.assertEqual(vm.stopped_overlay(self.state), self.overlay)
+                    with vm.operation_lease(self.state):
+                        pass
+
+    def test_gate_child_executes_only_after_admission_with_detached_stdio(self):
+        manifest = self.provisioned_binding()
+        manifest.update(network="restricted", ssh_port=22001, vnc_port=5901, qmp_port=22002)
+
+        class ChildExit(BaseException):
+            pass
+
+        for packet in (b"", b"1"):
+            with self.subTest(packet=packet), ExitStack() as stack:
+                mocks = {name: stack.enter_context(patch.object(vm.os, name))
+                         for name in ("pipe", "fork", "close", "read", "open", "dup2", "setsid", "execv", "_exit")}
+                mocks["pipe"].return_value = (300, 301)
+                mocks["fork"].return_value = 0
+                mocks["read"].return_value = packet
+                mocks["open"].side_effect = [302, 303]
+                mocks["_exit"].side_effect = ChildExit
+                stack.enter_context(patch.object(vm.shutil, "which", return_value="/usr/bin/qemu-system-x86_64"))
+                stack.enter_context(patch.object(vm.signal, "pthread_sigmask", return_value=set()))
+                with self.assertRaises(ChildExit):
+                    vm._launch(self.state, manifest)
+                if not packet:
+                    mocks["execv"].assert_not_called()
+                    mocks["setsid"].assert_not_called()
+                    self.assertEqual(mocks["_exit"].call_args_list[0].args, (0,))
+                else:
+                    mocks["setsid"].assert_called_once_with()
+                    self.assertEqual(mocks["dup2"].call_args_list[0].args, (302, 1))
+                    self.assertEqual(mocks["dup2"].call_args_list[1].args, (302, 2))
+                    self.assertEqual(mocks["dup2"].call_args_list[2].args, (303, 0))
+                    executable, argv = mocks["execv"].call_args.args
+                    self.assertEqual(executable, "/usr/bin/qemu-system-x86_64")
+                    self.assertNotIn("-daemonize", argv)
+                    self.assertIn(f"file={self.overlay},if=virtio,format=qcow2,cache=unsafe", argv)
+
+    def test_cli_recovers_recorded_child_after_post_admission_identity_interruptions(self):
+        self.provisioned_binding()
+        with self.simulated_vm() as simulation:
+            original = vm.identity
+
+            def interrupted(pid):
+                if simulation.alive:
+                    raise KeyboardInterrupt("independent post-admission identity interruption")
+                return original(pid)
+
+            with patch.object(vm, "identity", side_effect=interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.cli("start")
+            self.assertTrue(simulation.alive)
+            self.assertTrue((self.state / "vm.json").is_file())
+            self.assertEqual(simulation.qmp, [])
+            self.assertFalse(self.cli("stop")["running"])
+            self.assertEqual(simulation.qmp.count("quit"), 1)
+            self.assertFalse(simulation.alive)
+            self.assertFalse((self.state / "vm.json").exists())
+            self.assertFalse((self.state / "qemu.pid").exists())
+
+    def test_cli_preserves_recovery_record_when_qmp_is_not_ready(self):
+        self.provisioned_binding()
+        with self.simulated_vm() as simulation:
+            now = [0]
+
+            def unavailable(manifest, operation):
+                now[0] += 20
+                raise ConnectionRefusedError("independent QMP readiness failure")
+
+            with patch.object(vm, "qmp", side_effect=unavailable), patch.object(vm.time, "monotonic", side_effect=lambda: now[0]):
+                with self.assertRaises(ConnectionRefusedError):
+                    self.cli("start")
+            self.assertTrue(simulation.alive)
+            self.assertTrue((self.state / "vm.json").is_file())
+            self.assertEqual(simulation.qmp, [])
+            self.assertFalse(self.cli("stop")["running"])
+            self.assertEqual(simulation.qmp.count("quit"), 1)
+            self.assertFalse(simulation.alive)
+
+    def test_cli_cleans_exited_child_record_without_quitting_a_pidfile_process(self):
+        self.provisioned_binding()
+        with self.simulated_vm() as simulation:
+            self.cli("start")
+            simulation.alive = False
+            (self.state / "qemu.pid").write_text("700002")
+            self.assertFalse(self.cli("stop")["running"])
+            self.assertEqual(simulation.qmp.count("quit"), 0)
+            self.assertEqual(simulation.reaped, [700001])
+            self.assertFalse((self.state / "vm.json").exists())
+            self.assertFalse((self.state / "qemu.pid").exists())
+
+    def test_fork_failure_and_interrupted_publication_admit_no_qemu(self):
+        self.provisioned_binding()
+        original_save = vm.save
+        original_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        for seam in ("fork", "before_publication", "after_publication"):
+            with self.subTest(seam=seam), self.simulated_vm() as simulation, ExitStack() as stack:
+                if seam == "fork":
+                    stack.enter_context(patch.object(vm.os, "fork", side_effect=OSError("independent fork failure")))
+                else:
+                    def publication(path, value):
+                        if path != self.state / "vm.json":
+                            return original_save(path, value)
+                        if seam == "after_publication":
+                            original_save(path, value)
+                        raise OSError("independent publication failure")
+                    stack.enter_context(patch.object(vm, "save", side_effect=publication))
+                with self.assertRaises(OSError):
+                    self.cli("start")
+                self.assertEqual(simulation.launches, [])
+                self.assertEqual(simulation.qmp, [])
+                self.assertFalse(simulation.gated or simulation.alive)
+                self.assertFalse((self.state / "vm.json").exists())
+                self.assertFalse((self.state / "qemu.pid").exists())
+                self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), original_mask)
+                self.assertEqual(vm.stopped_overlay(self.state), self.overlay)
+
+    def test_cli_stop_keeps_all_identity_guards_after_gated_launch(self):
+        manifest = self.provisioned_binding()
+        guards = ("foreign_pid", "reused_pid", "foreign_executable", "foreign_arguments", "host_boot", "fixture", "disk", "qmp_uuid")
+        for guard in guards:
+            with self.subTest(guard=guard), self.simulated_vm() as simulation:
+                self.cli("start")
+                record = json.loads((self.state / "vm.json").read_text())
+                original_process = copy.deepcopy(simulation.process)
+                retained = self.overlay.with_suffix(".retained")
+                if guard == "foreign_pid":
+                    simulation.process["pid"] = 700002
+                elif guard == "reused_pid":
+                    simulation.process["start_ticks"] = "734146"
+                elif guard == "foreign_executable":
+                    record["process"]["exe"] = simulation.process["exe"] = "/foreign/qemu"
+                elif guard == "foreign_arguments":
+                    record["process"]["argv"] = simulation.process["argv"] = ["/foreign/process"]
+                elif guard == "host_boot":
+                    record["host_boot_id"] = "another-kernel-boot"
+                elif guard == "fixture":
+                    changed = copy.deepcopy(manifest)
+                    changed["overlay"]["inode"] += 1
+                    vm.save(self.state / "fixture.json", changed)
+                elif guard == "disk":
+                    self.overlay.rename(retained)
+                    self.overlay.write_bytes(b"replaced private disk")
+                    self.overlay.chmod(0o600)
+                else:
+                    simulation.uuid = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+                vm.save(self.state / "vm.json", record)
+                with self.assertRaises(ValueError):
+                    self.cli("stop")
+                self.assertTrue(simulation.alive)
+                self.assertEqual(simulation.qmp.count("quit"), 0)
+                self.assertTrue((self.state / "vm.json").exists())
+                simulation.process = original_process
+                simulation.uuid = self.fixture["uuid"]
+                if retained.exists():
+                    self.overlay.unlink()
+                    retained.rename(self.overlay)
+                vm.save(self.state / "fixture.json", manifest)
+                record["process"] = original_process
+                record["host_boot_id"] = manifest["host_boot_id"]
+                vm.save(self.state / "vm.json", record)
+                self.assertFalse(self.cli("stop")["running"])
+                self.assertFalse(simulation.alive)
+
     def test_failed_launch_cleanup_preserves_process_and_binding_guards(self):
         self.provisioned_binding()
 
@@ -374,7 +620,7 @@ print(json.dumps({"denied": denied}))
             simulation.process["argv"] = ["/foreign/process"]
 
         with self.simulated_vm(on_launch=changed_process) as simulation:
-            with self.assertRaisesRegex(ValueError, "QEMU arguments differ"):
+            with self.assertRaisesRegex(ValueError, "QEMU process identity differs"):
                 vm.start(self.state)
             self.assertTrue(simulation.alive)
             self.assertEqual(simulation.qmp, [])
