@@ -408,7 +408,7 @@ def qemu_argv(state, manifest):
     network = "user,id=net0,restrict=" + ("off" if manifest["network"] == "package-provisioning" else "on")
     network += f",hostfwd=tcp:127.0.0.1:{manifest['ssh_port']}-:22"
     return [shutil.which("qemu-system-x86_64"), "-name", "KnoxAtlas-owned-controller", "-uuid", manifest["uuid"],
-            "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", "8192", "-nodefaults",
+            "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", "16384", "-nodefaults",
             "-drive", f"file={overlay_path(state, manifest)},if=virtio,format=qcow2,cache=unsafe",
             "-drive", f"file={state / 'seed.iso'},if=virtio,format=raw,readonly=on",
             "-fsdev", f"local,id=runtime,path={RUNTIME.resolve()},security_model=none,readonly=on",
