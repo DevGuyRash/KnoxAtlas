@@ -2,6 +2,8 @@
 """Own a disposable private Linux kernel for native controller verification."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -78,14 +80,31 @@ def owned_state(raw):
     return state
 
 
+@contextmanager
+def operation_lease(state):
+    state.parent.mkdir(parents=True, exist_ok=True)
+    path = state.with_name("." + state.name + ".operation.lock")
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a") as lease:
+        metadata = os.fstat(lease.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1):
+            raise ValueError("fixture operation lease must be a private owned regular file")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as failure:
+            raise ValueError("another fixture operation is active") from failure
+        yield
+
+
 def fixture_manifest(state):
     manifest = json.loads((state / "fixture.json").read_text())
     if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
         raise ValueError("fixture purpose or state identity differs")
+    overlay_binding(manifest)
     return manifest
 
 
-def owned_path(raw, *, directory=False):
+def owned_path(raw, *, directory=False, private=True):
     path = Path(raw)
     if not path.is_absolute() or path.is_symlink() or path.resolve(strict=True) != path:
         raise ValueError("overlay paths must be canonical and contain no symlinks")
@@ -93,8 +112,11 @@ def owned_path(raw, *, directory=False):
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected(metadata.st_mode) or metadata.st_uid != os.geteuid():
         raise ValueError("overlay storage must have an owned directory and regular file")
-    if metadata.st_mode & (0o077 if directory else 0o022):
-        raise ValueError("overlay directory must be private and files must not be writable by others")
+    if directory or private:
+        if stat.S_IMODE(metadata.st_mode) != (0o700 if directory else 0o600):
+            raise ValueError("overlay directory mode must be 0700 and overlay file mode must be 0600")
+    elif metadata.st_mode & 0o022:
+        raise ValueError("overlay backing image must not be writable by others")
     if not directory and metadata.st_nlink != 1:
         raise ValueError("overlay files must not have other hard links")
     if any(character in str(path) for character in (",", "\n", "\r")):
@@ -102,9 +124,23 @@ def owned_path(raw, *, directory=False):
     return path, metadata
 
 
+def overlay_binding(manifest):
+    if "overlay" not in manifest:
+        return None
+    binding = manifest["overlay"]
+    fields = {"path", "directory", "device", "inode", "backing_device", "backing_inode"}
+    if (not isinstance(binding, dict) or set(binding) != fields
+            or any(not isinstance(binding[key], str) for key in ("path", "directory"))
+            or any(type(binding[key]) is not int or binding[key] < 0
+                   for key in ("device", "inode", "backing_device", "backing_inode"))):
+        raise ValueError("overlay binding is malformed")
+    return binding
+
+
 def overlay_path(state, manifest):
-    binding = manifest.get("overlay")
+    binding = overlay_binding(manifest)
     if binding is None:
+        owned_path(state, directory=True)
         return owned_path(state / "guest.qcow2")[0]
     directory, _ = owned_path(binding["directory"], directory=True)
     path, metadata = owned_path(binding["path"])
@@ -112,7 +148,7 @@ def overlay_path(state, manifest):
         raise ValueError("overlay must be beneath its explicitly selected directory")
     if (metadata.st_dev, metadata.st_ino) != (binding["device"], binding["inode"]):
         raise ValueError("overlay file identity differs from its binding")
-    _, backing = owned_path(state / "image" / IMAGE_NAME)
+    _, backing = owned_path(state / "image" / IMAGE_NAME, private=False)
     if (backing.st_dev, backing.st_ino) != (binding["backing_device"], binding["backing_inode"]):
         raise ValueError("overlay backing image identity differs from its binding")
     return path
@@ -123,7 +159,7 @@ def stopped_overlay(state, manifest=None):
         raise ValueError("a prior VM ownership record exists; stop it before selecting an overlay")
     manifest = fixture_manifest(state) if manifest is None else manifest
     path = overlay_path(state, manifest)
-    base, _ = owned_path(state / "image" / IMAGE_NAME)
+    base, _ = owned_path(state / "image" / IMAGE_NAME, private=False)
     if manifest["image_sha256"] != IMAGE_PIN or digest(base) != IMAGE_PIN:
         raise ValueError("overlay backing image checksum differs")
     image = json.loads(run(["qemu-img", "info", "-f", "qcow2", "--output=json", path]).stdout)
@@ -136,12 +172,17 @@ def stopped_overlay(state, manifest=None):
 
 
 def bind_overlay(state, overlay, directory):
+    with operation_lease(state):
+        return _bind_overlay(state, overlay, directory)
+
+
+def _bind_overlay(state, overlay, directory):
     manifest = fixture_manifest(state)
     if manifest["host_boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
         raise ValueError("host kernel restarted; rebuild the guest identity seed")
     directory, _ = owned_path(directory, directory=True)
     path, metadata = owned_path(overlay)
-    _, backing = owned_path(state / "image" / IMAGE_NAME)
+    _, backing = owned_path(state / "image" / IMAGE_NAME, private=False)
     manifest["overlay"] = {"path": str(path), "directory": str(directory),
                            "device": metadata.st_dev, "inode": metadata.st_ino,
                            "backing_device": backing.st_dev, "backing_inode": backing.st_ino}
@@ -183,7 +224,10 @@ def qmp(manifest, operation):
 
 
 def owned_vm(state):
-    manifest = json.loads((state / "vm.json").read_text())
+    return _validate_vm(state, json.loads((state / "vm.json").read_text()))
+
+
+def _validate_vm(state, manifest):
     if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
         raise ValueError("VM purpose or state identity differs")
     if manifest.get("overlay") != fixture_manifest(state).get("overlay"):
@@ -238,6 +282,11 @@ def guest_run(state, manifest, argv, timeout=120):
 
 
 def copy_helpers(state):
+    with operation_lease(state):
+        return _copy_helpers(state)
+
+
+def _copy_helpers(state):
     target = state / "shared/repo/tests/live"
     target.mkdir(parents=True, exist_ok=True)
     for name in ("controller.py", "controller_capture.c", "controller_receiver.c", "controller_check.py",
@@ -248,6 +297,11 @@ def copy_helpers(state):
 
 
 def prepare(state):
+    with operation_lease(state):
+        return _prepare(state)
+
+
+def _prepare(state):
     if state.exists() and any(state.iterdir()):
         raise ValueError("prepare requires an empty controller-vm directory")
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -284,13 +338,14 @@ def prepare(state):
     (images / "signature.txt").write_text(verified.stdout + verified.stderr)
     run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", images / IMAGE_NAME,
          state / "guest.qcow2", "16G"])
+    (state / "guest.qcow2").chmod(0o600)
     run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "KnoxAtlas disposable VM", "-f", state / "id_ed25519"])
     shared = state / "shared"
     shared.mkdir(mode=0o700)
     shutil.copytree(CACHE, shared / "game/client")
     cache_manifest.update({"game": "/mnt/runtime", "state": "/mnt/shared/game", "processes": {}})
     save(shared / "game/probe.json", cache_manifest)
-    copy_helpers(state)
+    _copy_helpers(state)
     manifest = {"purpose": PURPOSE, "state": str(state), "uuid": str(uuid.uuid4()),
                 "runtime": str(RUNTIME.resolve()), "runtime_jar_sha256": JAR_PIN,
                 "image_url": IMAGE_BASE + IMAGE_NAME, "image_sha256": IMAGE_PIN,
@@ -356,6 +411,11 @@ def qemu_argv(state, manifest):
 
 
 def start(state, provision=False):
+    with operation_lease(state):
+        return _start(state, provision)
+
+
+def _start(state, provision=False):
     manifest = fixture_manifest(state)
     stopped_overlay(state, manifest)
     if not provision and not manifest["provisioned"]:
@@ -366,10 +426,10 @@ def start(state, provision=False):
         raise ValueError("runtime JAR changed")
     manifest["ssh_port"], manifest["vnc_port"], manifest["qmp_port"] = free_ports()
     manifest["network"] = "package-provisioning" if provision else "restricted"
-    run(qemu_argv(state, manifest))
-    manifest["process"] = identity(int((state / "qemu.pid").read_text()))
-    save(state / "vm.json", manifest)
     try:
+        run(qemu_argv(state, manifest))
+        manifest["process"] = identity(int((state / "qemu.pid").read_text()))
+        save(state / "vm.json", manifest)
         deadline = time.monotonic() + 180
         while True:
             owned_vm(state)
@@ -385,15 +445,21 @@ def start(state, provision=False):
             guest_run(state, manifest, ["test", "-f", "/var/lib/atlas-provisioned"])
             manifest["provisioned"] = True
             save(state / "fixture.json", {k: v for k, v in manifest.items() if k not in ("process", "ssh_port", "vnc_port", "qmp_port", "network")})
-            stop(state)
+            _stop(state, manifest)
             return {"provisioned": True, "running": False, "next": "start without --provision"}
-        return doctor(state)
+        return _doctor(state)
     except BaseException:
-        stop(state)
+        if "process" in manifest:
+            _stop(state, manifest)
         raise
 
 
 def doctor(state):
+    with operation_lease(state):
+        return _doctor(state)
+
+
+def _doctor(state):
     manifest = owned_vm(state)
     listeners = loopback_listeners(manifest)
     actual = host_inputs()
@@ -423,9 +489,15 @@ def doctor(state):
 
 
 def stop(state):
-    if not (state / "vm.json").exists():
-        return {"running": False}
-    manifest = json.loads((state / "vm.json").read_text())
+    with operation_lease(state):
+        return _stop(state)
+
+
+def _stop(state, manifest=None):
+    if manifest is None:
+        if not (state / "vm.json").exists():
+            return {"running": False}
+        manifest = json.loads((state / "vm.json").read_text())
     if manifest["purpose"] != PURPOSE or manifest["state"] != str(state):
         raise ValueError("VM purpose or state identity differs")
     try:
@@ -435,7 +507,7 @@ def stop(state):
     if actual is not None:
         if actual != manifest["process"]:
             raise ValueError("QEMU process identity differs before stop")
-        owned_vm(state)
+        _validate_vm(state, manifest)
         qmp(manifest, "quit")
     deadline = time.monotonic() + 15
     while True:
@@ -451,7 +523,7 @@ def stop(state):
     remaining = {key: value for key, value in host_inputs().items() if value.startswith("Atlas isolated pad ")}
     result = {"running": False, "qemu_process": manifest["process"], "host_atlas_input_nodes": remaining}
     save(state / "stopped.json", result)
-    (state / "vm.json").unlink()
+    (state / "vm.json").unlink(missing_ok=True)
     (state / "qemu.pid").unlink(missing_ok=True)
     if remaining:
         raise ValueError("unexpected host Atlas controller exists")
@@ -479,34 +551,35 @@ def main():
     elif args.overlay is not None or args.overlay_dir is not None:
         parser.error("--overlay and --overlay-dir require bind-overlay")
     state = owned_state(args.state)
-    if args.operation == "prepare":
-        result = prepare(state)
-    elif args.operation == "bind-overlay":
-        result = bind_overlay(state, args.overlay, args.overlay_dir)
-    elif args.operation == "start":
-        result = start(state, args.provision)
-    elif args.operation == "stop":
-        result = stop(state)
-    elif args.operation == "sync":
-        copy_helpers(state)
-        result = {"synced": True}
-    else:
-        proof = doctor(state)
-        manifest = owned_vm(state)
-        if args.operation == "doctor":
-            result = proof
+    with operation_lease(state):
+        if args.operation == "prepare":
+            result = _prepare(state)
+        elif args.operation == "bind-overlay":
+            result = _bind_overlay(state, args.overlay, args.overlay_dir)
+        elif args.operation == "start":
+            result = _start(state, args.provision)
+        elif args.operation == "stop":
+            result = _stop(state)
+        elif args.operation == "sync":
+            _copy_helpers(state)
+            result = {"synced": True}
         else:
-            if manifest["network"] != "restricted":
-                raise ValueError("controller and game commands require restricted guest networking")
-            if args.operation == "dummy":
-                evidence = "/mnt/shared/dummy/" + uuid.uuid4().hex[:16]
-                command = ["python3", "/mnt/shared/repo/tests/live/controller_check.py", "--state", evidence]
-            elif args.operation == "input":
-                command = ["python3", "/mnt/shared/repo/tests/live/controller.py", *command]
-            if not command:
-                parser.error("exec and input require a command after --")
-            completed = guest_run(state, manifest, command, timeout=180)
-            result = {"exit_code": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
+            proof = _doctor(state)
+            manifest = owned_vm(state)
+            if args.operation == "doctor":
+                result = proof
+            else:
+                if manifest["network"] != "restricted":
+                    raise ValueError("controller and game commands require restricted guest networking")
+                if args.operation == "dummy":
+                    evidence = "/mnt/shared/dummy/" + uuid.uuid4().hex[:16]
+                    command = ["python3", "/mnt/shared/repo/tests/live/controller_check.py", "--state", evidence]
+                elif args.operation == "input":
+                    command = ["python3", "/mnt/shared/repo/tests/live/controller.py", *command]
+                if not command:
+                    parser.error("exec and input require a command after --")
+                completed = guest_run(state, manifest, command, timeout=180)
+                result = {"exit_code": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
     print(json.dumps(result, indent=2))
 
 
