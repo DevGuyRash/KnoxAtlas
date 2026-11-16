@@ -25,3 +25,7 @@ Do not overlay any old runtime file onto the primary checkout. No missing produc
 Variants categorized older partial implementation/test are NOT certified semantically redundant. They need targeted assertion/behavior review if a missing feature is reported. The preserved exact files plus path/head/hash manifest are the evidence; branches/worktrees should only be cleaned after the coordinator records that status and verifies recoverability.
 
 Detailed classification and excerpts: [semantic-triage.json](semantic-triage.json). Exact historical matching: [variant-history.json](variant-history.json).
+
+## Internal controller-verification snapshots
+
+Five internal snapshot commits were also inspected. Four historical controller test/tool file variants in `d9b2c1d` and `e804812` were not in the worktree archive; original Git ancestry is retained separately on dev. [internal-snapshot-review.json](internal-snapshot-review.json) lists exact commit/blob identities and coverage. Review their `tests/live/check_vm_overlay.py` and `tests/live/vm_controller.py` differences against current owned-process/overlay guards before porting any assertion. Do not roll back current process-identity protections. This additional verification-history review is unfinished.
