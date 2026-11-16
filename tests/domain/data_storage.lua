@@ -352,13 +352,15 @@ test("remembered items inherit active names while retaining count and observatio
     equal(entity.claims[1].evidence, "observation"); equal(entity.claims[1].observedGameHours, 12)
 end)
 
-test("bounded catalog indexes report token truncation and spatial result limits", function()
+test("catalog text retains tail terms while spatial result limits remain explicit", function()
     local words = {}
     for index=1, 150 do words[index] = "word" .. index end
     local catalog = completed(Catalog.buildJob({partition("source", {
         record("item:Base.A", {name=table.concat(words," "), point={x=10,y=10,z=0,mapId="fixture-map"}}),
         record("item:Base.B", {point={x=11,y=11,z=0,mapId="fixture-map"}})})}))
-    equal(catalog.coverage.partial, true); assert(catalog.coverage.truncatedTokens > 0)
+    local query=require "KnoxAtlas/Query"
+    local matches=completed(query.searchJob(catalog,assert(query.parse("word150")),nil,{fuzzy=false}))
+    equal(matches.total,1);equal(matches.entityIds[1],"item:Base.A")
     local ids, partial = Catalog.pointCandidates(catalog, {minX=0,minY=0,maxX=20,maxY=20,mapId="fixture-map"},0,1)
     equal(#ids, 1); equal(partial, true)
     local cancelled = Catalog.buildJob({partition("source", {record("item:Base.A")})})

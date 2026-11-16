@@ -100,7 +100,7 @@ check("plain item search resolves mapped candidates and retains every conditiona
     equal(paths["place:counter:claim"].conditions.containerPresence,"unverified")
     equal(library.placementEvidence[1].evidence,"observation")
     for _,claim in ipairs(row.evidence) do assert(claim.evidence~="observation","Room observations cannot become item observations") end
-    equal(graph.entitiesById["item:Hammer"].claims[1].evidence,"definition")
+    equal(Catalog.resolve(graph,"item:Hammer").claims[1].evidence,"definition")
     equal(search(graph,'id = "item:Hammer" AND evidence = observation').total,0)
     equal(result.selectionComplete,true); equal(result.countExact,true)
 end)
