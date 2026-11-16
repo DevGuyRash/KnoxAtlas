@@ -99,8 +99,9 @@ local function stagedValidation(value, dataLimits, yield)
     local future = validateData(value, dataLimits, yield)
     local function plans(item)
         if type(item) ~= "table" or item == Json.null then return end
+        if yield then yield() end
         if type(item.stops) == "table" then
-            if #item.stops > 256 then JobBoundary.fail("plan stop limit exceeded", 0) end
+            if #item.stops > 300 then JobBoundary.fail("plan stop limit exceeded", 0) end
             local byId = {}
             for _, stop in ipairs(item.stops) do
                 if type(stop) ~= "table" or type(stop.id) ~= "string" or #stop.id > 256 or byId[stop.id] then
@@ -157,7 +158,7 @@ function Storage.new(io, scope)
     if not encoded then return nil, err end
     local scopeKey = Json.checksum(encoded) .. "-" .. #encoded
     return setmetatable({io = io, scope = identity, scopeText = encoded, scopeKey = scopeKey,
-        readOnly = {}, loaded = {}, active = {}, serial = 0, publicBudgetBytes = 256 * 1048576,
+        readOnly = {}, loaded = {}, active = {}, privateWatermarks = {}, serial = 0, publicBudgetBytes = 256 * 1048576,
         publicResources = {state="unmeasured", budgetBytes=256 * 1048576, cacheMiB=256,
             formatCapacityBytes=2 * #publicOrder * (publicLimits.maxBytes + publicLimits.envelope.maxBytes),
             activePayloadCapacityBytes=#publicOrder * publicLimits.maxBytes, scope="this dataset scope",
@@ -414,7 +415,7 @@ function Store:_readSlot(kind, slot, yield)
         if not ok then return nil, {slot = slot, error = tostring(checked)} end
         future = checked
     end
-    return {slot = slot, generation = envelope.generation, value = value, readOnly = future,
+    return {slot = slot, generation = envelope.generation, value = value, readOnly = future, raw = future and payload or nil,
         migrated = version == 0, envelope = envelope}, {slot = slot, valid = true, readOnly = future}
 end
 
@@ -424,9 +425,9 @@ function Store:_scan(kind, yield)
     local best = a
     if b and (not best or b.generation > best.generation) then best = b end
     local future = aStatus.future and aStatus or bStatus.future and bStatus
-    if a and a.readOnly then future = {readOnly = true, future = true, generation = a.generation} end
+    if a and a.readOnly then future = {readOnly = true, future = true, generation = a.generation, value = a.value, raw = a.raw} end
     if b and b.readOnly and (not future or b.generation > future.generation) then
-        future = {readOnly = true, future = true, generation = b.generation}
+        future = {readOnly = true, future = true, generation = b.generation, value = b.value, raw = b.raw}
     end
     return best, {a = aStatus, b = bStatus, future = future, first = a, second = b}
 end
@@ -436,7 +437,7 @@ function Store:load(kind)
     local best, scan = self:_scan(kind)
     self.readOnly[kind] = scan.future ~= nil
     if scan.future and (not best or scan.future.generation >= best.generation) then
-        local value = scan.future.envelope or (best and best.value)
+        local value = scan.future.value or scan.future.envelope or (best and best.value)
         return value, {state = "future", readOnly = true, error = "unsupported future schema; export is available", raw = scan.future.raw}
     end
     if not best then
@@ -447,7 +448,7 @@ function Store:load(kind)
     self.loaded[kind] = best.generation
     local recovered = (scan.a.error ~= nil and not scan.a.missing) or (scan.b.error ~= nil and not scan.b.missing)
     return best.value, {state = best.deleted and "purged" or recovered and "recovered" or best.migrated and "migrated" or "loaded",
-        generation = best.generation, readOnly = self.readOnly[kind], recovered = recovered,
+        generation = best.generation, readOnly = self.readOnly[kind], raw = scan.future and scan.future.raw, recovered = recovered,
         migrated = best.migrated, generations = {scan.a, scan.b}}
 end
 
@@ -490,10 +491,15 @@ function Store:saveJob(kind, value)
             scope = store.scopeText, generation = generation, bytes = #text,
             checksum = Json.checksum(text, yield), segments = Json.array()}
         local segmentCount = math.ceil(#text / SEGMENT_BYTES)
-        local inventory
+        local inventory, cleanupLimit
         if publicKinds[kind] then
             inventory = store:_publicInventory(yield)
             envelope.cacheOrder = math.min(9007199254740000, inventory.maximumOrder + 1)
+        else
+            local marks = store.privateWatermarks[kind] or {}
+            store.privateWatermarks[kind] = marks
+            cleanupLimit = marks[slot] or privateLimits.maxSegments
+            marks[slot] = math.max(cleanupLimit, segmentCount)
         end
         for index = 1, segmentCount do
             local chunk = text:sub((index - 1) * SEGMENT_BYTES + 1, index * SEGMENT_BYTES)
@@ -535,6 +541,32 @@ function Store:saveJob(kind, value)
         if verified ~= encoded then JobBoundary.fail(readError or "storage envelope verification failed", 0) end
         store.loaded[kind] = generation
         local state = "saved"
+        local cleanup
+        if not inventory then
+            cleanup = {state="complete", reclaimedSegments=0, errors={}, failedPaths=0,
+                physicalRemoval=type(store.io.remove) == "function" and "removed" or "truncated"}
+            for index = segmentCount + 1, cleanupLimit do
+                local surplus = store:_path(kind, slot, index)
+                local old, _, missing = callRead(store.io, surplus, SEGMENT_BYTES)
+                local cleaned, cleanupError = true, nil
+                if (old and #old > 0) or (not old and not missing) then
+                    cleaned, cleanupError = store:_removeOwned(surplus)
+                    if cleaned then
+                        local remainder, verifyError, removed = callRead(store.io, surplus, SEGMENT_BYTES)
+                        if remainder ~= "" and not removed then
+                            cleaned, cleanupError = nil, verifyError or "private segment cleanup verification failed"
+                        end
+                    end
+                    if cleaned then cleanup.reclaimedSegments = cleanup.reclaimedSegments + 1 end
+                end
+                if not cleaned then
+                    cleanup.state, cleanup.failedPaths = "partial", cleanup.failedPaths + 1
+                    if #cleanup.errors < 8 then cleanup.errors[#cleanup.errors + 1] = tostring(cleanupError) end
+                end
+                yield()
+            end
+            if cleanup.state == "complete" then store.privateWatermarks[kind][slot] = segmentCount end
+        end
         if inventory then
             if inventory.bytes > store.publicBudgetBytes then
                 local enforced, budgetError = store:_enforcePublic(inventory, yield)
@@ -544,7 +576,7 @@ function Store:saveJob(kind, value)
             inventory.measured, inventory.withinBudget, inventory.state = true, inventory.bytes <= store.publicBudgetBytes, "within_budget"
         end
         return {kind = kind, state = state, generation = generation, slot = slot,
-            bytes = #text, segments = segmentCount, checksum = envelope.checksum}
+            bytes = #text, segments = segmentCount, checksum = envelope.checksum, cleanup=cleanup}
     end)
     local function release()
         if store.active[kind] == owner then store.active[kind] = nil end
@@ -579,6 +611,33 @@ function Store:import(text, kind)
     return value, nil, {readOnly = future, state = future and "future" or "staged", kind = kind}
 end
 
+function Store:importJob(text, kind)
+    local cancelled,done,result,failure=false,false,nil,nil
+    local workBudget
+    local thread=JobBoundary.create(function()
+        if not kindValid(kind) then JobBoundary.fail("invalid storage kind") end
+        local dataLimits=limitsFor(kind).data
+        local function yield() coroutine.yield(); return workBudget end
+        local value,err=decode(text,dataLimits,yield)
+        if value==nil then JobBoundary.fail(err) end
+        local future=stagedValidation(value,dataLimits,yield)
+        return {value=value,status={readOnly=future,state=future and "future" or "staged",kind=kind}}
+    end)
+    return {key="import-data",priority=2,signature=tostring(kind),
+        cancel=function() cancelled=true end,
+        step=function(maxOps,budget)
+            if cancelled then return {done=true,error="cancelled"} end
+            workBudget=budget
+            for op=1,math.max(1,math.min(100000,math.floor(tonumber(maxOps) or 16))) do
+                if done or op>1 and budget and budget.clock()>=budget.deadline then break end
+                local ok,value=JobBoundary.resume(thread)
+                if not ok then done,failure=true,tostring(value)
+                elseif coroutine.status(thread)=="dead" then done,result=true,value end
+            end
+            return {done=done,progress=done and 1 or 0,result=result,error=failure}
+        end}
+end
+
 local function redact(value, policy, key, seen)
     if value == Json.null or type(value) ~= "table" then return value end
     if not Json.isDataTable(value) then JobBoundary.fail("export data must contain data only", 0) end
@@ -587,7 +646,9 @@ local function redact(value, policy, key, seen)
     local out = Json.isArray(value) and Json.array() or {}
     for field, item in pairs(value) do
         local remove = type(field) == "string" and policy.fields and policy.fields[field]
-        if policy.profile and (field == "scope" or field == "scopeId" or field == "profile" or field == "world" or field == "character" or field == "serverAddress") then remove = true end
+        if policy.profile and (field == "scope" or field == "scopeId" or field == "profile" or field == "privacy.profile"
+            or field == "world" or field == "character" or field == "serverAddress"
+            or field == "lineageId" and value.sourceId == "knoxatlas:private") then remove = true end
         if policy.names and (field == "name" or field == "label" or field == "notes" or field == "note") then remove = true end
         if policy.coordinates and (field == "point" or field == "target" or field == "approach" or field == "geometry" or field == "entry" or field == "exit"
             or field == "x" or field == "y" or field == "z" or field == "mapId") then remove = true end

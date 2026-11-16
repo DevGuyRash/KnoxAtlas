@@ -64,6 +64,37 @@ local function utf8At(text, at)
     return nil, "invalid UTF-8 at byte " .. at
 end
 
+local function utf16At(text, at)
+    local code = text:byte(at)
+    if code >= 55296 and code <= 56319 then
+        local low = text:byte(at + 1)
+        if not low or low < 56320 or low > 57343 then
+            return nil, "invalid UTF-16 surrogate at unit " .. at
+        end
+        return 65536 + (code - 55296) * 1024 + low - 56320, 2
+    end
+    if code >= 56320 and code <= 57343 then
+        return nil, "invalid UTF-16 surrogate at unit " .. at
+    end
+    return code, 1
+end
+
+function Text.characters(text)
+    assert(type(text) == "string", "display text must be a string")
+    local at = 1
+    local decode = Text.nativeUtf16 and utf16At or utf8At
+    return function()
+        if at > #text then return nil end
+        local first = at
+        local code, width = decode(text, at)
+        local part
+        if code then part = text:sub(at, at + width - 1)
+        else code, width, part = 65533, 1, Text.fromCodepoint(65533) end
+        at = at + width
+        return part, code, first, at - 1
+    end
+end
+
 local function check(text, maxBytes)
     if type(text) ~= "string" then return nil, "text must be a string" end
     if maxBytes ~= nil and (type(maxBytes) ~= "number" or maxBytes ~= math.floor(maxBytes)
@@ -119,16 +150,8 @@ function Text.toBytes(text, maxBytes, yield)
     local append, finish
     local at, start, bytes, ticks = 1, 1, 0, 0
     while at <= #text do
-        local code, width = text:byte(at), 1
-        if code >= 55296 and code <= 56319 then
-            local low = text:byte(at + 1)
-            if not low or low < 56320 or low > 57343 then
-                return nil, "invalid UTF-16 surrogate at unit " .. at
-            end
-            code, width = 65536 + (code - 55296) * 1024 + low - 56320, 2
-        elseif code >= 56320 and code <= 57343 then
-            return nil, "invalid UTF-16 surrogate at unit " .. at
-        end
+        local code, width = utf16At(text, at)
+        if not code then return nil, width end
         if code < 128 then
             bytes = bytes + 1
             if append and at - start >= 8192 then

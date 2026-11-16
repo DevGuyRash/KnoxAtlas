@@ -271,7 +271,7 @@ end
 check("32 and 128 MiB metadata budgets change retained coverage without claiming heap usage", function()
     local records = {}
     local payload = string.rep("p", 200000)
-    for i = 1, 80 do records[i] = {id="item:budget-" .. i, kind="item", name="Needle " .. i, properties={description=payload}} end
+    for i = 1, 80 do records[i] = {id="item:budget-" .. i, kind="item", name="Needle " .. i, properties={description=payload..tostring(i)}} end
     local source = partition(records)
     local large = finish(Catalog.buildJob(source, nil, {metadataMiB=128}))
     equal(#large.ids, 80); equal(large.coverage.partial, false)
@@ -312,7 +312,7 @@ end)
 check("public pressure preserves private search and leaves room for the query index", function()
     local records = {}
     local payload = string.rep("p", 200000)
-    for i = 1, 80 do records[i] = {id="item:public-" .. i, kind="item", name=i == 1 and "Hammer" or "Unrelated", properties={description=payload}} end
+    for i = 1, 80 do records[i] = {id="item:public-" .. i, kind="item", name=i == 1 and "Hammer" or "Unrelated", properties={description=payload..tostring(i)}} end
     local sources = {{sourceId="aa-public", signature="public-pressure-v1", records=records},
         {sourceId="zz-private-waypoints", signature="private-waypoints-v1", manifest={sourceClass="private"},
             records={{id="waypoint:kept", kind="waypoint", name="QA4 Walker Home"}}},

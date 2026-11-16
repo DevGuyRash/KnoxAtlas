@@ -1,3 +1,4 @@
+local SourcePolicy=require "KnoxAtlas/SourcePolicy"
 local Json=require "KnoxAtlas/Json"
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Scheduler=require "KnoxAtlas/Scheduler"
@@ -35,7 +36,7 @@ local function signature(partitions,native,mapSignature,maximum)
         parts[#parts+1]=framed(partition.sourceId)
         parts[#parts+1]=framed(partition.signature)
         local manifest=partition.manifest or {}
-        local policy,error=Json.encode({selectedDomains=manifest.selectedDomains,fieldPrecedence=manifest.fieldPrecedence,
+        local policy,error=Json.encode({selectedDomains=manifest.selectedDomains,selectedRegions=manifest.selectedRegions,fieldPrecedence=manifest.fieldPrecedence,
             sourceClass=manifest.sourceClass,precedence=partition.precedence},{maxBytes=16384,maxNodes=4096,maxString=4096})
         if not policy then JobBoundary.fail(error) end
         parts[#parts+1]=framed(policy)
@@ -97,7 +98,7 @@ function LocationBindings.job(partitions,nativePartition,mapSignature,options)
         local coverage={state="possible_room_matches",complete=false,partial=false,classes=0,matchedClasses=0,
             unmatchedClasses=0,unsupportedClasses=0,globalClasses=0,rooms=0,relations=0,limit=maximum,
             reason="Room-type matches do not establish container presence, loot availability, or server distribution overrides."}
-        local output,rooms,roomIds=Json.array(),{},{}
+        local output,rooms,roomIds,roomRecords=Json.array(),{},{},{}
         local prefix="location-binding:"..hash(version,pulse)..":"
         if #partitions>128 then coverage.partial=true; coverage.partitionLimit=128 end
         local native=nativePartition or {}
@@ -106,7 +107,7 @@ function LocationBindings.job(partitions,nativePartition,mapSignature,options)
                 if index>80000 then coverage.partial=true; coverage.nativeRecordLimit=80000; break end
                 local roomType=nativeRoom(record,mapSignature,pulse)
                 if roomType and not roomIds[record.id] then
-                    roomIds[record.id]=true
+                    roomIds[record.id]=true;roomRecords[record.id]=record
                     local values=rooms[roomType] or {}; rooms[roomType]=values
                     values[#values+1]=record.id; coverage.rooms=coverage.rooms+1
                 end
@@ -142,6 +143,7 @@ function LocationBindings.job(partitions,nativePartition,mapSignature,options)
                                 if ci>128 then coverage.partial=true; stats.claimLimit=128; break end
                                 if claim.applicability~="incompatible" then
                                     for mi,roomId in ipairs(matches) do
+                                        if SourcePolicy.allowsRegion((partition.manifest or {}).selectedRegions,roomRecords[roomId]) then
                                         if coverage.relations>=maximum then coverage.partial=true; stats.relationLimit=true; break end
                                         local id=prefix..pi..":"..ri..":"..ci..":"..mi
                                         while used[id] do id=id.."x"; pulse() end
@@ -156,6 +158,7 @@ function LocationBindings.job(partitions,nativePartition,mapSignature,options)
                                                 evidence="possible_source",certainty="class_match_not_container_presence",
                                                 applicability=claim.applicability=="matched" and "matched" or "unknown",conditions=conditions}}
                                         coverage.relations=coverage.relations+1; stats.relations=stats.relations+1
+                                        end
                                         pulse()
                                     end
                                 end

@@ -45,7 +45,7 @@ local function activate(config,overrides)
 end
 local options={metadataMiB=96,textBytes=2048,byteAllowance=80*1048576}
 local active=activate()
-assert(#active.records==2452 and #active.relations==40592,"The source descriptor must retain every shipped record and relation")
+assert(#active.records==2452 and Catalog.sourceRelationCount(active)==40592,"The source descriptor must retain every shipped record and relation")
 local prepared=assert(BuiltinSnapshots.preparedCatalog(active,{metadataMiB=96,textBytes=2048}),
     "Normal module loading must prepare the exact default active catalog")
 assert(providerReads==0,"Preparation must not read arbitrary provider files")
@@ -96,7 +96,7 @@ local function descriptor()
     out.manifest=clone(active.manifest); out.coverage=clone(active.coverage)
     return out
 end
-for _,key in ipairs({"sourceId","signature","records","relations"}) do
+for _,key in ipairs({"sourceId","signature","records","relationData"}) do
     local changed=descriptor(); changed[key]=type(changed[key])=="table" and {} or "fixture_mismatch"
     assert(BuiltinSnapshots.preparedCatalog(changed,options)==nil,"Changed partition "..key.." must use the ordinary path")
 end
@@ -115,7 +115,7 @@ assert(BuiltinSnapshots.preparedCatalog(changed,options)==nil)
 assert(BuiltinSnapshots.preparedCatalog(active,options)==prepared,"Rejected views must not discard the valid fixed preparation")
 assert(compiled.manifest.sourceClass=="game_snapshot" and compiled.checkedAtMs==0 and compiled.lastAttemptAtMs==0)
 print("PASS exact identity, owned arrays, full domains, precedence, build, manifest, coverage and fixed setting fences")
-print("PREPARED "..assert(Json.encode({sourceRecords=#active.records,sourceRelations=#active.relations,
+print("PREPARED "..assert(Json.encode({sourceRecords=#active.records,sourceRelations=Catalog.sourceRelationCount(active),
     entities=#prepared.ids,relations=prepared.coverage.relationCount,accountedBytes=prepared.resources.accountedBytes,
     budgetBytes=prepared.resources.budgetBytes,unresolvedRelations=prepared.coverage.unresolvedRelations})))
 return "PASS the fixed built-in catalog is prepared at module load and safely reused only for the exact production view"

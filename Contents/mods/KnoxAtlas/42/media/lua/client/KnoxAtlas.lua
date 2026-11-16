@@ -51,14 +51,15 @@ local function start(playerNum,globalOverride)
     local io=bridge:storageIO()
     local globals,globalFailure=Storage.new(io,{id="global"})
     if not globals then error(globalFailure) end
-    local prefs=globals:load("settings")
-    local globalValues=globalOverride or prefs and prefs.values or {}
+    local prefs,prefsStatus=globals:load("settings")
+    local globalRecovery=prefsStatus and prefsStatus.readOnly and {value=prefs,status=prefsStatus} or nil
+    local globalValues=not globalRecovery and (globalOverride or prefs and prefs.values) or {}
     local scope=bridge:scope(globalValues["privacy.profile"])
     local storage,failure=Storage.new(io,scope)
     if not storage then error(failure) end
     local publicStore,publicFailure=Storage.new(io,{id="dataset:"..bridge.build..":"..scope.maps..":"..scope.mods})
     if not publicStore then error(publicFailure) end
-    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues})
+    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues,globalRecovery=globalRecovery})
     app.playerNum=playerNum
     Atlas.apps[playerNum]=app
     Atlas.detachers[playerNum]=UI.install(app)
@@ -134,6 +135,12 @@ end
 Events.OnCreatePlayer.Add(function(playerNum) Atlas.pending[playerNum or 0]=true end)
 Events.OnConnected.Add(function() Atlas.sessionSynchronized=true end)
 Events.OnGameStart.Add(function() Atlas.pending[0]=true end)
+local function containerLocationChanged(object,reason)
+    for _,app in pairs(Atlas.apps) do app.bridge:containerLocationChanged(object,reason) end
+end
+if Events.OnObjectAboutToBeRemoved then Events.OnObjectAboutToBeRemoved.Add(function(object) containerLocationChanged(object,"observed_object_removal") end) end
+if Events.OnObjectAdded then Events.OnObjectAdded.Add(function(object) containerLocationChanged(object,"observed_object_addition") end) end
+if Events.LoadGridsquare then Events.LoadGridsquare.Add(function(square) containerLocationChanged(square,"loaded_tile_continuity_changed") end) end
 local tickEvent=Events.OnTickEvenPaused or Events.OnTick
 tickEvent.Add(tick)
 Events.OnMainMenuEnter.Add(shutdown)

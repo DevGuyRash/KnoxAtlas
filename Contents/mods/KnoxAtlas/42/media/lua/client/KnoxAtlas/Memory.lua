@@ -194,9 +194,10 @@ local function forgetDetails(state, record, reason, preserveEmpty)
 end
 
 local function boundedRules(rules, maximum)
-    if type(rules.hypotheses) ~= "table" then return rules end
     local result = {}
     for name, value in pairs(rules) do result[name] = value end
+    result.hypothesisLimit = maximum
+    if type(rules.hypotheses) ~= "table" then return result end
     result.hypotheses = {}
     for index, candidate in ipairs(rules.hypotheses) do
         if index > maximum then result.hypothesisBoundaryReached = true; break end
@@ -234,10 +235,12 @@ end
 local function snapshot(sample, counts, fingerprint, total, revision)
     return {id="snapshot-" .. revision, scopeId=sample.scopeId, locator=copy(sample.locator),
         identityQuality=sample.identityQuality or "ambiguous", origin=sample.origin or "unknown",
+        containerKind=sample.containerKind, ownStorage=sample.ownStorage, claimed=sample.claimed, constructed=sample.constructed,
         role=sample.role or "pre", counts=counts, count=total, fingerprint=fingerprint,
         gameHours=sample.gameHours, sessionMs=sample.sessionMs, sessionId=sample.sessionId,
         sync=sample.sync or "incomplete", countSemantics=sample.countSemantics or "direct_canonical_type_count",
         countSemanticsVerified=sample.countSemanticsVerified == true,
+        countsComplete=sample.countsComplete == true, countSource=sample.countSource, runtimeMode=sample.runtimeMode,
         ownTransfers={}, contamination=copy(sample.contamination or {}),
         transformations=copy(sample.transformations or {}), instanceIds=sample.instanceIdsVerified and copy(sample.instanceIds) or nil}
 end
@@ -390,7 +393,11 @@ function Memory:_resolve(sample)
     end
     local existing = state.containers[key]
     local atSlot = slot and state.slots[slot] and state.containers[state.slots[slot]]
-    if atSlot and atSlot.id ~= key and not atSlot.quarantined then self:_quarantine(atSlot, "replacement_or_identity_changed") end
+    if atSlot and atSlot.id ~= key and not atSlot.quarantined then
+        local reason=locator.continuityReason or "replacement_or_identity_changed"
+        if locator.continuitySession and (atSlot.locator or {}).continuitySession~=locator.continuitySession then reason="continuity_unverified_after_session" end
+        self:_quarantine(atSlot,reason)
+    end
     if existing and (existing.identitySignature ~= signature or existing.quarantined) then
         self:_quarantine(existing, "replacement_or_generation_changed")
         state.sequence = state.sequence + 1
@@ -514,15 +521,41 @@ local function isNewInspection(record, sample)
         and sample.gameHours > (record.lastSeenGameHours or sample.gameHours)
 end
 
-local function intervalContext(record, rules, lower, upper, options)
+local function empiricalFixtureSnapshot(record, observed, inspectionPolicy)
+    local locator = observed and observed.locator or {}
+    local current = record.locator or {}
+    return observed and record.identityQuality == "composed" and record.origin == "unknown"
+        and record.containerKind == "fixture" and observed.containerKind == "fixture"
+        and not record.ownStorage and not record.claimed and not record.constructed
+        and not observed.ownStorage and not observed.claimed and not observed.constructed
+        and not Tables.any(observed.contamination) and not Tables.any(observed.transformations)
+        and observed.sync == "verified" and observed.runtimeMode == "singleplayer"
+        and observed.countsComplete == true and observed.countSource == "native_direct_entries"
+        and observed.countSemantics == "direct_item_entries" and type(observed.counts) == "table"
+        and observed.inspectionPolicy == inspectionPolicy
+        and type(observed.sessionId) == "string" and #observed.sessionId > 0
+        and locator.continuitySession == observed.sessionId and current.continuitySession == observed.sessionId
+        and type(locator.replacementToken) == "string" and #locator.replacementToken > 0
+        and locator.replacementToken == current.replacementToken
+end
+
+local function intervalContext(record, rules, lower, upper, options, observation)
     local rulesSignature = rules.signature or rules.rulesSignature or "unknown"
     local windowHours = finite(rules.correlationWindowHours) and math.max(1, rules.correlationWindowHours) or 24
     local window = rules.windowId or "game-window-" .. math.floor(upper / windowHours)
+    local inspectionPolicy = rules.inspectionPolicy or "ordinary_gameplay"
+    local empirical = options and options.contamination == "balanced"
+        and empiricalFixtureSnapshot(record, record.baseline, inspectionPolicy)
+        and (not observation or empiricalFixtureSnapshot(record, observation, inspectionPolicy))
     return {scopeId=record.scopeId, rulesSignature=rulesSignature, containerClass=record.containerClass,
         buildingId=record.buildingId, elapsedHours=upper - lower, lowerHours=lower, upperHours=upper,
         windowId=window, eligibilityEvidence=rules.eligibilityEvidence or "unknown",
-        contaminationContext=options and options.contamination == "balanced" and "balanced_cause_uncertain" or "clean_observation", rules=rules,
-        inspectionPolicy=rules.inspectionPolicy or "ordinary_gameplay"}
+        evidenceBasis=empirical and "loaded_fixture_empirical"
+            or record.identityQuality == "verified" and "verified_identity" or "unverified_identity_abstention",
+        contaminationContext=empirical and "unknown_origin_and_interference"
+            or options and options.contamination == "balanced" and "balanced_cause_uncertain" or "clean_observation", rules=rules,
+        continuity=empirical and {sessionId=record.baseline.sessionId, replacementToken=record.baseline.locator.replacementToken} or nil,
+        inspectionPolicy=inspectionPolicy}
 end
 
 local function intervalReasons(record, pre, baseline, options)
@@ -538,6 +571,7 @@ local function intervalReasons(record, pre, baseline, options)
     if record.unresolvedOwnAction then addReason(reasons, "unresolved_own_action") end
     if pre.sessionId == baseline.sessionId and pre.sessionMs < baseline.sessionMs then addReason(reasons, "monotonic_clock_discontinuity") end
     if pre.rulesSignature ~= baseline.rulesSignature then addReason(reasons, "rules_generation_changed") end
+    if pre.inspectionPolicy ~= baseline.inspectionPolicy then addReason(reasons, "inspection_policy_changed") end
     return reasons
 end
 
@@ -558,7 +592,8 @@ local function baselineForecasts(self, record, baseline, rules)
             message=forecast.message, timeBucket=forecast.timeBucket, evidence=forecast.evidence,
             createdGameHours=forecast.createdGameHours, baselineId=forecast.baselineId,
             modelRevision=forecast.modelRevision, probability=forecast.probability,
-            ruleStatus=copy(forecast.ruleStatus), uncertainty=forecast.uncertainty}
+            ruleStatus=copy(forecast.ruleStatus), uncertainty=forecast.uncertainty,
+            evidenceBasis=forecast.evidenceBasis, contaminationContext=forecast.contaminationContext, inspectionPolicy=forecast.inspectionPolicy}
     end
 end
 
@@ -656,7 +691,8 @@ function Memory:accept(sample, rules)
         return pendingResult()
     end
     local rulesSignature = rules.signature or rules.rulesSignature or "unknown"
-    if record.lastFingerprint == fingerprint and record.sync == sample.sync and record.rulesSignature == rulesSignature and not newInspection
+    if record.lastFingerprint == fingerprint and record.sync == sample.sync and record.rulesSignature == rulesSignature
+        and record.baseline and record.baseline.inspectionPolicy == (rules.inspectionPolicy or "ordinary_gameplay") and not newInspection
         and not record.pending and not record.needsForecast then
         changes.inspection = "coalesced"
         return changes
@@ -669,6 +705,7 @@ function Memory:accept(sample, rules)
         pre.transformations = {}
     end
     pre.rulesSignature = rulesSignature
+    pre.inspectionPolicy = rules.inspectionPolicy or "ordinary_gameplay"
     if record.unresolvedOwnAction then addReason(pre.contamination, "unresolved_own_action") end
     local priorBaseline = record.baseline
     record.pending, record.dwell = nil, nil
@@ -679,7 +716,7 @@ function Memory:accept(sample, rules)
         record.changedSinceObservation = false
         if priorBaseline and type(priorBaseline.counts) == "table" and counts and pre.gameHours > priorBaseline.gameHours then
             local net = diff(priorBaseline.counts, pre.counts)
-            local interval = intervalContext(record, rules, priorBaseline.gameHours, pre.gameHours, self.options)
+            local interval = intervalContext(record, rules, priorBaseline.gameHours, pre.gameHours, self.options, pre)
             interval.id = record.id .. "|" .. priorBaseline.id .. "|" .. pre.id
             interval.baselineId, interval.preSnapshotId = priorBaseline.id, pre.id
             interval.outcome, interval.added, interval.removed = net.added > 0, net.added, net.removed
@@ -700,7 +737,8 @@ function Memory:accept(sample, rules)
                 model, learning = Learning.updateRevisit(self.state.learning, interval)
                 self.state.learning = model
                 self.state.learningCreatedGameHours = self.state.learningCreatedGameHours or pre.gameHours
-                if model and model.mechanics and rules.hypothesisBoundaryReached then model.mechanics.boundaryReached = true end
+                if model and model.mechanics and interval.evidenceBasis ~= "loaded_fixture_empirical"
+                    and rules.hypothesisBoundaryReached then model.mechanics.boundaryReached = true end
             else
                 learning = {accepted=false, reason=self.options.inference and "learning_disabled" or "inference_disabled"}
             end
@@ -739,7 +777,7 @@ function Memory:accept(sample, rules)
     if not counts then record.uncertainty = record.uncertainty .. ";contents_not_retained" end
     record.unresolvedOwnAction = nil
     if newInspection or record.needsForecast or record.rulesSignature ~= rulesSignature
-        or (priorBaseline and priorBaseline.fingerprint ~= fingerprint) then
+        or (priorBaseline and (priorBaseline.fingerprint ~= fingerprint or priorBaseline.inspectionPolicy ~= pre.inspectionPolicy)) then
         baselineForecasts(self, record, pre, rules)
     end
     record.rulesSignature = rulesSignature
@@ -838,6 +876,7 @@ function Memory:transfer(action)
     local baseline = copy(record.baseline)
     baseline.id, baseline.counts, baseline.fingerprint, baseline.count = "snapshot-" .. state.revision, normalized, fingerprint, total
     baseline.role, baseline.ownTransfers = "baseline", copy(record.journal)
+    baseline.countSource = "confirmed_own_transfer_adjustment"
     baseline.gameHours, baseline.sessionMs = action.gameHours or baseline.gameHours, action.sessionMs or baseline.sessionMs
     record.baseline, record.lastFingerprint = baseline, fingerprint
     state.retainedItemTypes = state.retainedItemTypes - (record.itemTypes or 0) + itemTypes
