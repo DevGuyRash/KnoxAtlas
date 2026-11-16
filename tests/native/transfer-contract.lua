@@ -99,9 +99,10 @@ local function item(id,owner)
     owner.items[#owner.items+1]=value
     return value
 end
+local actor={getPlayerNum=function() return 0 end}
 local function action(source,destination,batches)
     return setmetatable({srcContainer=source,destContainer=destination,transactionId=0,
-        character={getPlayerNum=function() return 0 end},queueList=batches},{__index=Native})
+        character=actor,queueList=batches},{__index=Native})
 end
 local function acknowledge(value)
     for _,entry in ipairs(value.queueList[1].items) do
@@ -120,7 +121,7 @@ local function locator(value)
         objectType="crate",sprite="fixture-crate",replacementToken="original"}
 end
 local function app(scope)
-    local value={scope={id=scope or "fixture-world"},memory=Memory.new(),records={},results={},
+    local value={actor=actor,scope={id=scope or "fixture-world"},memory=Memory.new(),records={},results={},
         bridge={sessionId="fixture-session"}}
     function value.bridge:clock() return {sessionId=self.sessionId,sessionMs=2000,gameHours=2} end
     function value.bridge:containerLocator(value) return locator(value) end
@@ -151,7 +152,7 @@ local function primitive(value)
 end
 
 local current=app()
-local detach=TransferObserver.install(function(playerNum)
+local detach,forgetPlayer=TransferObserver.install(function(playerNum)
     assert(playerNum==0,"An action must retain its local player identity")
     return current
 end)
@@ -296,6 +297,23 @@ localAction.merge={localSecond,localThird}
 localAction:start(); localAction:perform()
 assert(#current.records==1 and current.records[1].deltas.A==-3 and baseline(current,localInitial.containerId).A==nil,
     "Singleplayer must capture the entire batch merged inside perform before any item moves")
+
+local pendingActions={}
+for index=1,16 do
+    local source,destination=container("old-actor-"..index),container("player")
+    pendingActions[index]=action(source,destination,{{items={item("A",source)}}})
+    pendingActions[index]:start()
+end
+forgetPlayer(0)
+actor={getPlayerNum=function() return 0 end}
+current=app()
+pendingActions[1]:perform()
+assert(#current.records==0,"A late action from the replaced actor cannot be attributed to the new actor in the same slot")
+local newSource,newDest=container("replacement-actor"),container("player")
+local replacementAction=action(newSource,newDest,{{items={item("A",newSource)}}})
+inspect(current,newSource)
+replacementAction:start();replacementAction:perform()
+assert(#current.records==1 and current.results[1].changed,"Per-player cleanup releases pending capacity for the replacement actor")
 
 local ours=Native.perform
 local foreignCalls=0

@@ -2,6 +2,7 @@ if KnoxAtlas and KnoxAtlas.installed then return KnoxAtlas end
 
 local Bridge=require "KnoxAtlas/Bridge"
 local Storage=require "KnoxAtlas/Storage"
+local Settings=require "KnoxAtlas/Settings"
 local App=require "KnoxAtlas/App"
 local UI=require "KnoxAtlas/UI"
 local TransferObserver=require "KnoxAtlas/TransferObserver"
@@ -30,7 +31,7 @@ local function observeMethod(owner,name,after,before)
 end
 
 local function installObservers()
-    if #observers>0 then return end
+    if Atlas.transferDetach then return end
     local function selected(page)
         local app=Atlas.apps[page.player or 0]
         if app and type(getPlayerLoot)=="function" and page==getPlayerLoot(app.playerNum) and page.inventoryPane then
@@ -39,27 +40,47 @@ local function installObservers()
     end
     observeMethod(ISInventoryPage,"onBackpackClick",selected)
     observeMethod(ISInventoryPage,"onJoypadDown",selected)
-    Atlas.transferDetach=TransferObserver.install(function(playerNum) return Atlas.apps[playerNum] end)
+    Atlas.transferDetach,Atlas.transferForget=TransferObserver.install(function(playerNum) return Atlas.apps[playerNum] end)
+end
+
+local function closeSlot(playerNum)
+    local app=Atlas.apps[playerNum]
+    if not app then return end
+    if Atlas.transferForget then Atlas.transferForget(playerNum) end
+    local detach=Atlas.detachers[playerNum]
+    if detach then pcall(detach) end
+    app:shutdown()
+    app.actor=nil
+    Atlas.apps[playerNum]=nil; Atlas.detachers[playerNum]=nil
 end
 
 local function start(playerNum,globalOverride)
     playerNum=playerNum or 0
-    if Atlas.apps[playerNum] then return Atlas.apps[playerNum] end
+    local previous=Atlas.apps[playerNum]
+    if previous then
+        local character,quality=previous.bridge:characterIdentity()
+        if previous.running and previous.actor==previous.bridge:player() and previous.scope.character==character
+            and previous.scope.characterIdentityQuality==quality then return previous end
+        closeSlot(playerNum)
+    end
     local bridge=Bridge.new(playerNum)
-    if not bridge:player() then return nil end
+    if not bridge:player() then bridge:shutdown(); return nil end
     bridge:advance()
     local io=bridge:storageIO()
     local globals,globalFailure=Storage.new(io,{id="global"})
     if not globals then error(globalFailure) end
-    local prefs=globals:load("settings")
-    local globalValues=globalOverride or prefs and prefs.values or {}
-    local scope=bridge:scope(globalValues["privacy.profile"])
-    local storage,failure=Storage.new(io,scope)
+    local prefs,prefsStatus=globals:load("settings")
+    local globalRecovery=prefsStatus and prefsStatus.readOnly and {value=prefs,status=prefsStatus} or nil
+    local globalValues=not globalRecovery and (globalOverride or prefs and prefs.values) or {}
+    local effectiveGlobal=Settings.resolve(globalValues)
+    local scope=bridge:scope(effectiveGlobal["privacy.profile"])
+    local storage,failure=Storage.new(io,scope.storageIdentity or scope)
     if not storage then error(failure) end
     local publicStore,publicFailure=Storage.new(io,{id="dataset:"..bridge.build..":"..scope.maps..":"..scope.mods})
     if not publicStore then error(publicFailure) end
-    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues})
+    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues,globalRecovery=globalRecovery})
     app.playerNum=playerNum
+    app.actor=bridge:player()
     Atlas.apps[playerNum]=app
     Atlas.detachers[playerNum]=UI.install(app)
     installObservers()
@@ -70,7 +91,7 @@ end
 function Atlas.getApp(playerNum) return Atlas.apps[playerNum or 0] end
 
 function Atlas.open(playerNum)
-    local app=Atlas.apps[playerNum or 0] or start(playerNum)
+    local app=start(playerNum)
     if app then return UI.open(app) end
     return false
 end
@@ -83,18 +104,18 @@ function Atlas.diagnostics(playerNum)
 end
 
 local function shutdown()
-    for playerNum,app in pairs(Atlas.apps) do
-        local detach=Atlas.detachers[playerNum]
-        if detach then pcall(detach) end
-        local ok,failure=pcall(function() app:shutdown() end)
+    for playerNum in pairs(Atlas.apps) do
+        local ok,failure=pcall(closeSlot,playerNum)
         if not ok then print("KnoxAtlas shutdown: "..tostring(failure)) end
     end
     Atlas.apps={}; Atlas.detachers={}; Atlas.pending={}
+    Atlas.sessionSynchronized=false
     for _,record in ipairs(observers) do
         if record.owner[record.name]==record.wrapper then record.owner[record.name]=record.original end
     end
     observers={}
     if Atlas.transferDetach then Atlas.transferDetach(); Atlas.transferDetach=nil end
+    Atlas.transferForget=nil
 end
 
 if type(ISServerDisconnectUI_OnServerDisconnectUI)~="function" then require "ISUI/ISServerDisconnectUI" end
@@ -107,8 +128,8 @@ end
 local function tick()
     for playerNum in pairs(Atlas.pending) do
         local ok,failure=pcall(start,playerNum)
-        if ok then Atlas.pending[playerNum]=nil
-        elseif Atlas.errors[playerNum]~=tostring(failure) then
+        if ok and failure then Atlas.pending[playerNum]=nil
+        elseif not ok and Atlas.errors[playerNum]~=tostring(failure) then
             Atlas.errors[playerNum]=tostring(failure); print("KnoxAtlas initialization: "..tostring(failure))
         end
     end
@@ -116,10 +137,7 @@ local function tick()
         if app.profileChangeRequested then
             local values=App.copy(app.prefs.global)
             values["privacy.profile"]=app.settings["privacy.profile"]
-            local detach=Atlas.detachers[playerNum]
-            if detach then detach() end
-            app:shutdown()
-            Atlas.apps[playerNum]=nil; Atlas.detachers[playerNum]=nil
+            closeSlot(playerNum)
             local ok,replacement=pcall(start,playerNum,values)
             if not ok then Atlas.errors[playerNum]=tostring(replacement); Atlas.pending[playerNum]=true end
         else
@@ -134,6 +152,12 @@ end
 Events.OnCreatePlayer.Add(function(playerNum) Atlas.pending[playerNum or 0]=true end)
 Events.OnConnected.Add(function() Atlas.sessionSynchronized=true end)
 Events.OnGameStart.Add(function() Atlas.pending[0]=true end)
+local function containerLocationChanged(object,reason)
+    for _,app in pairs(Atlas.apps) do app.bridge:containerLocationChanged(object,reason) end
+end
+if Events.OnObjectAboutToBeRemoved then Events.OnObjectAboutToBeRemoved.Add(function(object) containerLocationChanged(object,"observed_object_removal") end) end
+if Events.OnObjectAdded then Events.OnObjectAdded.Add(function(object) containerLocationChanged(object,"observed_object_addition") end) end
+if Events.LoadGridsquare then Events.LoadGridsquare.Add(function(square) containerLocationChanged(square,"loaded_tile_continuity_changed") end) end
 local tickEvent=Events.OnTickEvenPaused or Events.OnTick
 tickEvent.Add(tick)
 Events.OnMainMenuEnter.Add(shutdown)

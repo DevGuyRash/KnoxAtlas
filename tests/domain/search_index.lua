@@ -87,7 +87,7 @@ check("every public text source and fuzzy edit retains hand-calculated matches",
         {"item:a", "item:b", "item:d", "item:f", "item:g", "item:h", "item:i", "item:j", "item:k", "item:l", "item:n"})
     ids(equivalent(snapshot, 'PHRASE("ammer")', {fuzzy = true}).entityIds,
         {"item:a", "item:d", "item:f", "item:g", "item:h", "item:i", "item:j", "item:k", "item:l", "item:n"})
-    assert(result.prefilter and result.prefilter.candidates < #snapshot.ids)
+    assert(result.prefilter and result.prefilter.candidates < Catalog.count(snapshot))
 end)
 
 check("short terms preserve edits with no shared character", function()
@@ -327,7 +327,7 @@ check("catalog and query jobs resume within an expired shared frame budget", fun
     local build = Catalog.buildJob({{sourceId = "deadline", records = records}})
     equal(build.step(65536, expired).done, false)
     local snapshot = finish(build)
-    equal(#snapshot.ids, 100)
+    equal(Catalog.count(snapshot), 100)
     local job = Query.searchJob(snapshot, assert(Query.parse("hammer")))
     local update = job.step(65536, expired)
     equal(update.done, false); equal(update.result.operations, 1)

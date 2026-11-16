@@ -42,7 +42,7 @@ local craft={getScriptObjectFullType=function() return "Base.Sew" end,getName=fu
         getPossibleResultItems=function() return list({result}) end,getAmount=function() return 1 end,getMaxAmount=function() return 1 end}}) end}
 local function building(label,id,x)
     local room={getName=function() return label end,getX=function() return x+1 end,getY=function() return 201 end,
-        getW=function() return 8 end,getH=function() return 8 end,getZ=function() return 0 end,getIDString=function() return id.."Room" end}
+        getW=function() return 8 end,getH=function() return 8 end,getZ=function() return 0 end,getIDString=function() return tostring(tonumber(id)+1) end}
     return {getIDString=function() return id end,getX=function() return x end,getY=function() return 200 end,
         getW=function() return 10 end,getH=function() return 10 end,getRooms=function() return list({room}) end}
 end
@@ -61,7 +61,7 @@ getScriptManager=function() return {getAllItems=function() return list(definitio
     getAllVehicleScripts=function() return list({}) end,getAllRecipes=function() return list({legacy}) end,
     getAllCraftRecipes=function() return list({craft}) end} end
 getWorld=function() return {getMetaGrid=function() return {getBuildings=function()
-    return list({building("policelibrary","Library",100),building("kitchen","Kitchen",300)}) end} end} end
+    return list({building("policelibrary","100",100),building("kitchen","300",300)}) end} end} end
 
 local callbackCalls=0
 local function forbidden() callbackCalls=callbackCalls+1; error("Discovery must not execute callbacks") end
@@ -83,7 +83,7 @@ assert(partition.coverage.zones.state=="unavailable")
 assert(partition.coverage.recipeRelations.count==5)
 assert(partition.coverage.recipeRelations.unsupportedResources==1)
 local snapshot=run(Catalog.buildJob({partition}))
-assert(snapshot.entitiesById["recipe:legacy:Base.Sew"] and snapshot.entitiesById["recipe:craft:Base.Sew"],"Recipe formats with identical names retain separate identities")
+assert(Catalog.resolve(snapshot,"recipe:legacy:Base.Sew") and Catalog.resolve(snapshot,"recipe:craft:Base.Sew"),"Recipe formats with identical names retain separate identities")
 assert(snapshot.coverage.unresolvedRelations==0,"All emitted endpoints must exist")
 local function search(expression)
     local ast,failure=Query.parse(expression)
@@ -91,7 +91,7 @@ local function search(expression)
     return run(Query.searchJob(snapshot,ast,{kind="entity"}))
 end
 local candidates=search('ALL(id = "item:Base.Book_Legal" AND evidence = possible_source) WITHIN building')
-assert(#candidates.entityIds==1 and candidates.entityIds[1]:match(":Library$"),"Police legal books have one possible mapped library, not every building")
+assert(#candidates.entityIds==1 and candidates.entityIds[1]:match(":100$"),"Police legal books have one possible mapped library, not every building")
 assert(candidates.rows[1].point.x==105 and candidates.rows[1].point.y==205)
 local plainBook=search('id = "item:Base.Book_Legal"')
 assert(#plainBook.rows==1 and #plainBook.rows[1].locations==1,"Plain item search resolves the compact native source graph")
@@ -116,7 +116,7 @@ assert(#search('ALL(id = "item:Base.Hat_RagBandana") WITHIN building').entityIds
 assert(#search('ALL(id = "item:Addon.ForeignNeedle") WITHIN building').entityIds==1,"Unqualified items use the native resolver rather than an assumed Base module")
 assert(#search('ALL(id = "item:Base.ObsoleteBook") WITHIN building').entityIds==0,"Obsolete definitions remain searchable without claiming native loot eligibility")
 local roles={}
-for _,edge in ipairs(partition.relations) do
+for edge in Catalog.sourceRelations(partition) do
     if edge.to=="recipe:legacy:Base.Sew" or edge.to=="recipe:craft:Base.Sew" then
         roles[edge.kind]=(roles[edge.kind] or 0)+1
         assert(edge.claim.evidence=="definition")
@@ -128,11 +128,11 @@ for _,edge in ipairs(partition.relations) do
 end
 assert(roles.tool_for==1 and roles.ingredient_for==1 and roles.produced_by==3,"Nested create-to outputs are indexed once even if native IO references repeat")
 local second=run(bridge:catalogJob())
-assert(#partition.records==#second.records and #partition.relations==#second.relations,"Repeated discovery does not append duplicates")
+assert(Catalog.sourceRecordCount(partition)==Catalog.sourceRecordCount(second) and Catalog.sourceRelationCount(partition)==Catalog.sourceRelationCount(second),"Repeated discovery does not append duplicates")
 SuburbsDistributions,ProceduralDistributions=nil,nil
 local missing=run(bridge:catalogJob())
 assert(missing.coverage.distributions.state=="unavailable")
-for _,edge in ipairs(missing.relations) do assert(edge.kind~="possible_source","Absent runtime distributions cannot be filled by guesses") end
+for edge in Catalog.sourceRelations(missing) do assert(edge.kind~="possible_source","Absent runtime distributions cannot be filled by guesses") end
 local canceled=bridge:catalogJob()
 canceled.step(1)
 canceled.cancel()

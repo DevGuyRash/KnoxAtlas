@@ -1,5 +1,7 @@
 # KnoxAtlas qualification status
 
+The [current PRD completion work](prd-completion-work.md) records the newer compact catalog, selection, source, observation, settings, controller, ordinary singleplayer, and two-client multiplayer work. It also records the latest failures and repairs. The earlier compatibility and historical results below retain their original artifact scope. Their missing-feature lists are not an inventory of the current implementation.
+
 KnoxAtlas is a standalone client-only development build with a playable native interface. The current compatibility target is Project Zomboid 42.22.2 Stable. Clean installed-engine checks and a bounded converted-save singleplayer pass use a separate installation. A fresh ordinary multiplayer client also passed its bounded dedicated-server compatibility lane. Historical Linux 42.21 checks reach multiplayer iteration 14 and singleplayer iteration 12 on 2026-11-09. The complete product specification remains unqualified for release. The passes below apply to the named workflows and environments.
 
 The user's [approved scope](approved-scope.md) allows normal multiplayer server activation and local Workshop snapshots. The original [PRD](../PRD.md) remains unchanged. Its absent-server activation experiment failed, and general native HTTPS remained unavailable. The approved replacements do not change those historical outcomes. Executable code lives only in client Lua. The shared directory contains translation data. KnoxAtlas has no LuaBuddy dependency.
