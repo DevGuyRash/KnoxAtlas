@@ -139,6 +139,7 @@ local function world(options)
     local bridge=options.bridge or bridgeFixture(options.records, options.profile)
     local storage=store(ioFixture, bridge:scope(options.global and options.global["privacy.profile"]))
     local app=App.new(bridge, storage, {global=options.global or {}, globalStore=options.globalStore,publicStore=options.publicStore})
+    action(app,{type="searchVisibility",visible=true})
     settle(app)
     return {app=app, bridge=bridge, io=ioFixture, storage=storage}
 end
@@ -202,6 +203,30 @@ local function visibleInspection(state, id, item)
         inspectionId=id,sync="verified",settled=true,counts={[item]=1}}
 end
 
+test("Hidden Atlas waits for search demand and closing always cancels requested work",function()
+    local io=fixtureIO();local bridge=bridgeFixture()
+    local app=App.new(bridge,store(io,bridge:scope()),{})
+    settle(app)
+    assert(app.catalog.entitiesById["item:Tool.Tool"] and app.lastValidResults==nil)
+    equal(app.searchPending,false)
+    action(app,{type="query",text="Tool definition"});settle(app)
+    equal(app.results.total,1)
+    action(app,{type="addWaypoint",name="Other",point=point(40)});settle(app)
+    equal(app.results.catalogSignature,app.catalog.signature,"an explicitly requested query remains subscribed")
+    action(app,{type="searchVisibility",visible=false})
+    action(app,{type="addWaypoint",name="Tool definition depot",point=point(50)});settle(app)
+    equal(app.results.total,1);assert(app.results.catalogSignature~=app.catalog.signature)
+    equal(queued(app:view(),"search"),false)
+    action(app,{type="searchVisibility",visible=true});settle(app)
+    equal(app.results.total,2);equal(app.results.catalogSignature,app.catalog.signature)
+    action(app,{type="query",text=""});assert(app.searchPending)
+    app.erasingProfile=true
+    action(app,{type="searchVisibility",visible=false})
+    equal(app.searchPending,false);equal(queued(app:view(),"search"),false)
+    equal(app.searchVisible,false);equal(app.searchRequested,false)
+    app.erasingProfile=false
+end)
+
 test("Show on map displays only requested IDs without selecting or starting a trip", function()
     local state=world()
     action(state.app,{type="showSelection",ids={"place:clinic"}})
@@ -244,6 +269,33 @@ test("Select page and select all matching keep distinct counts and snapshots", f
     local view=state.app:view()
     equal(view.selection.count,15); equal(view.selection.querySnapshot.matchedCount,15)
     assert(type(view.selection.querySnapshot.catalogSignature)=="string")
+end)
+
+test("Result pages keep full matching counts and off-page selection snapshot details",function()
+    local records={}
+    for index=1,15 do records[index]=entity(string.format("place:paged-%02d",index),"Paged "..index,index,"placement") end
+    local state=world({records=records,global={["search.pageSize"]=10}})
+    action(state.app,{type="query",text="kind = place"});settle(state.app)
+    local result=state.app.results
+    equal(result.total,15);equal(#result.entityIds,15);equal(#result.rows,10)
+    equal(result.page,1);equal(result.pageCount,2);equal(result.facets.kind.values.place,15)
+    action(state.app,{type="selectAll"});settle(state.app)
+    equal(state.app:view().selection.count,15)
+    local snapshot=state.app.selectionSnapshot.catalogSignature
+    action(state.app,{type="inspect",id="place:paged-15"});settle(state.app)
+    equal(state.app.inspector.entity.locations[1].x,15);assert(#state.app.inspector.matchedBy>0)
+    action(state.app,{type="queryPage",page=2})
+    equal(state.app:view().results.pagePending,true)
+    rejected(state.app,{type="selectPage"})
+    settle(state.app)
+    equal(result.page,2);equal(#result.rows,5);equal(result.rows[1].id,"place:paged-11")
+    equal(result.total,15);equal(result.facets.kind.values.place,15)
+    equal(state.app.selectionSnapshot.catalogSignature,snapshot)
+    action(state.app,{type="queryPage",page=1})
+    action(state.app,{type="query",text="Paged 1"});settle(state.app)
+    assert(state.app.results~=result);equal(state.app.results.page,1)
+    equal(state.app:view().selection.count,15)
+    equal(state.app.scheduler.failed,0)
 end)
 
 test("Refresh retains selected coordinates and evidence from the selection snapshot", function()
@@ -347,6 +399,8 @@ test("Save and Save as keep independent named intent while autosave recovers a d
     flush(state)
     local restored=withRoads(world({io=state.io}))
     equal(restored.app:view().plan.id,alternateId); equal(restored.app:view().plan.stops[1].label,"Unfinished draft")
+    equal(restored.app:view().plan.dirty,true,"Recovering a working edit preserves replacement protection")
+    rejected(restored.app,{type="loadPlan",planId=savedId})
     equal(findPlan(restored.app:view(),alternateId).stops[1].label,"Draft label")
     equal(findPlan(restored.app:view(),savedId).name,"Supply run"); equal(restored.app:view().execution,nil)
 end)
@@ -362,7 +416,7 @@ test("Load protects an unsaved draft and previews before an explicit Apply", fun
     local view=state.app:view()
     equal(view.plan.stops[1].label,"Unsaved stop"); equal(view.preview.plan.stops[1].label,"Depot"); equal(view.execution,nil)
     action(state.app,{type="cancelPreview"}); equal(state.app:view().plan.stops[1].label,"Unsaved stop")
-    action(state.app,{type="loadPlan",planId=plan.id,discardDraft=true})
+    action(state.app,{type="loadPlan",planId=plan.id,discardDraft=true}); settle(state.app)
     action(state.app,{type="applyPreview",previewId=state.app:view().preview.id}); settle(state.app)
     equal(state.app:view().plan.stops[1].label,"Depot"); equal(state.app:view().execution,nil)
 end)
@@ -434,6 +488,7 @@ test("A plan import validates stages and cancels without replacing the draft", f
     equal(state.app:view().importPreview,nil); equal(state.app:view().plan.id,plan.id)
     action(state.app,{type="import",kind="plan",text=text})
     action(state.app,{type="import",kind="plan",apply=true}); settle(state.app)
+    action(state.app,{type="applyPreview",previewId=state.app.preview.id})
     assert(state.app:view().plan.id~=plan.id); equal(#state.app:view().plan.stops,2); equal(state.app:view().execution,nil)
 end)
 
@@ -444,6 +499,147 @@ test("Future schema and invalid settings imports cannot mutate current state", f
     equal(state.app:view().importPreview,nil); equal(state.app:view().plan.id,plan.id)
     rejected(state.app,{type="import",kind="settings",text='{"schema":1,"values":{"route.maxStops":0}}'})
     equal(state.app:view().settings.values["route.maxStops"],100); equal(state.app:view().plan.id,plan.id)
+end)
+
+test("Malformed waypoint batches reject every row before changing private data or the draft",function()
+    local state=withRoads(world())
+    local plan=createPlan(state)
+    action(state.app,{type="addWaypoint",name="Original camp",point=point(35)})
+    local original=assert(Json.encode(state.app:view().waypoints))
+    local valid={id="waypoint:foreign",name="Imported camp",point=point(50),note="A note",tags={"supply"},collection="Camps",visible=true}
+    local invalid={7,Json.null,Json.array(),{name="Missing coordinates"}}
+    for _,change in ipairs({{id=7},{name=false},{name=string.rep("n",257)},{note=7},{note=string.rep("n",4097)},
+        {collection={}},{collection=string.rep("f",257)},{visible="yes"},{tags="supply"},{tags={supply=true}},
+        {tags={"valid",false}},{tags={string.rep("t",257)}},{point={x=50,y=0}},{point={x=50,y=0,z=0.5}},
+        {point={x=50,y=0,z=-33}},{point={x=50,y=0,z=65}},{point={x=10000001,y=0,z=0}},
+        {point={x=50,y=-10000001,z=0}},{point={x=50,y=0,z=0,mapId=7}},
+        {point={x=50,y=0,z=0,mapId="other-map"}}}) do
+        local row=copy(valid); row.id="waypoint:invalid"
+        for key,value in pairs(change) do row[key]=value end
+        invalid[#invalid+1]=row
+    end
+    local tooManyTags=copy(valid); tooManyTags.id="waypoint:too-many-tags"; tooManyTags.tags={}
+    for _=1,65 do tooManyTags.tags[#tooManyTags.tags+1]="supply" end
+    invalid[#invalid+1]=tooManyTags
+    for _,row in ipairs(invalid) do
+        rejected(state.app,{type="import",kind="waypoints",text=assert(Json.encode({schema=1,kind="waypoints",records=Json.array({valid,row})}))})
+        equal(assert(Json.encode(state.app:view().waypoints)),original,"A failed batch preserves every waypoint")
+        equal(state.app:view().plan.id,plan.id); equal(state.app:view().importPreview,nil)
+    end
+    for _,text in ipairs({'{"schema":1,"records":{"1":{}}}',
+        '{"schema":1,"kind":"settings","records":[]}','{"schema":1,"records":[{"name":"Infinity","point":{"x":1e309,"y":0,"z":0}}]}',
+        'os.execute("untrusted input")'}) do
+        rejected(state.app,{type="import",kind="waypoints",text=text})
+    end
+    rejected(state.app,{type="import",kind="waypoints",text=assert(Json.encode({schema=1,records={valid,valid}}))})
+    equal(assert(Json.encode(state.app:view().waypoints)),original); equal(state.app:view().plan.id,plan.id)
+    action(state.app,{type="query",text="Original camp"}); settle(state.app)
+    equal(state.app:view().results.total,1); equal(state.app.scheduler.failed,0)
+end)
+
+test("Waypoint import previews isolate validated data and activate fresh private claims only on apply",function()
+    local state=withRoads(world())
+    local plan=createPlan(state)
+    action(state.app,{type="addWaypoint",name="Existing camp",point=point(35)})
+    local existingId=state.app:view().waypoints[1].id
+    local row={id="waypoint:foreign",kind="container",name="Imported camp",note="Keep this note",tags={"supply"},
+        collection="Personal camps",visible=false,point={x=50,y=25,z=-32,mapId="fixture-map"},scope={id="foreign-profile"},
+        properties={memoryId="foreign-memory",state="empty"},execution={status="active"},
+        claims={{id="foreign-claim",sourceId="local_game",lineageId="foreign-profile",evidence="observation",point=point(90)}}}
+    local text=assert(Json.encode({schema=1,kind="waypoints",records={row}}))
+    action(state.app,{type="import",kind="waypoints",text=text})
+    equal(#state.app:view().waypoints,1); equal(state.app:view().plan.id,plan.id)
+    action(state.app,{type="import",cancel=true})
+    rejected(state.app,{type="import",kind="waypoints",apply=true})
+    equal(#state.app:view().waypoints,1); equal(state.app:view().plan.id,plan.id)
+    action(state.app,{type="import",kind="waypoints",text=text})
+    local preview=state.app:view().importPreview
+    preview.value={records={false}}
+    action(state.app,{type="import",kind="waypoints",apply=true}); settle(state.app)
+    equal(#state.app:view().waypoints,2); equal(state.app:view().plan.id,plan.id)
+    local imported=state.app:view().waypoints[2]
+    assert(imported.id~=row.id and imported.id~=existingId and imported.id:find("waypoint:",1,true)==1)
+    equal(imported.kind,"waypoint"); equal(imported.name,"Imported camp"); equal(imported.note,"Keep this note")
+    equal(imported.tags[1],"supply"); equal(imported.collection,"Personal camps"); equal(imported.visible,false)
+    equal(imported.point.x,50); equal(imported.point.y,25); equal(imported.point.z,-32); equal(imported.point.mapId,"fixture-map")
+    equal(#imported.claims,1); equal(imported.claims[1].id,imported.id..":annotation")
+    equal(imported.claims[1].sourceId,"knoxatlas:private"); equal(imported.claims[1].lineageId,state.app.scope.id)
+    equal(imported.claims[1].evidence,"annotation"); equal(imported.claims[1].certainty,"user_annotation")
+    equal(imported.claims[1].point.x,50); equal(imported.claims[1].point.z,-32)
+    equal(imported.properties.memoryId,nil); equal(imported.scope,nil); equal(imported.execution,nil)
+    rejected(state.app,{type="import",kind="waypoints",apply=true})
+    flush(state)
+    local restored=world({io=state.io})
+    equal(#restored.app:view().waypoints,2)
+    equal(restored.app:view().waypoints[2].id,imported.id); equal(restored.app:view().waypoints[2].claims[1].id,imported.id..":annotation")
+    action(restored.app,{type="query",text="Imported camp"}); settle(restored.app)
+    equal(restored.app:view().results.total,1); equal(restored.app.scheduler.failed,0)
+end)
+
+test("Legacy empty waypoint lists and tags import with fresh identities after restart",function()
+    local state=world()
+    action(state.app,{type="import",kind="waypoints",text='{"schema":1,"records":{}}'})
+    action(state.app,{type="import",kind="waypoints",apply=true})
+    equal(#state.app:view().waypoints,0)
+    local text='{"schema":1,"records":[{"name":"Legacy camp","point":{"x":50,"y":0,"z":64},"tags":{}}]}'
+    action(state.app,{type="import",kind="waypoints",text=text})
+    action(state.app,{type="import",kind="waypoints",apply=true})
+    local first=state.app:view().waypoints[1]
+    equal(#first.tags,0); equal(first.point.z,64)
+    flush(state)
+    local restored=world({io=state.io})
+    action(restored.app,{type="import",kind="waypoints",text=text})
+    action(restored.app,{type="import",kind="waypoints",apply=true}); settle(restored.app)
+    local second=restored.app:view().waypoints[2]
+    assert(second.id~=first.id and second.claims[1].id~=first.claims[1].id,"A later import cannot reuse a saved identity")
+    equal(second.claims[1].lineageId,restored.app.scope.id)
+    action(restored.app,{type="export",kind="waypoints"})
+    local exported=assert(Json.decode(restored.app:view().exportText))
+    assert(Json.isArray(exported.records[2].tags),"A normalized legacy tag list exports as an array")
+end)
+
+test("Empty waypoint exports round trip and combined capacity is checked again at apply",function()
+    local state=world()
+    action(state.app,{type="export",kind="waypoints"})
+    local text=state.app:view().exportText
+    assert(Json.isArray(assert(Json.decode(text)).records),"An empty waypoint export remains a list")
+    action(state.app,{type="import",kind="waypoints",text=text})
+    action(state.app,{type="import",kind="waypoints",apply=true})
+    equal(#state.app:view().waypoints,0)
+    local row={name="Capacity camp",point=point(50)}
+    local records=Json.array()
+    for _=1,10001 do records[#records+1]=row end
+    action(state.app,{type="import",kind="waypoints",text=assert(Json.encode({schema=1,records=records}))})
+    settle(state.app); equal(state.app.importPreview.status,"error")
+    equal(#state.app:view().waypoints,0)
+    table.remove(records); table.remove(records)
+    action(state.app,{type="import",kind="waypoints",text=assert(Json.encode({schema=1,records=records}))})
+    settle(state.app); equal(state.app.importPreview.status,"ready")
+    action(state.app,{type="import",kind="waypoints",apply=true})
+    settle(state.app); equal(#state.app:view().waypoints,9999)
+    action(state.app,{type="import",kind="waypoints",text=assert(Json.encode({schema=1,records={row}}))})
+    action(state.app,{type="addWaypoint",name="Last available camp",point=point(55)})
+    local original=state.app:view().waypoints
+    rejected(state.app,{type="import",kind="waypoints",apply=true})
+    equal(state.app:view().waypoints,original); equal(#state.app:view().waypoints,10000)
+    rejected(state.app,{type="addWaypoint",name="Beyond capacity",point=point(60)})
+    equal(state.app:view().waypoints,original); equal(#state.app:view().waypoints,10000)
+    action(state.app,{type="import",cancel=true})
+    state.app:shutdown()
+end)
+
+test("Settings and private waypoint exports honor the profile redaction choice",function()
+    local state=world({global={["privacy.profile"]="private-profile-name"}})
+    action(state.app,{type="addWaypoint",name="Private camp",point=point(50)})
+    action(state.app,{type="export",kind="settings"})
+    local redacted=assert(Json.decode(state.app:view().exportText))
+    equal(redacted.values["privacy.profile"],nil); equal(redacted.values["route.maxStops"],100)
+    action(state.app,{type="export",kind="settings",redaction={profile=false}})
+    equal(assert(Json.decode(state.app:view().exportText)).values["privacy.profile"],"private-profile-name")
+    action(state.app,{type="export",kind="waypoints"})
+    equal(assert(Json.decode(state.app:view().exportText)).records[1].claims[1].lineageId,nil)
+    action(state.app,{type="export",kind="waypoints",redaction={profile=false}})
+    equal(assert(Json.decode(state.app:view().exportText)).records[1].claims[1].lineageId,state.app.scope.id)
 end)
 
 test("Trip restart resumes persisted progress while a new trip resets only execution", function()
@@ -460,7 +656,7 @@ test("Trip restart resumes persisted progress while a new trip resets only execu
     action(restored.app,{type="resumeTrip"})
     assert(restored.app:view().execution.skipped[plan.stops[1].id]); assert(restored.app:view().execution.objectives[plan.stops[1].id])
     action(restored.app,{type="startTrip",mode="new"})
-    local view=restored.app:view()
+    local view=settle(restored.app)
     assert(view.execution.id~=executionId); equal(view.execution.skipped[plan.stops[1].id],nil); equal(view.execution.objectives[plan.stops[1].id],nil)
     equal(findPlan(view,plan.id).stops[1].targetId,"place:depot"); equal(#view.plan.stops,2)
 end)
@@ -724,12 +920,13 @@ for _,clearKind in ipairs({"createPlan","loadPlan","import"}) do
             if clearKind=="createPlan" then
                 action(state.app,{type="createPlan",ids={"place:clinic"},origin={mode="current"}})
             elseif clearKind=="loadPlan" then
-                action(state.app,{type="loadPlan",planId=state.app.library[1].id,settings="saved"})
+                action(state.app,{type="loadPlan",planId=state.app.library[1].id,settings="saved"}); settle(state.app)
                 action(state.app,{type="applyPreview",previewId=state.app.preview.id})
             else
                 action(state.app,{type="export",kind="plan",target="draft"})
                 action(state.app,{type="import",kind="plan",text=state.app:view().exportText})
-                action(state.app,{type="import",kind="plan",apply=true})
+                action(state.app,{type="import",kind="plan",apply=true}); settle(state.app)
+                action(state.app,{type="applyPreview",previewId=state.app.preview.id})
             end
             equal(state.app:view().execution,nil,"The user action stops navigation before another tick")
             state.app:shutdown()
@@ -775,7 +972,7 @@ test("Saved vehicle preferences govern loaded route calculations",function()
     state.bridge.vehicleProfile=function() return {id="manual-wide",definition="wide-manual",minWidth=20} end
     action(state.app,{type="setSetting",key="vehicle.manualProfile",value="Wide",scope="world"})
     action(state.app,{type="setSetting",key="vehicle.autoDetect",value=false,scope="world"})
-    action(state.app,{type="loadPlan",planId=state.app.library[1].id,settings="saved"})
+    action(state.app,{type="loadPlan",planId=state.app.library[1].id,settings="saved"}); settle(state.app)
     action(state.app,{type="applyPreview",previewId=state.app.preview.id}); settle(state.app)
     equal(state.app.plan.settings["vehicle.autoDetect"],true)
     equal(state.app:context().vehicle,nil)
@@ -1043,7 +1240,7 @@ end)
 test("A new private waypoint appears on the map before its background catalog publishes",function()
     local state=world()
     local view=action(state.app,{type="addWaypoint",name="Immediate camp",point=point(35)})
-    equal(queued(view,"catalog-private"),true,"The private catalog update must still be pending")
+    equal(state.app.catalog.entitiesById[view.map.markers[1].id],nil,"The authored marker appears before its background catalog publication")
     equal(#view.map.markers,1); equal(view.map.markers[1].label,"Immediate camp")
     equal(view.map.markers[1].point.x,35); equal(view.map.markers[1].point.mapId,"fixture-map")
     equal(view.map.markers[1].evidence,"annotation"); equal(view.selection.count,0); equal(view.execution,nil)
@@ -1269,6 +1466,7 @@ test("Forgetting fences late private public composition and search publications"
     local oldPrivate=state.app.catalogLanes.private.ready
     local oldPublic=state.app.catalogLanes.public.ready
     action(state.app,{type="editWaypoint",id=state.app.waypoints[1].id,name="Secret pending camp",point=point(40)})
+    untilView(state.app,function(view) return queued(view,"catalog-private") end,"pending private index after snapshot preparation")
     local latePrivate
     for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="catalog-private" then latePrivate=entry.completed end end
     assert(latePrivate)
@@ -1343,6 +1541,7 @@ test("Rebuild during initial native indexing settles its replacement and keeps e
                     records={entity("item:early","Early replacement definition")},relations={},coverage={}})
                 return {done=false,progress=0.5}
             end
+            if not self.finishReplacement then return {done=false,progress=0.5} end
             return {done=true,result={sourceId="local_game",signature="replacement-complete",manifest={sourceClass="local"},
                 records=defaultRecords(),relations={},coverage={}}}
         end}
@@ -1356,6 +1555,7 @@ test("Rebuild during initial native indexing settles its replacement and keeps e
     equal(app.nativePending,true)
     untilView(app,function() return app.partitions.local_game and app.partitions.local_game.records[1].id=="item:early" end,"replacement early definitions")
     equal(app.nativePending,true)
+    bridge.finishReplacement=true
     settle(app)
     oldCompletion(nil,"cancelled original job")
     action(app,{type="query",text="Tool definition"}); settle(app)
@@ -1841,6 +2041,789 @@ test("Native exit callbacks drain queued state before Lua reset and preserve the
     require=nativeRequire
     Events=previousEvents; KnoxAtlas=previousAtlas; ISServerDisconnectUI_OnServerDisconnectUI=previousDisconnect; getPlayer=previousPlayer
     assert(ok,failure)
+end)
+
+test("Road chip edits preserve identity through preview apply save and restart",function()
+    local state=withRoads(world())
+    local original=createPlan(state)
+    action(state.app,{type="editPlan",edit={type="addRoad",choice={id="chosen-section",fromStopId="origin",toStopId=original.stops[1].id,
+        mode="must",direction="forward",anchor={entry=point(5),exit=point(10)}}}})
+    settle(state.app)
+    action(state.app,{type="previewEdit",edit={type="updateRoad",choice={id="chosen-section",fromStopId="origin",toStopId=original.stops[1].id,
+        mode="prefer",direction="either",anchor={entry=point(5),exit=point(15)}}}})
+    local view=settle(state.app)
+    equal(view.preview.status,"ready"); equal(#state.app.plan.roads,1); equal(state.app.plan.roads[1].mode,"must")
+    action(state.app,{type="applyPreview",previewId=view.preview.id})
+    equal(#state.app.plan.roads,1); equal(state.app.plan.roads[1].id,"chosen-section")
+    equal(state.app.plan.roads[1].mode,"prefer"); equal(state.app.plan.roads[1].anchor.exit.x,15)
+    local revision=state.app.plan.revision
+    rejected(state.app,{type="editPlan",edit={type="updateRoad",roadId="chosen-section",changes={id="replacement"}}})
+    rejected(state.app,{type="editPlan",edit={type="updateRoad",roadId="chosen-section",changes={fromStopId=original.stops[2].id}}})
+    equal(state.app.plan.revision,revision); equal(#state.app.plan.roads,1)
+    action(state.app,{type="savePlan",name="Road choice"}); flush(state)
+    local restored=world({io=state.io})
+    equal(#restored.app.plan.roads,1); equal(restored.app.plan.roads[1].id,"chosen-section")
+    equal(restored.app.plan.roads[1].direction,"either"); equal(restored.app.plan.roads[1].mode,"prefer")
+end)
+
+test("Ordinary stop notes labels tags and dwell reuse every compatible route path",function()
+    local state=withRoads(world())
+    action(state.app,{type="createPlan",targets={{point=point(20)},{point=point(40)},{point=point(60)},{point=point(80)}}})
+    settle(state.app)
+    local exactness=state.app.calculation.exactness
+    local stop=state.app.plan.stops[2]
+    action(state.app,{type="previewEdit",edit={type="updateStop",stopId=stop.id,changes={note="Bring a bag",label="Depot entrance",tags={"supplies"},durationSeconds=25}}})
+    local view=settle(state.app); local calculation=view.preview.calculation
+    equal(view.preview.status,"ready"); equal(calculation.search.states,0); equal(#calculation.changedLegIds,0)
+    equal(calculation.plannedDwellSeconds,25); equal(calculation.legs[2].durationSeconds,25); equal(calculation.exactness,exactness)
+    for _,leg in ipairs(calculation.legs) do assert(leg.reused,"Every unaffected path must be reused") end
+    action(state.app,{type="applyPreview",previewId=view.preview.id})
+    equal(state.app.plan.stops[2].note,"Bring a bag"); equal(state.app.plan.stops[2].label,"Depot entrance")
+end)
+
+test("Moving a stop recalculates its adjacent legs and keeps unaffected geometry",function()
+    local state=withRoads(world())
+    action(state.app,{type="createPlan",targets={{point=point(20)},{point=point(40)},{point=point(60)},{point=point(80)}}})
+    settle(state.app)
+    local before=copy(state.app.calculation)
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=state.app.plan.stops[2].id,changes={target=point(45)}}})
+    settle(state.app)
+    local after=state.app.calculation
+    equal(after.feasible,true); equal(after.distanceTiles,80); equal(#after.changedLegIds,2)
+    equal(after.legs[1].reused,true); equal(after.legs[2].reused,false); equal(after.legs[3].reused,false); equal(after.legs[4].reused,true)
+    equal(assert(Json.encode(after.legs[1].geometry)),assert(Json.encode(before.legs[1].geometry)))
+    equal(assert(Json.encode(after.legs[4].geometry)),assert(Json.encode(before.legs[4].geometry)))
+    equal(after.exactness,"best_within_retained_route")
+end)
+
+test("Unscoped reorder commands reuse legs whose stable endpoint relation survives",function()
+    local state=withRoads(world())
+    action(state.app,{type="createPlan",targets={{point=point(20)},{point=point(40)},{point=point(60)},{point=point(80)}}})
+    settle(state.app)
+    action(state.app,{type="previewEdit",edit={type="moveStop",stopId=state.app.plan.stops[1].id,index=2}})
+    local view=settle(state.app); local calculation=view.preview.calculation
+    equal(view.preview.status,"ready"); equal(calculation.distanceTiles,120); equal(#calculation.changedLegIds,3)
+    equal(calculation.legs[4].reused,true); equal(calculation.legs[4].fromStopId,state.app.plan.stops[3].id)
+    action(state.app,{type="applyPreview",previewId=view.preview.id}); equal(state.app.plan.stops[1].target.x,40)
+end)
+
+test("A long reorder keeps compatible internal legs and their owning road obligations",function()
+    local state=withRoads(world())
+    action(state.app,{type="createPlan",targets={{point=point(20)},{point=point(40)},{point=point(60)},{point=point(80)},{point=point(90)},{point=point(100)}}})
+    settle(state.app)
+    local stops=copy(state.app.plan.stops)
+    action(state.app,{type="editPlan",edit={type="addRoad",choice={id="internal-section",fromStopId=stops[2].id,toStopId=stops[3].id,
+        mode="must",direction="forward",anchor={entry=point(45),exit=point(50)}}}})
+    settle(state.app)
+    action(state.app,{type="previewEdit",edit={type="moveStop",stopId=stops[1].id,index=4}})
+    local view=settle(state.app); local calculation=view.preview.calculation
+    equal(view.preview.status,"ready"); equal(calculation.distanceTiles,220); equal(#calculation.changedLegIds,3)
+    equal(calculation.legs[2].reused,true); equal(calculation.legs[3].reused,true); equal(calculation.legs[6].reused,true)
+    equal(calculation.legs[2].obligations[1].id,"internal-section")
+    equal(calculation.legs[2].fromStopId,stops[2].id); equal(calculation.legs[2].toStopId,stops[3].id)
+    equal(calculation.exactness,"best_within_retained_route")
+end)
+
+test("Optimize rejects stale completion and stale Apply under the ordinary preview context",function()
+    local changes={
+        function(state) state.bridge.vehicle={id="changed-vehicle",mass=9000} end,
+        function(state) state.app.scope.rules="revised-rules" end,
+        function(state) state.app.graph.signature="revised-graph" end,
+        function(state) action(state.app,{type="setSetting",key="map.reveal",value="full",scope="session"}) end,
+        function(state) state.app.roadInputs="revised-road-inputs" end
+    }
+    for _,change in ipairs(changes) do
+        for _,afterReady in ipairs({false,true}) do
+            local state=withRoads(world()); createPlan(state)
+            action(state.app,{type="optimize"})
+            local id=state.app.preview.id
+            if afterReady then settle(state.app); equal(state.app.preview.status,"ready") end
+            change(state)
+            if not afterReady then settle(state.app) end
+            rejected(state.app,{type="applyPreview",previewId=id})
+            equal(state.app.plan.stops[1].targetId,"place:depot")
+        end
+    end
+end)
+
+test("Undo recalculates cached intent under the current vehicle restrictions",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[1].id,changes={label="Revised"}}})
+    settle(state.app)
+    state.bridge.vehicle={id="wide-vehicle",minWidth=20}
+    action(state.app,{type="undo"}); settle(state.app)
+    equal(state.app.plan.stops[1].label,"Depot"); equal(state.app.calculation.feasible,false)
+end)
+
+test('Hostile route imports reject in staging and preserve the active plan and named library',function()
+    local state=withRoads(world())
+    local current=createPlan(state)
+    action(state.app,{type='savePlan',name='Preserved route'})
+    local before=assert(Json.encode(state.app:view().plan))
+    local library=assert(Json.encode(state.app:view().library))
+    local mutations={
+        function(value) value.blocks={{x=10,y=0,radius='closed'}} end,
+        function(value) value.blocks={hidden={x=10,y=0,radius=5}} end,
+        function(value) value.blocks={{x1=5,y1=-2,x2='15',y2=2}} end,
+        function(value) value.blocks={{points={{x=5,y=-2},{x=15,y=-2}}}} end,
+        function(value) value.settings['route.highways']='please_exclude' end,
+        function(value) value.settings.respectManualBlocks='false' end,
+        function(value) value.settings.excludedRegions={danger=1} end,
+        function(value) value.settings.weights={distance=-1} end,
+        function(value) value.settings.maxRouteStates='malformed-data' end,
+        function(value) value.vehicleProfile={minWidth='wide'} end,
+        function(value) value.stops[1].locked='true' end,
+        function(value) value.stops[1].target.z=0.5 end,
+        function(value) value.stops[1].id='' end,
+        function(value) value.stops[1].dependsOn={value.stops[2].id} end
+    }
+    for _,mutate in ipairs(mutations) do
+        local value=copy(current); mutate(value)
+        rejected(state.app,{type='import',kind='plan',text=assert(Json.encode(value))})
+        equal(state.app.importPreview,nil,'invalid plan cannot produce an import preview')
+        equal(state.app._importStaging,nil,'invalid plan cannot remain staged')
+        equal(assert(Json.encode(state.app:view().plan)),before,'rejected import keeps the active plan')
+        equal(assert(Json.encode(state.app:view().library)),library,'rejected import keeps named routes')
+    end
+    action(state.app,{type='import',kind='plan',text=assert(Json.encode(current))})
+    assert(state.app.importPreview,'a valid route must still reach explicit import review')
+    equal(assert(Json.encode(state.app:view().plan)),before,'successful staging also preserves the active plan')
+    action(state.app,{type='import',kind='plan',cancel=true})
+end)
+
+test('An imported upper-floor road remains a conflict without replacing the active draft',function()
+    local state=withRoads(world())
+    local current=createPlan(state)
+    local value=copy(current)
+    value.roads={{id='upper-floor-section',fromStopId='origin',toStopId=value.stops[1].id,
+        mode='must',direction='forward',order=1,anchor={entry={x=5,y=0,z=1},exit={x=15,y=0,z=1},tolerance=0}}}
+    action(state.app,{type='import',kind='plan',text=assert(Json.encode(value))})
+    equal(state.app:view().plan.id,current.id,'import review preserves current intent')
+    action(state.app,{type='import',kind='plan',apply=true})
+    local view=settle(state.app)
+    assert(view.preview and view.preview.calculation and not view.preview.calculation.feasible,'a ground-only fixture cannot traverse the imported upper-floor section')
+    equal(view.plan.id,current.id,'an incompatible template cannot replace the valid active draft')
+    equal(view.preview.plan.roads[1].id,'upper-floor-section','the unavailable road intent remains visible in review')
+    local reviewed=false
+    for _,conflict in ipairs(view.preview.calculation.conflicts or {}) do
+        if conflict.code=='road_needs_review' then reviewed=true end
+    end
+    assert(reviewed,'the wrong-floor road must require review instead of substituting ground geometry')
+    rejected(state.app,{type='applyPreview',previewId=view.preview.id})
+    equal(state.app.plan.id,current.id)
+end)
+
+test("Exploration membership refreshes on native no-op and Calculate while unchanged membership retains graph and paths",function()
+    local bridge=bridgeFixture(); local explored=0
+    bridge.isExplored=function(_,p) return p.y==explored end
+    bridge.mapJob=function()
+        return completedJob("local-roads",{signature="stable-native-geometry",roads={
+            {id="road:lower",sourceId="local_streets",width=10,points={point(0,0),point(100,0)}},
+            {id="road:upper",sourceId="local_streets",width=10,points={point(0,10),point(100,10)}}}})
+    end
+    local state=withRoads(world({bridge=bridge})); createPlan(state)
+    local graph,calculation=state.app.graph,state.app.calculation
+    equal(#graph.roads,1); assert(graph.roadsById["road:lower"])
+    action(state.app,{type="rebuildLocal"}); settle(state.app)
+    equal(state.app.graph,graph); equal(state.app.calculation,calculation)
+    explored=10
+    action(state.app,{type="rebuildLocal"}); settle(state.app)
+    assert(state.app.graph~=graph and state.app.graph.roadsById["road:upper"] and not state.app.graph.roadsById["road:lower"])
+    equal(#state.app.graph.roads,1,"Equal counts do not mean equal explored membership")
+    graph=state.app.graph; explored=0
+    action(state.app,{type="calculate"}); settle(state.app)
+    assert(state.app.graph~=graph and state.app.graph.roadsById["road:lower"] and not state.app.graph.roadsById["road:upper"])
+    graph,calculation=state.app.graph,state.app.calculation
+    action(state.app,{type="calculate"}); settle(state.app)
+    equal(state.app.graph,graph); equal(state.app.calculation.legs[1].signature,calculation.legs[1].signature)
+    equal(state.app.scheduler.failed,0)
+end)
+
+test("Cold exploration filtering runs inside the budgeted job",function()
+    local state=withRoads(world()); local probes=0
+    state.bridge.isExplored=function() probes=probes+1; return true end
+    state.app:buildGraph()
+    equal(probes,0,"Scheduling a graph does not synchronously walk road points")
+    local job
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="route-graph" then job=entry.job end end
+    assert(job); local result=job.step(1)
+    assert(not result.done); assert(probes<=1,"A single operation cannot filter the whole network")
+    settle(state.app); equal(state.app.scheduler.failed,0)
+end)
+
+test("Append saved stops is an explicit preview preserving draft intent and remapping every owning identity",function()
+    local state=withRoads(world()); local saved=createPlan(state)
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=saved.stops[2].id,changes={dependsOn={saved.stops[1].id}}}})
+    for i,relation in ipairs({{from="origin",to=saved.stops[1].id,a=5,b=10},{from=saved.stops[1].id,to=saved.stops[2].id,a=40,b=50}}) do
+        action(state.app,{type="editPlan",edit={type="addRoad",road={id="saved-road-"..i,mode="must",direction="forward",fromStopId=relation.from,toStopId=relation.to,
+            anchor={entry=point(relation.a),exit=point(relation.b)}}}})
+    end
+    settle(state.app); action(state.app,{type="savePlan",name="Append source"}); settle(state.app)
+    local savedId=state.app.plan.id
+    action(state.app,{type="createPlan",ids={"place:depot"},origin={mode="fixed",point=point(0)}}); settle(state.app)
+    local before=copy(state.app.plan); local draftId=before.id
+    action(state.app,{type="appendPlan",planId=savedId,preview=true})
+    equal(#state.app.plan.stops,1); equal(state.app.plan.id,draftId)
+    local preview=state.app.preview; equal(preview.kind,"append"); equal(#preview.plan.stops,3); equal(#preview.plan.roads,2)
+    equal(assert(Json.encode(preview.plan.settings)),assert(Json.encode(before.settings)))
+    equal(assert(Json.encode(preview.plan.origin)),assert(Json.encode(before.origin)))
+    equal(assert(Json.encode(preview.plan.vehicleProfile)),assert(Json.encode(before.vehicleProfile)))
+    equal(assert(Json.encode(preview.plan.blocks)),assert(Json.encode(before.blocks)))
+    local first,second=preview.plan.stops[2],preview.plan.stops[3]
+    assert(first.id~=saved.stops[1].id and first.id~=before.stops[1].id); equal(second.dependsOn[1],first.id)
+    equal(preview.plan.roads[1].fromStopId,before.stops[1].id); equal(preview.plan.roads[1].toStopId,first.id)
+    equal(preview.plan.roads[2].fromStopId,first.id); equal(preview.plan.roads[2].toStopId,second.id)
+    assert(preview.plan.roads[1].id~="saved-road-1" and #preview.warnings>0)
+    action(state.app,{type="cancelPreview"}); equal(#state.app.plan.stops,1)
+    action(state.app,{type="appendPlan",planId=savedId,preview=true}); settle(state.app)
+    action(state.app,{type="applyPreview",previewId=state.app.preview.id}); settle(state.app)
+    equal(state.app.plan.id,draftId); equal(#state.app.plan.stops,3); equal(#state.app.plan.roads,2)
+    action(state.app,{type="appendPlan",planId=savedId,preview=true}); local stale=state.app.preview.id
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=state.app.plan.stops[1].id,changes={label="Changed draft"}}})
+    rejected(state.app,{type="applyPreview",previewId=stale}); settle(state.app)
+end)
+
+test("Current preference loading preserves authored round trips exclusions and hard restrictions",function()
+    local state=withRoads(world()); local saved=createPlan(state)
+    action(state.app,{type="editPlan",edit={type="settings",settings={returnToOrigin=true,excludedRegions={"private-zone"},requireKnownClearance=true,turnPenaltyCost=8}}})
+    settle(state.app); action(state.app,{type="savePlan",name="Authored intent"}); settle(state.app)
+    action(state.app,{type="setSetting",key="route.turnPenalty",value=3,scope="session"})
+    action(state.app,{type="loadPlan",planId=saved.id,settings="current"})
+    local settings=state.app.preview.plan.settings
+    equal(settings.returnToOrigin,true); equal(settings.excludedRegions[1],"private-zone"); equal(settings.requireKnownClearance,true)
+    equal(settings.turnPenaltyCost,3); equal(settings["route.turnPenalty"],3)
+end)
+
+test("Walking suppresses actual vehicles and manual planning requires a real script without inventing capabilities",function()
+    local state=withRoads(world()); state.bridge.vehicle={id="actual-wide-car",definition="Actual",minWidth=30,maxSpeed=120}
+    action(state.app,{type="createPlan",ids={"place:depot"},vehicle="walking"}); settle(state.app)
+    equal(state.app.plan.vehicleProfile.preference,"walking"); equal(state.app:context().vehicle,nil); equal(state.app.calculation.feasible,true)
+    local id=state.app.plan.id
+    rejected(state.app,{type="createPlan",ids={"place:depot"},vehicle="manual"}); equal(state.app.plan.id,id)
+    state.bridge.vehicleProfile=function(_,name) if name=="Base.SmallCar" then return {definition=name,provenance="manually_selected_script_definition"} end end
+    action(state.app,{type="setSetting",key="vehicle.manualProfile",value="Base.SmallCar",scope="session"})
+    action(state.app,{type="createPlan",ids={"place:depot"},vehicle="manual"}); settle(state.app)
+    equal(state.app:context().vehicle.definition,"Base.SmallCar"); equal(state.app:context().vehicle.maxSpeed,nil)
+    action(state.app,{type="createPlan",ids={"place:depot"},vehicle="current"}); settle(state.app)
+    equal(state.app:context().vehicle.definition,"Actual"); equal(state.app.calculation.feasible,false)
+end)
+
+test("A 300-stop route imports and persists under the advertised route limit",function()
+    local state=withRoads(world()); action(state.app,{type="setSetting",key="route.maxStops",value=300,scope="session"})
+    local targets={}; for i=1,300 do targets[i]={point=point(20)} end
+    action(state.app,{type="createPlan",targets=targets}); settle(state.app)
+    action(state.app,{type="export",kind="plan",target="draft"})
+    action(state.app,{type="import",kind="plan",text=state.app.exportText}); settle(state.app)
+    action(state.app,{type="import",kind="plan",apply=true}); settle(state.app); equal(#state.app.plan.stops,300)
+    flush(state); local restored=world({io=state.io}); equal(#restored.app.plan.stops,300)
+end)
+
+local function largeWaypointImport()
+    local records=Json.array()
+    for i=1,300 do records[i]={name="Imported camp "..i,note=string.rep("n",64),point=point(i)} end
+    return assert(Json.encode({schema=1,kind="waypoints",records=records}))
+end
+
+test("Large imports validate and prepare under jobs and only the reviewed ID can apply",function()
+    local state=world(); local text=largeWaypointImport()
+    action(state.app,{type="import",kind="waypoints",text=text})
+    equal(state.app.importPreview.status,"running"); equal(#state.app.waypoints,0)
+    local firstId=state.app.importPreview.id
+    rejected(state.app,{type="import",kind="waypoints",apply=true,previewId=firstId})
+    local job
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="import-stage" then job=entry.job end end
+    assert(job and not job.step(1).done,"One budget unit cannot decode and normalize the complete import")
+    settle(state.app); equal(state.app.importPreview.status,"ready"); equal(#state.app.waypoints,0)
+    action(state.app,{type="import",kind="waypoints",text=text}); local secondId=state.app.importPreview.id
+    rejected(state.app,{type="import",kind="waypoints",apply=true,previewId=firstId})
+    rejected(state.app,{type="import",kind="waypoints",cancel=true,previewId=firstId})
+    equal(state.app.importPreview.id,secondId); settle(state.app)
+    action(state.app,{type="import",kind="waypoints",apply=true,previewId=secondId})
+    equal(state.app.importPreview.status,"applying"); equal(#state.app.waypoints,0)
+    settle(state.app); equal(#state.app.waypoints,300); equal(state.app.importPreview,nil)
+    flush(state); local restored=world({io=state.io}); equal(#restored.app.waypoints,300)
+end)
+
+test("Cancelled import completions and intervening waypoint edits cannot publish prepared rows",function()
+    local state=world(); local text=largeWaypointImport()
+    action(state.app,{type="import",kind="waypoints",text=text})
+    local completed,result=finishPending(state.app,"import-stage")
+    action(state.app,{type="import",cancel=true,previewId=state.app.importPreview.id})
+    completed(result,nil); equal(state.app.importPreview,nil); equal(state.app._importStaging,nil)
+    action(state.app,{type="import",kind="waypoints",text=text}); settle(state.app)
+    action(state.app,{type="import",kind="waypoints",apply=true,previewId=state.app.importPreview.id})
+    completed,result=finishPending(state.app,"import-stage")
+    action(state.app,{type="addWaypoint",name="Concurrent camp",point=point(999)})
+    completed(result,nil)
+    equal(#state.app.waypoints,1); equal(state.app.waypoints[1].name,"Concurrent camp")
+    equal(state.app.importPreview.status,"error"); equal(state.app._importStaging,nil)
+    action(state.app,{type="import",cancel=true}); settle(state.app)
+end)
+
+test("Future world and global records stay quarantined before recognized nested fields activate",function()
+    local io=fixtureIO(); local bridge=bridgeFixture(); local storage=store(io,bridge:scope())
+    local future={settings={schema=1,values={["route.objective"]="fuel"},nested={schema=2}},
+        waypoints={schema=2,records={false}},library={schema=2,plans={false}},memory={schema=2,state={broken=true}},
+        draft={schema=2,plan={id="future-plan"}},execution={schema=2,execution={id="future-trip"}}}
+    local originalLoad=storage.load
+    storage.load=function(self,kind)
+        if future[kind] then return copy(future[kind]),{readOnly=true,state="future",raw=assert(Json.encode(future[kind]))} end
+        return originalLoad(self,kind)
+    end
+    local globals=store(io,{id="global"})
+    local globalValue={schema=1,values={["privacy.profile"]="future-private-profile",["route.objective"]="balanced"},nested={schema=2}}
+    local app=App.new(bridge,storage,{globalStore=globals,global=globalValue.values,
+        globalRecovery={value=globalValue,status={readOnly=true,state="future",raw=assert(Json.encode(globalValue))}}})
+    settle(app)
+    equal(app.settings["route.objective"],"shortest"); equal(#app.waypoints,0); equal(#app.library,0); equal(app.plan,nil); equal(app.execution,nil)
+    equal(bridge.requestedProfiles[#bridge.requestedProfiles],"default")
+    rejected(app,{type="setSetting",key="privacy.profile",value="lost-change",scope="global"})
+    equal(app.prefs.global["privacy.profile"],nil)
+    rejected(app,{type="addWaypoint",name="Lost camp",point=point(4)}); equal(#app.waypoints,0)
+    rejected(app,{type="createPlan",targets={{point=point(20)}}}); equal(app.plan,nil)
+    local recovery=app:view().diagnostics.storageRecovery; equal(#recovery,7)
+    for i=2,#recovery do assert(recovery[i-1].kind<recovery[i].kind,"Recovery metadata is ordered") end
+    action(app,{type="export",kind="recovery",record="settings"})
+    local exported=assert(Json.decode(app.exportText)); equal(exported.kind,"recovery"); equal(exported.payload.nested.schema,2)
+    equal(table.concat(exported.originalText),assert(Json.encode(future.settings)))
+    local saved,failure=app:_save("settings",{schema=1,values={}}); equal(saved,false); assert(failure:find("newer schema",1,true))
+    app:shutdown()
+end)
+
+test("Deleting a waypoint during import preparation cannot resurrect its prepared copy",function()
+    local state=world()
+    action(state.app,{type="addWaypoint",name="Remove during import",point=point(500)})
+    local id=state.app.waypoints[1].id
+    action(state.app,{type="import",kind="waypoints",text=largeWaypointImport()}); settle(state.app)
+    action(state.app,{type="import",kind="waypoints",apply=true,previewId=state.app.importPreview.id})
+    local completed,result=finishPending(state.app,"import-stage")
+    action(state.app,{type="deleteWaypoint",id=id})
+    completed(result,nil)
+    equal(#state.app.waypoints,0); equal(state.app.importPreview.status,"error"); equal(state.app._importStaging,nil)
+    action(state.app,{type="import",cancel=true}); settle(state.app)
+    equal(state.app.catalog.entitiesById[id],nil)
+end)
+
+test("Unknown manual vehicle scripts reject synchronous and asynchronous route import before activation",function()
+    local state=withRoads(world()); createPlan(state)
+    local id=state.app.plan.id; local value=copy(state.app.plan)
+    value.vehicleProfile={preference="manual"}; value.settings["vehicle.manualProfile"]="Missing.Script"
+    rejected(state.app,{type="import",kind="plan",text=assert(Json.encode({schema=1,plan=value}))})
+    equal(state.app.plan.id,id); equal(state.app._importStaging,nil)
+    value.stops[1].note=string.rep("n",8192); value.stops[2].note=string.rep("n",8192)
+    action(state.app,{type="import",kind="plan",text=assert(Json.encode({schema=1,plan=value}))})
+    equal(state.app.importPreview.status,"running"); settle(state.app)
+    equal(state.app.importPreview.status,"error"); equal(state.app.plan.id,id); equal(state.app._importStaging,nil)
+    state.bridge.vehicleProfile=function(_,script) return {definition=script} end
+    action(state.app,{type="import",kind="plan",text=assert(Json.encode({schema=1,plan=value}))}); settle(state.app)
+    equal(state.app.importPreview.status,"ready")
+    state.bridge.vehicleProfile=function() return nil end
+    rejected(state.app,{type="import",kind="plan",apply=true,previewId=state.app.importPreview.id})
+    equal(state.app.plan.id,id)
+end)
+
+test("Private snapshots are budgeted and stale edits or forgetting cannot republish old rows",function()
+    local state=world(); local before=state.app.partitions.private
+    action(state.app,{type="addWaypoint",name="Snapshot original",note=string.rep("n",4096),point=point(25)})
+    local id=state.app.waypoints[1].id; local job
+    for _,entry in ipairs(state.app.scheduler.jobs) do if entry.job.key=="private-snapshot" then job=entry.job end end
+    assert(job and not job.step(1).done,"A private snapshot must yield before copying the whole record")
+    equal(state.app.partitions.private,before,"A pending copy preserves the immutable ready partition")
+    local completed,result=finishPending(state.app,"private-snapshot")
+    action(state.app,{type="editWaypoint",id=id,name="Snapshot current",point=point(30)})
+    completed(result,nil); equal(state.app.partitions.private,before)
+    settle(state.app)
+    equal(state.app.catalog.entitiesById[id].name,"Snapshot current"); equal(state.app.partitions.private.records[1].point.x,30)
+    action(state.app,{type="editWaypoint",id=id,name="Must not return",point=point(35)})
+    completed,result=finishPending(state.app,"private-snapshot")
+    rejected(state.app,{type="import",kind="plan",text='{"schema":2,"future":"private import"}'})
+    assert(state.app.recovery["import:plan"])
+    action(state.app,{type="forgetProfile",confirm=true}); completed(result,nil); settle(state.app)
+    equal(state.app.catalog.entitiesById[id],nil); equal(#state.app.partitions.private.records,0)
+    equal(state.app.recovery["import:plan"],nil)
+end)
+
+test("Immutable graph content signatures repeat across Apps and change with construction inputs",function()
+    local first=withRoads(world()); local second=withRoads(world())
+    local signature=first.app.graph.settings.contentSignature
+    assert(type(signature)=="string" and signature:find("immutable-roads-",1,true)==1)
+    equal(second.app.graph.settings.contentSignature,signature)
+    local before=assert(Json.encode(first.app.roads)); local graph=first.app.graph
+    first.app:buildGraph(); settle(first.app)
+    equal(first.app.graph,graph); equal(first.app.graph.settings.contentSignature,signature)
+    action(first.app,{type="setSetting",key="route.inferConnectivity",value=true,scope="session"}); settle(first.app)
+    assert(first.app.graph.settings.contentSignature~=signature)
+    equal(assert(Json.encode(first.app.roads)),before,"Graph construction cannot mutate owned source snapshots")
+    action(first.app,{type="setSetting",key="map.reveal",value="full",scope="session"}); settle(first.app)
+    graph=first.app.graph; first.app:buildGraph(); settle(first.app)
+    equal(first.app.graph,graph,"Full reveal can reuse the same owned source snapshot")
+end)
+
+test("Cross-map loads require every target approach origin and road anchor to be reviewed before replacing a trip",function()
+    local state=withRoads(world()); createPlan(state)
+    action(state.app,{type="savePlan",name="Current route"}); settle(state.app)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    local oldPlan,oldTrip=state.app.plan,state.app.execution
+    local template=copy(oldPlan); template.id="foreign-template"; template.scope={id="other-world",maps="other-map",rules="other-rules"}
+    template.origin={mode="fixed",point={x=0,y=0,z=0,mapId="other-map"}}; template.stops={copy(template.stops[1])}
+    template.stops[1].target.mapId="other-map"; template.stops[1].approach={x=20,y=0,z=0,mapId="other-map"}
+    template.roads={{id="retained-section",mode="must",direction="forward",fromStopId="origin",toStopId=template.stops[1].id,
+        anchor={mapSignature="other-map",entry={x=5,y=0,z=0,mapId="other-map"},exit={x=15,y=0,z=0,mapId="other-map"}}}}
+    state.app.library[#state.app.library+1]=template
+    action(state.app,{type="loadPlan",planId=template.id}); local first=state.app.preview.id
+    equal(state.app.preview.status,"needs_review"); equal(#state.app.preview.coordinateIssues,4)
+    rejected(state.app,{type="applyPreview",previewId=first}); equal(state.app.plan,oldPlan); equal(state.app.execution,oldTrip)
+    while #state.app.preview.coordinateIssues>0 do
+        local preview=state.app.preview; local issue=preview.coordinateIssues[1]
+        local request={type="resolvePreviewCoordinate",previewId=preview.id,issueIndex=1}
+        if issue.kind=="roadAnchor" then request.anchor={mapSignature="fixture-map",entry=point(5),exit=point(15)}
+        else request.point=point(issue.kind=="origin" and 0 or 20) end
+        action(state.app,request); equal(state.app.plan,oldPlan); equal(state.app.execution,oldTrip)
+    end
+    local preview=settle(state.app).preview
+    equal(preview.status,"ready"); equal(preview.calculation.distanceTiles,20)
+    equal(preview.plan.roads[1].id,"retained-section"); equal(preview.plan.roads[1].mode,"must"); equal(preview.plan.roads[1].direction,"forward")
+    rejected(state.app,{type="resolvePreviewCoordinate",previewId=first,issueIndex=1,point=point(20)})
+    action(state.app,{type="applyPreview",previewId=preview.id})
+    equal(state.app.plan.id,template.id); equal(state.app.plan.scope.id,state.app.scope.id); equal(state.app.execution,nil)
+    equal(state.app:view().plan.dirty,true,"An explicitly resolved template is unsaved working intent")
+    equal(template.stops[1].target.mapId,"other-map"); equal(template.scope.id,"other-world")
+end)
+
+test("Missing imported map identity stays unresolved while another world's same frame remains reusable",function()
+    local state=withRoads(world()); createPlan(state)
+    action(state.app,{type="savePlan",name="Original"}); settle(state.app)
+    local template=copy(state.app.plan); template.id="same-frame"; template.scope.id="another-world"
+    state.app.library[#state.app.library+1]=template
+    action(state.app,{type="loadPlan",planId=template.id}); local preview=settle(state.app).preview
+    equal(preview.status,"ready"); equal(#preview.coordinateIssues,0); equal(preview.calculation.distanceTiles,80)
+    action(state.app,{type="cancelPreview",previewId=preview.id})
+    template.scope.maps="foreign-map"; template.stops[1].target.mapId=nil
+    action(state.app,{type="loadPlan",planId=template.id}); equal(state.app.preview.status,"needs_review")
+    equal(#state.app.preview.coordinateIssues,1); equal(state.app.preview.coordinateIssues[1].stopId,template.stops[1].id)
+    equal(state.app.preview.plan.stops[1].target.mapId,nil)
+end)
+
+test("A loaded plan with repeated stop and road IDs cannot borrow another execution's progress",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="editPlan",edit={type="addRoad",road={id="road-1",mode="must",direction="forward",fromStopId="origin",toStopId=plan.stops[1].id,
+        anchor={entry=point(5),exit=point(15)}}}}); settle(state.app)
+    action(state.app,{type="savePlan",name="Original"}); settle(state.app)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    action(state.app,{type="skipStop",stopId=plan.stops[1].id})
+    state.app.execution.roadProgress["road-1"]={satisfied=true,progress=1}
+    local template=copy(state.app.plan); template.id="different-plan"; state.app.library[#state.app.library+1]=template
+    equal(state.app:context(template).execution,nil)
+    action(state.app,{type="loadPlan",planId=template.id}); local preview=settle(state.app).preview
+    equal(preview.status,"ready"); equal(preview.calculation.distanceTiles,80); equal(#preview.calculation.legs,2)
+    equal(preview.calculation.obligations[1].id,"road-1"); equal(preview.calculation.obligations[1].mode,"must")
+    equal(state.app.execution.planId,plan.id); assert(state.app.execution.skipped[plan.stops[1].id])
+end)
+
+test("Load preview rejects current vehicle infeasibility without replacing valid planning or trip state",function()
+    local state=withRoads(world()); createPlan(state)
+    action(state.app,{type="savePlan",name="Narrow road"}); settle(state.app)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    local plan,trip=state.app.plan,state.app.execution
+    state.bridge.vehicle={id="oversize",definition="oversize",minWidth=20}
+    action(state.app,{type="loadPlan",planId=plan.id}); local preview=settle(state.app).preview
+    equal(preview.status,"conflict"); equal(preview.calculation.feasible,false)
+    rejected(state.app,{type="applyPreview",previewId=preview.id}); equal(state.app.plan,plan); equal(state.app.execution,trip)
+end)
+
+test("Plan import keeps its prior trip until a compatible feasibility preview is applied",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    local trip=state.app.execution
+    local imported=copy(state.app.plan); imported.scope={id="foreign",maps="foreign-map",rules="foreign-rules"}; imported.stops={copy(imported.stops[1])}
+    imported.stops[1].target.mapId=nil
+    action(state.app,{type="import",kind="plan",text=assert(Json.encode({schema=1,kind="plan",plan=imported,execution={id="foreign-trip"}}))})
+    action(state.app,{type="import",kind="plan",apply=true})
+    equal(state.app.plan.id,plan.id); equal(state.app.execution,trip); equal(state.app.preview.status,"needs_review")
+    action(state.app,{type="resolvePreviewCoordinate",previewId=state.app.preview.id,issueIndex=1,point=point(20)})
+    local preview=settle(state.app).preview; equal(preview.status,"ready")
+    action(state.app,{type="applyPreview",previewId=preview.id}); equal(state.app.execution,nil); assert(state.app.plan.id~=plan.id)
+    equal(state.app.planDirty,true,"An imported draft remains unsaved until the player saves it")
+end)
+
+test("Changed-trip review preserves unchanged visits and archives completion for a changed target",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+    action(state.app,{type="skipStop",stopId=plan.stops[1].id}); action(state.app,{type="completeObjective",stopId=plan.stops[1].id})
+    action(state.app,{type="skipStop",stopId=plan.stops[2].id}); action(state.app,{type="completeObjective",stopId=plan.stops[2].id})
+    action(state.app,{type="pauseTrip"})
+    local tripId=state.app.execution.id
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[2].id,changes={target=point(90)}}}); settle(state.app)
+    rejected(state.app,{type="resumeTrip"}); equal(state.app.execution.id,tripId)
+    action(state.app,{type="reviewResume"}); local preview=settle(state.app).preview
+    equal(preview.kind,"resume"); equal(preview.status,"ready"); equal(#preview.reconciliation.preservedStops,1); equal(#preview.reconciliation.resetStops,1)
+    equal(preview.reconciliation.archivedObjectives,1); assert(state.app.execution.skipped[plan.stops[2].id])
+    action(state.app,{type="applyPreview",previewId=preview.id})
+    equal(state.app.execution.status,"paused"); equal(state.app.execution.id,tripId); assert(state.app.execution.skipped[plan.stops[1].id])
+    equal(state.app.execution.skipped[plan.stops[2].id],nil); equal(state.app.execution.objectives[plan.stops[2].id],nil)
+    equal(state.app.execution.objectiveHistory[1].stopId,plan.stops[2].id); equal(state.app.execution.objectiveHistory[1].intent.target.x,80)
+    state.bridge.position=point(40); action(state.app,{type="resumeTrip"}); settle(state.app)
+    equal(state.app.execution.id,tripId); equal(state.app.calculation.resolvedOrigin.x,40); equal(state.app.calculation.distanceTiles,50)
+end)
+
+test("Execution snapshots exclude derived graphs and resume from a different current position",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+    action(state.app,{type="skipStop",stopId=plan.stops[1].id}); action(state.app,{type="pauseTrip"})
+    state.app.execution.activeSeconds=123; state.app.execution.startedGameHours=10
+    state.app.execution.matchNetwork.graphOnlySentinel=function() error("Derived graph must not be serialized") end
+    flush(state)
+    local persisted=assert(state.storage:load("execution")).execution
+    equal(persisted.routeIndex,nil); equal(persisted.matchNetwork,nil); equal(persisted.lastSample,nil); equal(persisted.match,nil)
+    equal(persisted.intent.stops[plan.stops[1].id].target.x,20); equal(persisted.activeSeconds,123)
+    action(state.app,{type="export",kind="plan",includeExecution=true,redaction={profile=false}})
+    local exported=assert(Json.decode(state.app.exportText)); equal(exported.execution.matchNetwork,nil); equal(exported.execution.routeIndex,nil)
+    local bridge=bridgeFixture(); bridge.position=point(40)
+    local restored=withRoads(world({io=state.io,bridge=bridge})); action(restored.app,{type="resumeTrip"}); settle(restored.app)
+    equal(restored.app.execution.id,persisted.id); assert(restored.app.execution.activeSeconds>=123)
+    equal(restored.app.calculation.resolvedOrigin.x,40); equal(restored.app.calculation.distanceTiles,40)
+end)
+
+test("Changed rules and worlds cannot revive trip progress through review or resume",function()
+    local state=withRoads(world()); createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    state.app.scope.rules="changed-rules"
+    equal(state.app:context().execution,nil); rejected(state.app,{type="reviewResume"}); rejected(state.app,{type="resumeTrip"})
+    state.app.scope.rules="fixture-rules"; state.app.scope.id="another-world"
+    equal(state.app:context().execution,nil); rejected(state.app,{type="reviewResume"}); rejected(state.app,{type="resumeTrip"})
+end)
+
+test("A first loaded route can be reviewed and edited without an existing draft",function()
+    local sourceState=withRoads(world()); createPlan(sourceState)
+    local template=copy(sourceState.app.plan); template.id="first-template"
+    local state=withRoads(world()); state.app.library={template}
+    action(state.app,{type="loadPlan",planId=template.id}); local preview=settle(state.app).preview
+    equal(state.app.plan,nil); equal(preview.status,"ready")
+    action(state.app,{type="previewEdit",previewId=preview.id,edit={type="updateStop",stopId=template.stops[1].id,changes={note="Reviewed before first load"}}})
+    preview=settle(state.app).preview; equal(preview.kind,"load"); equal(preview.status,"ready"); equal(state.app.plan,nil)
+    action(state.app,{type="applyPreview",previewId=preview.id})
+    equal(state.app.plan.id,template.id); equal(state.app.plan.stops[1].note,"Reviewed before first load"); equal(state.app.execution,nil)
+end)
+
+test("A changed-trip review cannot overwrite progress made after its preview",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app); action(state.app,{type="pauseTrip"})
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[2].id,changes={target=point(90)}}}); settle(state.app)
+    action(state.app,{type="reviewResume"}); local preview=settle(state.app).preview; equal(preview.status,"ready")
+    action(state.app,{type="skipStop",stopId=plan.stops[1].id})
+    rejected(state.app,{type="applyPreview",previewId=preview.id})
+    assert(state.app.execution.skipped[plan.stops[1].id]); equal(state.app.execution.planRevision,plan.revision)
+end)
+
+test("Fixed-origin round-trip intent keeps the actual trip origin through start and reconnect",function()
+    local state=withRoads(world())
+    action(state.app,{type="createPlan",ids={"place:clinic"},origin={mode="fixed",point=point(0)},returnToOrigin=true}); settle(state.app)
+    equal(state.app.calculation.distanceTiles,160,"The reusable fixed-origin plan travels from zero to eighty and back")
+    state.bridge.position=point(40)
+    action(state.app,{type="startTrip",mode="new"}); settle(state.app)
+    equal(state.app.execution.tripOrigin.x,40); equal(state.app.execution.intent.stops["return-origin"].target.x,40)
+    equal(state.app.calculation.distanceTiles,80,"The actual trip travels from forty to eighty and back to forty")
+    action(state.app,{type="pauseTrip"}); flush(state)
+    local bridge=bridgeFixture(); bridge.position=point(60)
+    local restored=withRoads(world({io=state.io,bridge=bridge})); action(restored.app,{type="resumeTrip"}); settle(restored.app)
+    equal(restored.app.execution.tripOrigin.x,40); equal(restored.app.calculation.resolvedOrigin.x,60)
+    equal(restored.app.calculation.distanceTiles,60,"Resume travels twenty tiles to the destination and forty back to the trip origin")
+    equal(restored.app.plan.origin.point.x,0,"Trip movement does not rewrite the reusable fixed-origin plan")
+end)
+
+test("Imported working drafts retain dirty state and load protection through ordinary shutdown and restore",function()
+    local state=withRoads(world()); local original=createPlan(state)
+    action(state.app,{type="savePlan",name="Named original"}); settle(state.app)
+    local named=assert(Json.encode(state.app.library))
+    local imported=copy(state.app.plan); imported.name="Imported working route"; imported.stops[1].note="Unsaved imported intent"
+    action(state.app,{type="import",kind="plan",text=assert(Json.encode({schema=1,kind="plan",plan=imported}))})
+    action(state.app,{type="import",kind="plan",apply=true}); local preview=settle(state.app).preview
+    action(state.app,{type="applyPreview",previewId=preview.id}); local workingId=state.app.plan.id
+    equal(state.app:view().plan.dirty,true); state.app:shutdown()
+    equal(assert(state.storage:load("draft")).dirty,true)
+    local restored=withRoads(world({io=state.io})); equal(restored.app:view().plan.dirty,true); equal(restored.app.plan.id,workingId)
+    equal(restored.app.plan.stops[1].note,"Unsaved imported intent"); equal(assert(Json.encode(restored.app.library)),named)
+    rejected(restored.app,{type="loadPlan",planId=original.id})
+    action(restored.app,{type="loadPlan",planId=original.id,discardDraft=true}); settle(restored.app)
+    action(restored.app,{type="cancelPreview",previewId=restored.app.preview.id})
+    equal(restored.app:view().plan.dirty,true); equal(restored.app.plan.id,workingId)
+    restored.app:shutdown()
+    local again=world({io=state.io}); equal(again.app:view().plan.dirty,true); rejected(again.app,{type="loadPlan",planId=original.id})
+end)
+
+test("Undo and redo preserve clean saved intent and keep replaced named revisions unchanged",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="savePlan",name="Named route"}); settle(state.app)
+    equal(state.app:view().plan.dirty,false)
+    action(state.app,{type="previewEdit",edit={type="updateStop",stopId=plan.stops[1].id,changes={note="Cancelled edit"}}}); settle(state.app)
+    action(state.app,{type="cancelPreview",previewId=state.app.preview.id}); equal(state.app:view().plan.dirty,false)
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[1].id,changes={note="Saved next revision"}}}); settle(state.app)
+    action(state.app,{type="undo"}); settle(state.app); equal(state.app:view().plan.dirty,false)
+    action(state.app,{type="redo"}); settle(state.app); equal(state.app:view().plan.dirty,true)
+    action(state.app,{type="savePlan",name="Named route"}); settle(state.app)
+    local named=assert(Json.encode(state.app.library)); equal(state.app:view().plan.dirty,false)
+    action(state.app,{type="undo"}); settle(state.app)
+    equal(state.app:view().plan.dirty,true,"An older revision is unsaved after the named route was replaced")
+    equal(assert(Json.encode(state.app.library)),named)
+    action(state.app,{type="redo"}); settle(state.app); equal(state.app:view().plan.dirty,false)
+    state.app:shutdown(); equal(assert(state.storage:load("draft")).dirty,false)
+    local restored=withRoads(world({io=state.io})); equal(restored.app:view().plan.dirty,false)
+    action(restored.app,{type="loadPlan",planId=plan.id}); settle(restored.app)
+    equal(restored.app:view().plan.dirty,false)
+end)
+
+test("Explicitly edited load candidates remain dirty while their named source remains unchanged",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="savePlan",name="Named route"}); settle(state.app)
+    local named=assert(Json.encode(state.app.library))
+    action(state.app,{type="loadPlan",planId=plan.id}); local preview=settle(state.app).preview
+    action(state.app,{type="previewEdit",previewId=preview.id,edit={type="updateStop",stopId=plan.stops[1].id,changes={note="Candidate-only change"}}})
+    preview=settle(state.app).preview; equal(preview.edited,true); equal(state.app:view().plan.dirty,false)
+    action(state.app,{type="calculate",previewId=preview.id}); preview=settle(state.app).preview; equal(preview.edited,true)
+    action(state.app,{type="applyPreview",previewId=preview.id}); equal(state.app:view().plan.dirty,true)
+    equal(assert(Json.encode(state.app.library)),named); state.app:shutdown()
+    local restored=world({io=state.io}); equal(restored.app:view().plan.dirty,true)
+    rejected(restored.app,{type="loadPlan",planId=plan.id}); equal(restored.app.plan.stops[1].note,"Candidate-only change")
+end)
+
+test("Applying different current preferences to a named load creates an unsaved working draft",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="savePlan",name="Named preferences"}); settle(state.app)
+    action(state.app,{type="setSetting",scope="session",key="route.turnPenalty",value=10})
+    action(state.app,{type="loadPlan",planId=plan.id,settings="current"}); local preview=settle(state.app).preview
+    equal(preview.edited,true); action(state.app,{type="applyPreview",previewId=preview.id})
+    equal(state.app:view().plan.dirty,true); equal(state.app.library[1].settings.turnPenaltyCost,0)
+    state.app:shutdown(); local restored=world({io=state.io}); equal(restored.app:view().plan.dirty,true)
+    rejected(restored.app,{type="loadPlan",planId=plan.id})
+end)
+
+test("Legacy drafts are clean only when all named intent revision and metadata match",function()
+    local state=withRoads(world()); createPlan(state)
+    action(state.app,{type="savePlan",name="Legacy named route"}); settle(state.app); state.app:shutdown()
+    local original=assert(state.storage:load("draft")).plan
+    local cases={{plan=copy(original),dirty=false},{plan=copy(original),dirty=true}}
+    cases[2].plan.notes="Different metadata without a revision change"
+    cases[3]={plan=copy(original),dirty=true}; cases[3].plan.revision=original.revision+1
+    cases[4]={plan=copy(original),dirty=true}; cases[4].plan.id="unmatched-working-route"
+    for _,case in ipairs(cases) do
+        local io=fixtureIO(); io.files=copy(state.io.files)
+        local bridge=bridgeFixture(); local storage=store(io,bridge:scope())
+        local job=storage:saveJob("draft",{schema=1,plan=case.plan}); local complete
+        for _=1,10000 do local result=job.step(128); if result.done then assert(not result.error,result.error); complete=true; break end end
+        assert(complete,"The legacy fixture record must reach public storage")
+        local restored=world({io=io,bridge=bridge})
+        equal(restored.app:view().plan.dirty,case.dirty)
+        if case.dirty then rejected(restored.app,{type="loadPlan",planId=original.id}) end
+        equal(assert(Json.encode(restored.app.library)),assert(Json.encode(state.app.library)))
+    end
+end)
+
+test("The real replacement UI consumes restored dirty state and keeps Save Discard and Cancel distinct",function()
+    local state=withRoads(world()); local plan=createPlan(state)
+    action(state.app,{type="savePlan",name="Named original"}); settle(state.app)
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=plan.stops[1].id,changes={note="Working edit before Quit"}}}); settle(state.app)
+    state.app:shutdown(); local restored=withRoads(world({io=state.io}))
+    equal(restored.app:view().plan.dirty,true); rejected(restored.app,{type="loadPlan",planId=plan.id})
+    local classes={}
+    ISPanelJoypad={derive=function(self,name) local class=setmetatable({},{__index=self}); classes[name]=class; return class end}
+    getTextOrNull=function() return nil end
+    UIFont={Small=1,Medium=2,Large=3}; Keyboard={KEY_TAB=1,KEY_RETURN=2,KEY_UP=3,KEY_DOWN=4}
+    getTimestampMs=function() return 0 end
+    getTextManager=function() return {MeasureStringX=function(_,_,text) return #text*7 end,getFontHeight=function() return 16 end} end
+    local priorRequire=require
+    require=function(name) if name:sub(1,5)=="ISUI/" then return true end; return priorRequire(name) end
+    local loaded,reason=pcall(function() require "KnoxAtlas/UI" end)
+    require=priorRequire; assert(loaded,reason)
+    local work=setmetatable({app=restored.app},{__index=classes.KnoxAtlasWorkspace})
+    work.form=function(self,title,fields,actions) self.dialog={title=title,fields=fields,actions=actions}; return {} end
+    local continued=false
+    local function open() continued=false; work:replaceDraft(function() continued=true; return true end) end
+    local function choose(name)
+        for _,button in ipairs(work.dialog.actions) do if button.label==name then return button.run({name="Recovered working route"}) end end
+        error("Missing replacement choice "..name)
+    end
+    open(); equal(work.dialog.title,"Unsaved route changes"); equal(continued,false); equal(#work.dialog.actions,3)
+    choose("Cancel"); equal(continued,false); equal(restored.app:view().plan.dirty,true)
+    open(); choose("Discard and continue"); equal(continued,true); equal(restored.app:view().plan.dirty,true)
+    open(); choose("Save and continue"); equal(continued,true); equal(restored.app:view().plan.dirty,false)
+    equal(restored.app.library[1].stops[1].note,"Working edit before Quit")
+end)
+
+test("Native interior targets retain editable approaches instead of snapping through their walls",function()
+    for _,kind in ipairs({"building","room"}) do
+        local record=entity("native:"..kind,"Native "..kind,60,"placement")
+        record.kind=kind
+        record.claims[1].point=point(60,12)
+        record.claims[1].point.z=kind=="room" and 2 or 0
+        record.properties={category=kind,approachRequired=true,approachStatus="requires_review",
+            requiresReview=true,approachReason="Static metadata does not establish access."}
+        local state=withRoads(world({records={record}}))
+        action(state.app,{type="createPlan",ids={record.id},origin={mode="current"}})
+        local view=settle(state.app)
+        local stop=view.plan.stops[1]
+        equal(stop.target.x,60);equal(stop.target.y,12);equal(stop.target.z,record.claims[1].point.z)
+        equal(stop.approach,nil);equal(stop.approachRequired,true);equal(stop.approachReason,record.properties.approachReason)
+        equal(view.plan.calculation.feasible,false,"static interior targets need an explicit reviewed approach")
+        local conflict=view.plan.calculation.conflicts[1]
+        equal(conflict.code,"approach_required");equal(conflict.stopId,stop.id)
+        action(state.app,{type="editPlan",edit={type="updateStop",stopId=stop.id,changes={approach=point(55)}}})
+        view=settle(state.app)
+        equal(view.plan.calculation.feasible,true,"the existing public row edit resolves the approach")
+        assert(math.abs(view.plan.calculation.distanceTiles-55)<0.000001,"the independent straight road is 55 tiles from the origin")
+        equal(view.plan.stops[1].target.y,12);equal(view.plan.stops[1].target.z,record.claims[1].point.z)
+        equal(view.plan.stops[1].approach.x,55);equal(view.plan.stops[1].approach.y,0);equal(view.plan.stops[1].approach.z,0)
+        action(state.app,{type="editPlan",edit={type="updateStop",stopId=stop.id,clearApproach=true}})
+        view=settle(state.app)
+        equal(view.plan.calculation.feasible,false);equal(view.plan.calculation.conflicts[1].code,"approach_required")
+        state.app:shutdown()
+    end
+end)
+
+test("Explicit target DTOs inherit native interior requirements from retained identities",function()
+    local record=entity("building:01234567:901","Native building",60,"placement")
+    record.kind="building";record.claims[1].point=point(60,12)
+    record.properties={approachRequired=true,approachReason="Static placement has no verified approach."}
+    local state=withRoads(world({records={record}}))
+    action(state.app,{type="createPlan",targets={{id=record.id,target=point(60,12),approachRequired=false}}})
+    local view=settle(state.app)
+    equal(view.plan.stops[1].approachRequired,true);equal(view.plan.calculation.feasible,false)
+    equal(view.plan.calculation.conflicts[1].code,"approach_required")
+    action(state.app,{type="createPlan",targets={{id=record.id,target=point(60,12),approach=point(55)}}})
+    view=settle(state.app)
+    equal(view.plan.stops[1].approachReviewed,true);equal(view.plan.calculation.feasible,true)
+    equal(view.plan.stops[1].target.y,12)
+    action(state.app,{type="createPlan",targets={{id="waypoint:authored-outdoors",target=point(60)}}})
+    equal(settle(state.app).plan.calculation.feasible,true)
+    state.app:shutdown()
+end)
+
+test("Joined location routing preserves the native source identity across publication",function()
+    local item=entity("item:JoinedTool","Joined tool",nil,"definition")
+    local room=entity("room:01234567:902","Native source room",60,"placement")
+    room.kind="room";room.claims[1].point=point(60,12)
+    room.properties={approachRequired=true,approachReason="Native room approach needs review."}
+    local bridge=bridgeFixture({item,room})
+    function bridge:catalogJob()
+        return completedJob("joined-catalog",{sourceId="local_game",signature="joined-"..self.mapRevision,
+            manifest={providerId="local_game",lineageId="joined-native",sourceClass="local",enabled=true},records=copy(self.records),
+            relations={{id="tool-room",from=item.id,to=room.id,kind="possible_source"}},coverage={state="fixture"}})
+    end
+    local state=withRoads(world({bridge=bridge}))
+    action(state.app,{type="query",text="Joined tool"});settle(state.app)
+    equal(state.app.results.rows[1].locationCandidates[1].locationId,room.id)
+    action(state.app,{type="select",ids={item.id}});settle(state.app)
+    bridge.records[2].kind="place";bridge.records[2].properties={category="outdoor"}
+    bridge.records[2].claims[1].point=point(80)
+    bridge.mapRevision=1;action(state.app,{type="rebuildLocal"});settle(state.app)
+    equal(state.app.catalog.entitiesById[room.id].kind,"place");equal(state.app.catalog.entitiesById[room.id].claims[1].point.x,80)
+    action(state.app,{type="createPlan",targets={{id=item.id,locationId=room.id,target=point(60,12),approachRequired=false}}})
+    local view=settle(state.app)
+    equal(view.plan.stops[1].targetId,item.id);equal(view.plan.stops[1].locationId,room.id)
+    equal(view.plan.stops[1].target.x,60);equal(view.plan.stops[1].target.y,12)
+    equal(view.plan.stops[1].approachRequired,true);equal(view.plan.calculation.feasible,false)
+    equal(view.plan.calculation.conflicts[1].code,"approach_required")
+    rejected(state.app,{type="createPlan",targets={{id=item.id,locationId="room:missing",target=point(60,12)}}})
+    state.app:shutdown()
 end)
 
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")

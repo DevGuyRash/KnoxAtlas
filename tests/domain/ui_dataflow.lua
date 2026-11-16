@@ -110,13 +110,20 @@ test("new waypoints keep private creation defaults and cancellation dispatches n
     assert(app.action.point.x==300.5 and app.action.point.y==400.25 and app.action.point.z==0)
 end)
 
-test("a native unknown-level street remains bindable after selecting a section",function()
+test("unknown-level streets retain review while verified intervals remain bindable",function()
     local points={{x=0,y=0},{x=100,y=0}}
     local graph=finish(Routing.graphJob({{id="road",sourceId="native",mapSignature="map",points=points}}))
     local section=Overlay.section({id="road",geometry=points,anchor={sourceId="native",mapSignature="map"}},1,0.5,80)
     assert(section.geometry[1].z==nil and section.geometry[2].z==nil and section.anchor.z==nil,"a selected street cannot invent ground-level evidence")
     local bound,warnings=Routing.bindChoices(graph,{{id="chosen",mode="must",direction="either",anchor=section.anchor}})
-    assert(bound[1].binding=="matched" and #warnings==0,"the selected native interval must match its source street")
+    assert(bound[1].binding=="needs_review" and #warnings==1 and bound[1].anchor.z==nil,"an unknown floor cannot become a verified traversal merely because the source geometry matches")
+    local knownPoints={{x=0,y=0,z=0},{x=100,y=0,z=0}}
+    local knownGraph=finish(Routing.graphJob({{id="road",sourceId="native",mapSignature="map",points=knownPoints}}))
+    local unresolved=Routing.bindChoices(knownGraph,{{id="unknown",mode="must",direction="either",anchor=section.anchor}})
+    assert(unresolved[1].binding=="needs_review" and unresolved[1].anchor.z==nil,"unknown anchors cannot auto-bind to a nearby ground road")
+    local knownSection=Overlay.section({id="road",geometry=knownPoints,anchor={sourceId="native",mapSignature="map"}},1,0.5,80)
+    local verified,issues=Routing.bindChoices(knownGraph,{{id="verified",mode="must",direction="either",anchor=knownSection.anchor}})
+    assert(verified[1].binding=="matched" and #issues==0,"a uniquely matching verified native floor remains usable")
 end)
 
 test("legacy objective values reopen without changing the player's objective",function()
@@ -306,6 +313,7 @@ function Element:setEnable(value) self.enable=value end
 function Element:setRows(value) self.rows=value end
 function Element:isFocused() return false end
 function Element:getText() return "" end
+function Element:getInternalText() return self.internalText or self.text or "" end
 function Element:getChildren() return self.children end
 function Element:setVisible(value) self.visible=value end
 function Element:isReallyVisible() return self.visible~=false end
@@ -314,6 +322,7 @@ function Element:render() end
 function Element:unfocus() self.focused=false end
 function Element:focus() self.focused=true end
 function Element:setClearButton() end
+function Element:setPlaceholderText(value) self.placeholder=value end
 function Element:addScrollBars() end
 function Element:setScrollChildren() end
 function Element:setScrollHeight(value) self.scrollHeight=value end
@@ -344,9 +353,9 @@ ISLabel={new=function(_,x,y,h,text)
     local control=element(x,y,100,h); control.name=text; return control
 end}
 ISTextEntryBox={new=function(_,text,x,y,w,h)
-    local control=element(x,y,w,h); control.text=text
+    local control=element(x,y,w,h); control.text=text; control.internalText=text
     control.getText=function(self) return self.text end
-    control.setText=function(self,value) self.text=value end
+    control.setText=function(self,value) self.text=value; self.internalText=value end
     return control
 end}
 ISComboBox={new=function(_,x,y,w,h)
@@ -599,15 +608,40 @@ test("inspector controls fit at 250 pixels and width changes apply on the next v
     assert(work.right.width==330,"an inspector width setting must apply without resizing the game window")
 end)
 
-test("revisit percentages require both the requested display mode and calibrated evidence",function()
-    local forecast={status="calibrated",probability=0.6,message="Useful revisit",evidence="held-out calibration"}
+test("revisit percentages consume prospectively qualified Learning forecasts",function()
+    local Learning=require "KnoxAtlas/Learning"
+    local function holdout(id)
+        local hash=0; for i=1,#id do hash=(hash*31+id:byte(i))%104729 end
+        return hash%5==0
+    end
+    local training,heldouts=nil,{}
+    for n=1,1000 do
+        local id="ui-building-"..n
+        if holdout(id) then if #heldouts<20 then heldouts[#heldouts+1]=id end else training=training or id end
+    end
+    local model
+    for n=1,20 do
+        model=select(1,Learning.updateRevisit(model,{id="train-"..n,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=training,windowId="train-"..n,
+            lowerHours=0,upperHours=12,elapsedHours=12,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
+    end
+    local unqualified=Learning.forecast(model,{id="early",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=24,baselineId="early-baseline"})
+    assert(unqualified.probability==nil,"sparse prospective coverage must withhold a percentage")
+    for n=1,100 do
+        local window=math.floor((n-1)/20)+1; local id="prospective-"..n; local building=heldouts[(n-1)%20+1]
+        local forecast
+        forecast,model=Learning.forecast(model,{id=id,scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,elapsedHours=12,gameHours=window*24,baselineId=id.."-baseline"})
+        model=select(1,Learning.updateRevisit(model,{id=id.."-outcome",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=building,windowId="window-"..window,
+            lowerHours=window*24,upperHours=window*24+12,elapsedHours=12,baselineId=id.."-baseline",forecastId=id,outcome=n%2==0,sync="verified",identityQuality="verified",origin="natural",contamination={}}))
+    end
+    local forecast=Learning.forecast(model,{id="qualified",scopeId="world",rulesSignature="rules",containerClass="crate",buildingId=heldouts[1],elapsedHours=12,gameHours=200,baselineId="qualified-baseline"})
+    assert(forecast.probability==0.5 and forecast.status=="estimated","balanced training and held-out outcomes must produce the actual qualified producer contract")
     local view={mode="Memory",settings={values=Settings.defaults()},inspector={id="crate",properties={memoryId="crate",forecasts={tools=forecast}}}}
     local work=renderableWorkspace(view)
-    work:sync(); assert(not work.inspectorText:find("60%",1,true),"qualitative mode cannot display a percentage")
+    work:sync(); assert(not work.inspectorText:find("50%",1,true),"qualitative mode cannot display a percentage")
     view.settings.values["respawn.display"]="validated_percent"
-    work:sync(); assert(work.inspectorText:find("60%",1,true))
-    forecast.status="uncalibrated"
-    work:sync(); assert(not work.inspectorText:find("60%",1,true),"an uncalibrated estimate cannot become a percentage through a display preference")
+    work:sync(); assert(work.inspectorText:find("50%",1,true))
+    view.inspector.properties.forecasts.tools=unqualified
+    work:sync(); assert(not work.inspectorText:find("50%",1,true),"the preference cannot invent a probability withheld by Learning")
 end)
 
 test("compact guidance remains available without creating a world map and detaches cleanly",function()
@@ -653,6 +687,1068 @@ test("native guidance cues are optional, deduplicated, and stop when guidance pa
     view.settings.values["navigation.sound"]=false
     view.guidance.maneuver={kind="u_turn",distanceFromStart=220,distanceTiles=10,edgeId="return"}; now=65000; UI.update(app); assert(#sounds==3)
     detach(); getSoundManager=nil
+end)
+
+test("visible native symbols reserve space before a drawing tool is selected",function()
+    local view={mode="Explore",settings={values=Settings.defaults()},inspector={entity={id="item:Base.Nails",name="Nails",kind="item"}}}
+    local work=renderableWorkspace(view); local visible=true
+    work.map.symbolsUI={width=180,isVisible=function() return visible end}
+    work:sync()
+    assert(work.right.x+work.right.width<=1280-180-20,"the inspector must end before the visible native palette")
+    assert(work.header.visible and work.left.visible and work.right.visible,"a visible palette alone must preserve Atlas browsing controls")
+    visible=false; work:layout(); work:sync()
+    assert(work.right.x+work.right.width==1268,"closing the native palette must restore usable map width")
+    work.map.symbolsUI.currentTool={}; work:layout(); work:sync()
+    assert(not work.header.visible and not work.left.visible and not work.right.visible and not work.guidance.visible,"an active native drawing tool keeps its separate input priority")
+end)
+
+test("inspector explains matched fields and evidence without exposing the match tree",function()
+    local id="distribution:"..string.rep("LongCanonicalToken",30)
+    local work=renderableWorkspace({mode="Explore",clock={gameHours=30},sources={{id="native",name="Active game"}},
+        inspector={entity={id=id,name="Ambulance supplies",kind="distribution",properties={sourcePath="Internal.Path"},claims={{evidence="possible_source",sourceId="native",applicability="applicable",certainty="conditional",observedGameHours=20}}},
+            matchedBy={{field="name",operator="matches",claimIds={"private-claim"},detail="ID/name/alias/remembered item"}}}})
+    work:sync()
+    local shown=table.concat(work.rightLines," ")
+    for _,expected in ipairs({"Matched fields name","Possible source","Active game","Applicability applicable","Age in game hours 10","Uncertainty conditional"}) do assert(shown:find(expected,1,true),"inspector omits "..expected) end
+    for _,internal in ipairs({"claimIds","private-claim","Internal.Path","operator"}) do assert(not shown:find(internal,1,true),"summary exposes "..internal) end
+    for _,line in ipairs(work.rightLines) do assert(getTextManager():MeasureStringX(UIFont.Small,line)<=work.right.width-28,"a long evidence token must wrap within the inspector") end
+    assert(work.inspectorText:find(id,1,true) and work.inspectorText:find("Internal.Path",1,true),"full scrollable details must retain canonical identifiers and source detail")
+end)
+
+test("result and map labels fit measured space without splitting Unicode scalars",function()
+    local Text=require "KnoxAtlas/Text"; local Json=require "KnoxAtlas/Json"
+    local title=string.rep(assert(Text.fromCodepoint(233))..assert(Text.fromCodepoint(128678)),40)
+    local view={settings={values=Settings.defaults()},selection={},map={markers={{id="unicode",evidence="annotation",point={x=50,y=50},label=title}}}}
+    local drawn={}; local map={width=300,height=200,mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end},drawRect=function() end,drawRectBorder=function() end,
+        drawText=function(_,text,x) drawn[#drawn+1]={text=text,width=300-x-12} end}
+    Overlay.draw(map,view)
+    assert(#drawn==1 and drawn[1].text~=title)
+    for _,row in ipairs(drawn) do assert(Json.encode(row.text),"a truncated map label must remain valid Unicode"); assert(getTextManager():MeasureStringX(UIFont.Small,row.text)<=row.width) end
+    local work=workspace(view); local list=classes.KnoxAtlasVirtualList:new(0,0,220,100,work,"results")
+    list:setRows({{id="unicode",name=title,subtitle=title}})
+    local old=ISPanelJoypad.prerender; ISPanelJoypad.prerender=function() end
+    local texts={}; list.setStencilRect=function() end; list.clearStencilRect=function() end; list.drawRect=function() end; list.drawRectBorder=function() end; list.drawTextRight=function() end
+    list.drawText=function(_,text,x) texts[#texts+1]={text=text,x=x} end
+    list:prerender(); ISPanelJoypad.prerender=old
+    assert(#texts>=3 and texts[3].text=="Route","the result navigation action must have a readable label")
+    for i=1,2 do assert(Json.encode(texts[i].text),"a result label must retain complete Unicode scalars"); assert(getTextManager():MeasureStringX(UIFont.Small,texts[i].text)<=128,"title and subtitle must leave room for the separate route action") end
+end)
+
+test("scaled form descriptions labels and fields use native font metrics",function()
+    local original=getTextManager
+    getTextManager=function() return {MeasureStringX=function(_,_,text) return #text*10 end,getFontHeight=function() return 32 end} end
+    local work=formWorkspace({})
+    work:form("Scaled",{{key="name",label="A long field label that wraps within a scaled form",value="Draft"}},{{label="Close",run=function() end}},"First line\nSecond line")
+    local sheet=work.sheet; local labels={}
+    for _,child in ipairs(sheet.body.children) do if child.name then labels[#labels+1]=child end end
+    assert(labels[2].y-labels[1].y>=32 and labels[1].height>=32,"scaled description lines cannot overlap")
+    local control=sheet.controls.name.control; local last=labels[#labels]
+    assert(control.height>=44 and control.y>=last.y+32,"scaled field text and its preceding label must fit")
+    assert(sheet.body.height>0 and sheet.body:getScrollHeight()>sheet.body.height,"scaled fields remain reachable through the native scroll body")
+    getTextManager=original
+end)
+
+local function builderWorkspace(text)
+    local work,app=workspace({results={rows={{properties={weight={value=3,unit="kg"},customRating=4}}},facets={category={values={Tool=1},partial=true,unknown=2}}}})
+    work.search=ISTextEntryBox:new(text,0,0,400,28); work.closeSheet=function() end
+    work.browser=function(self,title,rows,pick)
+        self.builderRows=rows; self.builderPick=pick
+        self.builderSheet={body=element(0,0,500,350)}
+        return self.builderSheet,element(0,0,450,250)
+    end
+    return work,app
+end
+
+test("removing nested query children normalizes empty and unary drafts without running them",function()
+    for _,expression in ipairs({'ALL(kind IN (item)) WITHIN building','NOT (kind IN (item))'}) do
+        local work,app=builderWorkspace(expression)
+        local original=assert(require("KnoxAtlas/Query").parse(expression)); local before=assert(require("KnoxAtlas/Query").format(original))
+        work:showQueryBuilder(original); work.builderPick(work.builderRows[2]); activate(work,"Remove")
+        assert(#work.builderRows==1 and work.builderRows[1].node.type=="text" and work.builderRows[1].node.value=="","removing the only predicate must leave a valid empty query")
+        assert(app.action==nil and require("KnoxAtlas/Query").format(original)==before,"draft editing must not mutate the supplied AST or execute a query")
+        work.builderSheet.body.children[1]:forceClick()
+        assert(app.action.type=="setQueryAst" and require("KnoxAtlas/Query").format(app.action.ast),"Apply must submit a valid normalized query")
+    end
+    local work=builderWorkspace('kind IN (item) AND (name = "Nails" OR category = "Tool")')
+    work:showQueryBuilder(); work.builderPick(work.builderRows[5]); activate(work,"Remove")
+    local ast=work.builderRows[1].node
+    assert(ast.type=="and" and ast.children[2].type=="predicate" and ast.children[2].field=="name","a unary ordinary group must collapse to its surviving predicate")
+end)
+
+test("typed query conditions preserve numbers booleans units and independent drafts",function()
+    local work,app=builderWorkspace('weight <= 3 kg')
+    work:showQueryBuilder(); work.builderPick(work.builderRows[1])
+    assert(field(work,"literalType").value=="number" and field(work,"value").value=="3" and field(work,"unit").value=="kg")
+    activate(work,"Apply typed condition",{value="42.5",unit="kg",indexedField="weight",op="<="})
+    local node=work.builderRows[1].node
+    assert(node.value.type=="number" and node.value.value==42.5 and node.value.unit=="kg" and app.action==nil)
+    work.builderPick(work.builderRows[1]); activate(work,"Apply typed condition",{field="customFlag",indexedField="",op="=",literalType="boolean",value="false",unit=""})
+    assert(work.builderRows[1].node.value.value==false and work.builderRows[1].node.value.type=="boolean")
+    work.builderPick(work.builderRows[1]); assert(field(work,"value").value=="false","editing a false literal must retain false")
+    work:showFilters(); local indexed={}; for _,option in ipairs(field(work,"field").options) do indexed[option]=true end
+    assert(indexed.weight and indexed.customRating,"arbitrary indexed numeric fields must be available in the visual picker")
+    work:showFacets({category={values={Tool=1},partial=true,unknown=2}})
+    local facet; for _,row in ipairs(work.builderRows) do if row.field=="category" then facet=row end end
+    assert(facet.subtitle:find("Partial coverage",1,true) and facet.subtitle:find("2 unknown",1,true),"the all-facets browser must disclose partial and unknown coverage")
+    work=builderWorkspace('weight IN (1 kg, 2 g, "unknown", false, "")')
+    work:showQueryBuilder(); work.builderPick(work.builderRows[1])
+    assert(field(work,"literalType").value=="typed","mixed IN values need per-value literal types")
+    activate(work,"Apply typed condition")
+    local literals=work.builderRows[1].node.values
+    assert(#literals==5 and literals[1].type=="number" and literals[1].value==1 and literals[1].unit=="kg")
+    assert(literals[2].type=="number" and literals[2].value==2 and literals[2].unit=="g")
+    assert(literals[3].type=="string" and literals[3].value=="unknown" and literals[4].type=="boolean" and literals[4].value==false and literals[5].value=="","reopening and applying cannot coerce heterogeneous or empty literals")
+end)
+
+test("editing a saved road choice preserves its identity and owning leg",function()
+    local anchor={entry={x=20,y=0,z=0},exit={x=40,y=0,z=0},geometry={{x=20,y=0,z=0},{x=40,y=0,z=0}}}
+    local choice={id="chosen",fromStopId="a",toStopId="b",mode="must",direction="forward",anchor=anchor,order=3,approvedExceptions={highways=true}}
+    local work,app=workspace({plan={stops={{id="a"},{id="b"}},roads={choice}}})
+    work:editRoad(choice)
+    assert(field(work,"leg").value=="leg-a>b","the editor must reopen the actual owning leg")
+    activate(work,"Preview choice",{mode="prefer",direction="reverse"})
+    local edit=app.action.edit
+    assert(app.action.type=="previewEdit" and edit.type=="updateRoad" and edit.roadId=="chosen","an existing choice must submit a stable-identity update")
+    assert(edit.changes.fromStopId=="a" and edit.changes.toStopId=="b" and edit.changes.mode=="prefer" and edit.changes.direction=="reverse")
+    assert(choice.mode=="must" and choice.direction=="forward" and choice.order==3 and choice.approvedExceptions.highways,"opening a preview cannot mutate saved intent")
+end)
+
+test("settings describe their effects and profile selection advertises only global scope",function()
+    for _,spec in ipairs(Settings.schema) do assert(#spec.description>#spec.label+8 and spec.description~=spec.label..".","setting lacks a useful effect explanation "..spec.key) end
+    local work,app=workspace({})
+    work:editSetting(Settings.byKey["privacy.profile"])
+    assert(#field(work,"scope").options==1 and field(work,"scope").value=="global")
+    activate(work,"Apply",{value="Separate test profile"}); assert(app.action.scope=="global")
+    local resolved,origins,errors=Settings.resolve({["privacy.profile"]="Global"},{["privacy.profile"]="World"},{["privacy.profile"]="Session"})
+    assert(resolved["privacy.profile"]=="Global" and origins["privacy.profile"]=="global" and #errors==2,"unsupported layers cannot silently replace the profile selector")
+    local spec=Settings.byKey["map.reducedMotion"]
+    assert(spec.capability and spec.unsupported:find("no animation",1,true),"an always-instant build must explain why this control has no optional effect")
+end)
+
+test("shortcut changes reject nonexistent native reserved and duplicate bindings",function()
+    local oldKeyboard,oldBindings,oldOptions,oldCore=Keyboard,keyBinding,MainOptions,getCore
+    Keyboard={KEY_F7=65,KEY_F8=66,KEY_F9=67,KEY_F12=88,KEY_Q=16,KEY_W=17,KEY_NUMPAD1=79}
+    keyBinding={{value="[Player Control]"},{value="Forward",key=17},{value="[Inventory]"},{value="Inventory",key=88}}
+    MainOptions={keys={{value="Forward",key=16},{value="Inventory",key=88,ctrl=true}}}; getCore=nil
+    assert(not Settings.validate("controls.open","W"))
+    assert(not Settings.validate("controls.open","Ctrl+W"))
+    assert(not Settings.validate("controls.open","Ctrl+THIS_KEY_DOES_NOT_EXIST"))
+    assert(not Settings.validate("controls.open","Ctrl+Q"),"a rebound movement key remains reserved")
+    assert(not Settings.validate("controls.open","Ctrl+F12"),"a matching native chord must be rejected")
+    assert(not Settings.validate("controls.open","Shift+Ctrl+F7",Settings.defaults()),"modifier order cannot hide an Atlas duplicate")
+    assert(not Settings.validate("controls.open","Alt+F12",Settings.defaults()),"native actions can consume the key code regardless of Atlas modifiers")
+    assert(Settings.validate("controls.open","Alt+NUMPAD1",Settings.defaults()),"existing native keys must not be restricted to a handwritten letter list")
+    local parsed=assert(Settings.binding("Shift+Ctrl+F8")); assert(parsed.chord=="Ctrl+Shift+F8" and parsed.key==66)
+    Keyboard,keyBinding,MainOptions,getCore=oldKeyboard,oldBindings,oldOptions,oldCore
+end)
+
+test("global shortcuts pause for native text entry and focused sheet fields",function()
+    local oldKeyboard,oldCore,oldCtrl,oldAlt,oldShift=Keyboard,getCore,isCtrlKeyDown,isAltKeyDown,isShiftKeyDown
+    Keyboard={KEY_F7=65,KEY_F8=66,KEY_F9=67}; local focused=true
+    getCore=function() return {isDoingTextEntry=function() return focused end} end
+    isCtrlKeyDown=function() return true end; isAltKeyDown=function() return false end; isShiftKeyDown=function() return false end
+    local handler; Events={OnKeyPressed={Add=function(value) handler=value end,Remove=function() handler=nil end}}
+    local view={settings={values=Settings.defaults()},execution={status="active"},plan={stops={}},guidance={}}
+    local app={playerNum=0,view=function() return view end,dispatch=function(self,action) self.action=action; return true end}
+    local detach=UI.install(app)
+    handler(Keyboard.KEY_F8); assert(app.action==nil,"typing in any native text control must suppress a global recenter")
+    focused=false; handler(Keyboard.KEY_F8); assert(app.action.type=="recenter","the same shortcut must act again after text entry ends")
+    detach()
+    local work=workspace({}); work.search={isFocused=function() return false end}; work.sheet={controls={note={control={isFocused=function() return true end}}}}
+    assert(work:hasTextFocus(),"sheet entries must participate even when the main search is not focused")
+    Keyboard,getCore,isCtrlKeyDown,isAltKeyDown,isShiftKeyDown=oldKeyboard,oldCore,oldCtrl,oldAlt,oldShift
+end)
+
+test("guidance renders the current vehicle-relative maneuver",function()
+    local work=workspace({settings={values=Settings.defaults()},guidance={reversing=true,maneuver={kind="left",vehicleRelativeKind="right",instruction="Turn left",distanceTiles=40}}})
+    local panel=element(0,0,440,220); local drawn={}
+    panel.setStencilRect=function() end; panel.clearStencilRect=function() end; panel.drawText=function(_,text) drawn[#drawn+1]=text end
+    local old=ISPanelJoypad.prerender; ISPanelJoypad.prerender=function() end
+    work:drawGuidance(panel); ISPanelJoypad.prerender=old
+    assert(drawn[1]=="Reversing | Turn right","guidance must follow vehicle orientation rather than repeat the graph-relative turn")
+end)
+
+test("road intervals follow bends and retain the source identity without changing native geometry",function()
+    local source={id="native-corridor",geometry={{x=0,y=0,z=1},{x=100,y=0,z=1},{x=100,y=100,z=1}},anchor={sourceId="local",nativeRoadId="Nav-17",contextSignature="junctions",mapSignature="world",width=12,permittedDirection="forward"}}
+    local section=assert(Overlay.interval(source,75,125))
+    assert(#section.geometry==3 and section.geometry[1].x==75 and section.geometry[1].y==0)
+    assert(section.geometry[2].x==100 and section.geometry[2].y==0 and section.geometry[3].x==100 and section.geometry[3].y==25)
+    assert(section.anchor.entry.z==1 and section.anchor.exit.z==1 and section.anchor.nativeRoadId=="Nav-17" and section.anchor.width==12 and section.anchor.permittedDirection=="forward")
+    assert(#source.geometry==3 and source.anchor.entry==nil and source.geometry[1].x==0,"interval drafts must not mutate the native road")
+    assert(not Overlay.interval(source,125,75) and not Overlay.interval(source,-1,20) and not Overlay.interval(source,20,201))
+    local extended=assert(Overlay.interval(section,25,175)); assert(extended.geometry[1].x==25 and extended.geometry[3].y==75,"handles can extend beyond the initial short interval")
+end)
+
+test("overlapping roads retain every nearby candidate and disclose its actual floor",function()
+    local roads={}
+    for i,z in ipairs({0,0,1}) do roads[i]={id="road-"..i,label="Road "..i,explored=true,geometry={{x=0,y=i==2 and 4 or 0,z=z},{x=100,y=i==2 and 4 or 0,z=z}},anchor={contextSignature="native-"..i}} end
+    local map={mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end}}
+    local view={map={roads=roads,floor=0},settings={values=Settings.defaults()}}
+    local candidates=Overlay.roadCandidates(map,50,1,view)
+    assert(#candidates==3,"parallel and vertically overlapping roads must remain separate choices")
+    local hit=Overlay.hitTest(map,50,1,view); assert(hit.kind=="road" and #hit.candidates==3)
+    local work=workspace(view); work.browser=function(self,_,rows,choose) self.candidates=rows; self.choose=choose end
+    work:chooseRoad(nil,candidates)
+    assert(#work.candidates==3 and work.candidates[2].subtitle:find("Floor 1",1,true),"candidate labels must distinguish the elevated road")
+end)
+
+test("entry and exit forms preview the selected interval on the owning leg",function()
+    local plan=assert(Routing.newPlan({{id="depot",point={x=100,y=100,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{}))
+    local source={id="bent",geometry={{x=0,y=0,z=0},{x=100,y=0,z=0},{x=100,y=100,z=0}},anchor={sourceId="local",nativeRoadId="native-23",contextSignature="bent"}}
+    local work,app=workspace({plan=plan,map={roads={source}}})
+    work:editRoad(source); activate(work,"Preview choice",{entry=75,exit=125,direction="reverse",mode="must"})
+    local choice=app.action.edit.choice
+    assert(choice.fromStopId=="origin" and choice.toStopId=="stop-1" and choice.direction=="reverse")
+    assert(choice.anchor.entry.x==75 and choice.anchor.entry.y==0 and choice.anchor.exit.x==100 and choice.anchor.exit.y==25 and #choice.anchor.geometry==3)
+    assert(choice.anchor.nativeRoadId=="native-23" and #plan.roads==0)
+    app.action=nil; activate(work,"Preview choice",{entry=125,exit=75})
+    assert(app.action==nil and work.status:find("nonempty interval",1,true),"invalid interval input must preserve the form and dispatch nothing")
+end)
+
+test("route shaping uses the moved release point and does not treat a road click as a drag",function()
+    local view={mode="Plan",plan={revision=1,stops={},calculation={legs={{id="leg-origin>depot",fromStopId="origin",toStopId="depot"}}}},map={roads={{id="target-road",explored=true,geometry={{x=0,y=80,z=0},{x=300,y=80,z=0}},anchor={contextSignature="target"}}},route={{id="leg-origin>depot",geometry={{x=0,y=50,z=0},{x=300,y=50,z=0}}}}},settings={values=Settings.defaults()}}
+    view.settings.values["controls.shapeDrag"]=true
+    local work,app,detach=exportWorkspace(view); local map=work.map; local mx,my=50,50
+    map.mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end,uiToWorldX=function(_,x) return x end,uiToWorldY=function(_,_,y) return y end}
+    map.getMouseX=function() return mx end; map.getMouseY=function() return my end
+    work.browser=function(self,_,rows,choose) self.candidates=rows; self.choose=choose end
+    map:onMouseDown(50,50); map:onMouseUp(50,50)
+    assert(work.candidates==nil and app.action==nil,"an unmoved route click cannot create a shaping edit")
+    map:onMouseDown(50,50); mx,my=200,80; map:onMouseMove(150,30)
+    assert(work.candidates==nil and app.action==nil,"pointer movements must not request route calculations")
+    map:onMouseUp(200,80)
+    assert(#work.candidates==1 and work.candidates[1].id=="target-road")
+    local road=work.candidates[1].road
+    assert(road.anchor.entry.x==160 and road.anchor.exit.x==240 and road.anchor.entry.y==80,"the bounded interval must center on the release road, not the initial click")
+    work.choose(work.candidates[1]); assert(field(work,"leg").value=="leg-origin>depot")
+    detach()
+end)
+
+test("map interval handles move along source geometry and reopen the numeric review",function()
+    local road={id="road",explored=true,geometry={{x=0,y=0,z=0},{x=100,y=0,z=0},{x=100,y=100,z=0}},anchor={contextSignature="road",nativeRoadId="N1"}}
+    local plan=assert(Routing.newPlan({{id="depot",point={x=100,y=100,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{}))
+    local view={plan=plan,map={roads={road}},settings={values=Settings.defaults()}}
+    local work,app,detach=exportWorkspace(view); local map=work.map; local mx,my=75,0
+    map.mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end,uiToWorldX=function(_,x) return x end,uiToWorldY=function(_,_,y) return y end}
+    map.getMouseX=function() return mx end; map.getMouseY=function() return my end
+    work:editRoad(assert(Overlay.interval(road,75,125)))
+    map:onMouseDown(75,0); mx,my=25,0; map:onMouseMove(-50,0)
+    assert(work.roadEdit.road.anchor.entry.x==25 and work.roadEdit.road.anchor.exit.y==25)
+    map:onMouseUp(25,0)
+    assert(field(work,"entry").value==25 and field(work,"exit").value==125 and work.roadEdit.road.anchor.nativeRoadId=="N1")
+    assert(app.action.type=="inspectRoad","moving a handle must not start a graph search or apply a route")
+    map.symbolsUI={currentTool={}}
+    map:onMouseDown(25,0); mx,my=80,0; map:onMouseMove(55,0); map:onMouseUp(80,0)
+    assert(field(work,"entry").value==25,"a native drawing tool must keep its input priority")
+    detach()
+end)
+
+test("keyboard and controller reorders accumulate on the visible candidate order",function()
+    local plan=assert(Routing.newPlan({{id="a",point={x=10,y=0,z=0}},{id="b",point={x=20,y=0,z=0}},{id="c",point={x=30,y=0,z=0}},{id="d",point={x=40,y=0,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{}))
+    for index,id in ipairs({"a","b","c","d"}) do plan.stops[index].id=id end
+    local view={plan=plan,settings={values=Settings.defaults()}}
+    local work,app=workspace(view); local calls=0
+    app.dispatch=function(_,action)
+        assert(action.type=="previewEdit"); calls=calls+1
+        local source=action.previewId and view.preview.plan or view.plan
+        if calls>1 then assert(action.previewId==view.preview.id,"the next move must identify the current preview") end
+        local candidate=assert(Routing.edit(source,action.edit))
+        view.preview={id="preview-"..calls,kind="edit",inputRevision=plan.revision,plan=candidate,status="running"}; return true
+    end
+    local list=setmetatable({workspace=work,kind="route",rows={{id="d",stopIndex=4}},cursor=1,reorder=true},{__index=classes.KnoxAtlasVirtualList})
+    isCtrlKeyDown=function() return true end
+    list:onKeyRelease(Keyboard.KEY_UP); list:onKeyRelease(Keyboard.KEY_UP); list:onJoypadDirLeft()
+    assert(view.preview.plan.stops[1].id=="d" and view.preview.plan.stops[2].id=="a" and view.plan.stops[4].id=="d" and calls==3)
+    view.preview.kind="load"
+    local _,id=work:editPlan(); assert(id==nil,"a load preview is not an editable reorder draft")
+end)
+
+test("atomic shortcut swaps resolve independently of table traversal order",function()
+    local global={["controls.open"]="Ctrl+F8",["controls.recenter"]="Ctrl+F7"}
+    local values,origins,errors=Settings.resolve(global)
+    assert(values["controls.open"]=="Ctrl+F8" and values["controls.recenter"]=="Ctrl+F7" and #errors==0)
+    assert(origins["controls.open"]=="global" and origins["controls.recenter"]=="global")
+    local duplicate={["controls.open"]="Alt+F12",["controls.recenter"]="Alt+F12"}
+    values,origins,errors=Settings.resolve(duplicate)
+    assert(values["controls.open"]==Settings.byKey["controls.open"].default and values["controls.recenter"]==Settings.byKey["controls.recenter"].default and #errors==2,"both conflicting overrides must fall back deterministically")
+end)
+
+test("native custom bindings disable only conflicting Atlas defaults with visible reasons",function()
+    local oldKeyboard,oldBindings,oldOptions,oldCore=Keyboard,keyBinding,MainOptions,getCore
+    Keyboard={KEY_F7=65,KEY_F8=66,KEY_F9=67}; MainOptions=nil; getCore=nil
+    keyBinding={{value="Custom native action",key=65}}
+    local values,origins,errors=Settings.resolve()
+    assert(values["controls.open"]=="" and values["controls.search"]=="" and origins["controls.open"]=="disabled")
+    assert(values["controls.recenter"]=="Ctrl+F8" and values["controls.stop"]=="Ctrl+F9" and #errors==2)
+    assert(errors[1].error:find("Custom native action",1,true) and Settings.validate("controls.open","",values),"a disabled shortcut must explain the native conflict and remain configurable")
+    Keyboard,keyBinding,MainOptions,getCore=oldKeyboard,oldBindings,oldOptions,oldCore
+end)
+
+test("road direction controls update the map arrows without applying the draft",function()
+    local road={id="road",geometry={{x=20,y=0,z=0},{x=40,y=0,z=0}},anchor={entry={x=20,y=0,z=0},exit={x=40,y=0,z=0}}}
+    local work,app=workspace({plan={stops={{id="depot"}},roads={}},map={roads={road}}})
+    work:editRoad(road)
+    local sheet=work.dialog.sheet
+    sheet.controls.direction.control.onChange(nil,{selected=3})
+    assert(work.roadEdit.direction=="reverse")
+    local drawn={}; local map={mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end},
+        drawLine2=function(_,ax,ay,bx,by) drawn[#drawn+1]={ax=ax,ay=ay,bx=bx,by=by} end,drawRect=function() end,drawRectBorder=function() end,drawText=function() end}
+    Overlay.drawEdit(map,work.roadEdit)
+    assert(#drawn==3 and drawn[2].ax>drawn[2].bx and drawn[3].ax>drawn[3].bx,"the reverse arrow must point from B toward A")
+    assert(app.action.type=="inspectRoad","direction previews must not calculate or apply")
+end)
+
+test("a rejected shortcut override explains its fallback in the actual setting editor",function()
+    local work=workspace({settings={values=Settings.defaults(),origins={["controls.open"]="disabled"},errors={{key="controls.open",scope="default",error="Conflicts with native action Camera"}}}})
+    work.app:view().settings.values["controls.open"]=""
+    work:editSetting(Settings.byKey["controls.open"])
+    assert(work.dialog.description:find("Conflicts with native action Camera",1,true) and work.dialog.description:find("Atlas map button remains available",1,true))
+end)
+
+test("full route preferences preview an independently specified origin and round trip",function()
+    local graph=finish(Routing.graphJob({{id="road",points={{x=0,y=0,z=0},{x=100,y=0,z=0}},properties={highway=false,surface="paved"}}}))
+    local plan=assert(Routing.newPlan({{id="depot",point={x=100,y=0,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{objective="shortest",excludedRegions={"keep-region"}},{id="world"}))
+    local work,app=workspace({plan=plan,map={position={x=10,y=0,z=0}}})
+    work:routePreferences()
+    for _,key in ipairs({"route.turnPenalty","route.uTurnPenalty","route.staticRisk","route.observedRisk","route.distanceWeight","route.riskWeight","vehicle.manualProfile","vehicle.trailer","navigation.arrivalRadius","originMode","returnToOrigin","excludedRegions"}) do assert(field(work,key),"missing route control "..key) end
+    activate(work,"Preview preferences",{objective="balanced",originMode="fixed",originX=10,originY=0,originZ=0,returnToOrigin=true,
+        ["route.turnPenalty"]=0,["route.uTurnPenalty"]=0,["route.distanceWeight"]=2,["route.timeWeight"]=0,["route.fuelWeight"]=0,["route.riskWeight"]=0})
+    local candidate=assert(Routing.edit(plan,app.action.edit))
+    local result=finish(Routing.calculateJob(graph,candidate,{suppressAlternatives=true}))
+    assert(result.feasible and result.distanceTiles==180 and result.returnStop.target.x==10,"a fixed origin at 10 visits 100 and returns 90+90 tiles")
+    assert(candidate.settings.excludedRegions[1]=="keep-region" and candidate.settings.weights.distance==2 and plan.origin.point.x==0 and plan.settings.returnToOrigin==nil)
+end)
+
+test("manual vehicle preferences require an explicit script and remain route-local",function()
+    local plan=assert(Routing.newPlan({{point={x=100,y=0,z=0}}},{mode="current"},{objective="shortest"}))
+    local work,app=workspace({plan=plan})
+    work:routePreferences(); activate(work,"Preview preferences",{vehiclePreference="manual"})
+    assert(app.action==nil and work.status:find("manual vehicle script",1,true))
+    activate(work,"Preview preferences",{vehiclePreference="manual",["vehicle.manualProfile"]="Base.PickUpTruck",["vehicle.trailer"]="manual",["vehicle.fuelReserve"]=25})
+    assert(app.action.edit.vehicleProfile.preference=="manual" and app.action.edit.settings["vehicle.autoDetect"]==false and app.action.edit.settings["vehicle.manualProfile"]=="Base.PickUpTruck")
+    assert(app.action.edit.settings["vehicle.trailer"]=="manual" and app.action.edit.settings["vehicle.fuelReserve"]==25)
+    assert(plan.vehicleProfile.preference==nil and work.app:view().settings.values["vehicle.autoDetect"]==true)
+end)
+
+test("closure controls block a real route and retain unrelated closures until explicit removal",function()
+    local graph=finish(Routing.graphJob({{id="road",points={{x=0,y=0,z=0},{x=100,y=0,z=0}}}}))
+    local plan=assert(Routing.newPlan({{point={x=100,y=0,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{objective="shortest"}))
+    local existing={label="Other floor",x=50,y=0,z=1,radius=5}; plan.blocks={existing}
+    local work,app=workspace({plan=plan,map={position={x=50,y=0,z=0}}})
+    work:editBlock(); activate(work,"Preview closure",{label="Blocked gate",shape="circle",x=50,y=0,z=0,radius=5})
+    local candidate=assert(Routing.edit(plan,app.action.edit))
+    assert(#candidate.blocks==2 and candidate.blocks[1].z==1 and #plan.blocks==1)
+    local result=finish(Routing.calculateJob(graph,candidate,{suppressAlternatives=true}))
+    assert(not result.feasible,"a radius-five closure centered on the only road must prevent passage")
+    work.app:view().plan=candidate; work:editBlock(candidate.blocks[2],2); activate(work,"Remove closure")
+    local cleared=assert(Routing.edit(candidate,app.action.edit))
+    result=finish(Routing.calculateJob(graph,cleared,{suppressAlternatives=true})); assert(result.feasible and result.distanceTiles==100 and #cleared.blocks==1)
+    work:editBlock(); app.action=nil; activate(work,"Preview closure",{shape="rectangle",x=10,y=10,x2=5,y2=20,z=0})
+    assert(app.action==nil and work.status:find("maxima",1,true),"a reversed rectangle must preserve the draft and report its error")
+end)
+
+test("saved routes always offer current settings and enumerate every changed preference",function()
+    local view={settings={values=Settings.defaults()}}
+    view.settings.values["library.loadSettings"]="saved"
+    local plan={id="saved",name="Cross-town",origin={mode="current"},vehicleProfile={preference="current"},stops={},roads={},settings={objective="fuel",["route.turnPenalty"]=15,["route.staticRisk"]=true,["vehicle.fuelReserve"]=30,["navigation.arrivalRadius"]=20}}
+    local work,app=workspace(view)
+    work:libraryActions(plan)
+    assert(field(work,"settings").value=="saved")
+    for _,name in ipairs({"Route objective","Turn penalty","Use static population priors","Fuel reserve","Arrival radius"}) do assert(work.dialog.description:find(name,1,true),"comparison must include "..name) end
+    activate(work,"Load preview",{settings="current"})
+    assert(app.action.type=="loadPlan" and app.action.settings=="current" and app.action.preview==true)
+    work:libraryActions(plan); activate(work,"More"); activate(work,"Append stops")
+    assert(app.action.type=="loadPlan","append without a receiving route cannot replace the route or start a load")
+    view.plan={id="receiving",revision=1,stops={}}; work:libraryActions(plan); activate(work,"More"); activate(work,"Append stops")
+    assert(app.action.type=="appendPlan" and app.action.planId=="saved" and app.action.preview==true,"append is a distinct preview transaction")
+end)
+
+test("library resume belongs only to the eligible current execution",function()
+    local plan={id="saved",revision=4,name="Trip",settings={},scope={id="world"}}
+    local view={plan=plan,execution={planId="saved",planRevision=4,scopeId="world",status="paused"},diagnostics={scope={id="world"}}}
+    local work,app=workspace(view)
+    local eligible=work:resumeEligibility(plan); assert(eligible)
+    work:libraryActions(plan); activate(work,"More"); activate(work,"Resume this trip")
+    assert(app.action.type=="startTrip" and app.action.mode=="resume")
+    for _,change in ipairs({{planRevision=3},{scopeId="another-world"},{planId="other"},{status="finished"}}) do
+        local execution={planId="saved",planRevision=4,scopeId="world",status="paused"}; for key,value in pairs(change) do execution[key]=value end
+        view.execution=execution; app.action=nil
+        local canResume,reason=work:resumeEligibility(plan); assert(not canResume and #reason>20)
+        work:libraryActions(plan); activate(work,"More"); activate(work,"Resume this trip")
+        assert(app.action==nil and #work.status>20,"invalid resume must retain the current trip and explain its incompatibility")
+    end
+end)
+
+test("Mods settings open without a full map and preserve controller focus on close",function()
+    local oldAllowed,oldShow,oldMini,oldPZAPI,oldOptions=ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap,getPlayerMiniMap,PZAPI,package.preload["PZAPI/ModOptions"]
+    local launch
+    package.preload["PZAPI/ModOptions"]=function() return true end
+    PZAPI={ModOptions={getOptions=function() return nil end,create=function()
+        return {addDescription=function() end,addButton=function(_,_,_,_,callback) launch=callback end}
+    end}}
+    ISWorldMap.IsAllowed=function() return false end
+    ISWorldMap.ShowWorldMap=function() error("settings must not open a forbidden full map") end
+    getPlayerMiniMap=function() return nil end; ISWorldMap_instance=nil
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local prior=element(); setJoypadFocus(0,prior)
+    local view={settings={values=Settings.defaults()}}
+    local app={playerNum=0,view=function() return view end,dispatch=function(self,action) self.action=action; return true end}
+    local detach=UI.install(app)
+    assert(launch,"the native Mods options must expose the Atlas settings launcher")
+    launch()
+    local host; for candidate in pairs(managed) do if candidate.app==app then host=candidate end end
+    assert(host and host.sheet and getJoypadFocus(0)==host.sheet and ISWorldMap_instance==nil)
+    host:editSetting(Settings.byKey["map.opacity"])
+    host.sheet.controls.value.control:setText("0.5"); host.sheet.actionButtons[1]:forceClick()
+    assert(app.action.type=="setSetting" and app.action.key=="map.opacity" and app.action.value==0.5)
+    assert(host.active==false and getJoypadFocus(0)==prior and managed[host]==nil,"closing settings must remove its host and restore the prior visible control")
+    assert(UI.openSettings(app)); detach()
+    local count=0; for _ in pairs(managed) do count=count+1 end; assert(count==0,"detach removes the settings and compact hosts")
+    ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap,getPlayerMiniMap,PZAPI,package.preload["PZAPI/ModOptions"]=oldAllowed,oldShow,oldMini,oldPZAPI,oldOptions
+end)
+
+test("library notes are searchable and list explanations remain above their controls",function()
+    local view={library={{id="quiet",name="Camp",notes="Bring the welding mask",tags={"supplies"},modified=1000,stops={},roads={}}},clock={wallMs=121000}}
+    local work=formWorkspace(view); work.width=640; work.height=720
+    work:showLibrary()
+    local sheet=work.sheet; local list
+    for _,child in ipairs(sheet.body.children) do if child.kind=="browser" then list=child end end
+    assert(list and list.rows[1].subtitle:find("Modified 2 minutes ago",1,true),"last modified must be readable relative time rather than a raw millisecond count")
+    sheet.search:setText("welding mask"); sheet.search.onTextChange(); assert(#list.rows==1)
+    sheet.search:setText("unmatched"); sheet.search.onTextChange(); assert(#list.rows==0)
+    local explanation="Choose the actual road and floor before editing an interval."
+    work:browser("Candidates",{{id="one",name="Road"}},function() end,explanation)
+    sheet=work.sheet; local labelBottom=0
+    for _,child in ipairs(sheet.body.children) do if child.name then labelBottom=math.max(labelBottom,child.y+child.height) end end
+    assert(labelBottom>0 and sheet.search.y>=labelBottom,"browser explanations must not be covered by the list search field")
+end)
+
+test("one vehicle mode controls route-local detection without contradictory fields",function()
+    local plan={settings={["vehicle.autoDetect"]=false,["vehicle.manualProfile"]="Base.StepVan"},vehicleProfile={},origin={mode="current"}}
+    local work,app=workspace({plan=plan})
+    work:routePreferences()
+    assert(field(work,"vehicle.autoDetect")==nil and field(work,"vehiclePreference").value=="manual","the explicit vehicle mode replaces the contradictory auto-detect checkbox")
+    activate(work,"Preview preferences"); assert(app.action.edit.settings["vehicle.autoDetect"]==false and app.action.edit.vehicleProfile.preference=="manual")
+    activate(work,"Preview preferences",{vehiclePreference="current"}); assert(app.action.edit.settings["vehicle.autoDetect"]==true)
+    app.action=nil; work:createRoute({"target"}); activate(work,"Create plan",{vehicle="manual"})
+    assert(app.action==nil and work.status:find("Vehicle settings",1,true),"a new manual plan must require the actual configured script")
+end)
+
+test("scoped previews name the actual start and retained directional join",function()
+    local graph=finish(Routing.graphJob({{id="road",sourceId="native",mapSignature="map",points={{x=0,y=0,z=0},{x=200,y=0,z=0}}}}))
+    local plan=assert(Routing.newPlan({{point={x=100,y=0,z=0}},{point={x=200,y=0,z=0}}},{mode="fixed",point={x=0,y=0,z=0}},{objective="shortest"}))
+    local previous=finish(Routing.calculateJob(graph,plan,{suppressAlternatives=true}))
+    local candidate=assert(Routing.edit(plan,{type="addRoad",choice={fromStopId="origin",toStopId="stop-1",mode="must",direction="forward",
+        anchor={sourceId="native",mapSignature="map",z=0,geometry={{x=20,y=0,z=0},{x=40,y=0,z=0}},entry={x=20,y=0,z=0},exit={x=40,y=0,z=0}}}}))
+    local calculation=finish(Routing.calculateJob(graph,candidate,{suppressAlternatives=true},{kind="selectedLeg",legId=previous.legs[1].id},previous))
+    assert(calculation.feasible and calculation.distanceTiles==200)
+    local work=workspace({plan=plan,preview={id="preview",kind="edit",status="ready",plan=candidate,calculation=calculation}})
+    work:previewActions()
+    assert(work.dialog.description:find("Actual start 0, 0 | Floor 0",1,true))
+    assert(work.dialog.description:find("Retained join 100, 0 | Floor 0",1,true),"the retained suffix starts at the first stop, not the road entry or destination")
+    assert(work.dialog.description:find("Selected leg",1,true) and work.dialog.description:find("retained direction",1,true))
+end)
+
+test("conflicted previews expose concrete resolutions and preserve the original route",function()
+    local plan={id="route",revision=1,name="Original",stops={},settings={}}
+    local resolutions={"Choose another section.","Remove the selected road choice.","Explicitly change this plan's highway rule."}
+    local work,app=workspace({plan=plan,preview={id="conflict",kind="edit",status="conflict",plan=plan,conflicts={{message="The selected highway is excluded.",resolutions=resolutions}},scope={kind="approach",retainedJoin={point={x=90,y=20,z=1}}}}})
+    work:previewActions()
+    for _,expected in ipairs(resolutions) do assert(work.dialog.description:find(expected,1,true),"resolution omitted "..expected) end
+    assert(work.dialog.description:find("Requested join 90, 20 | Floor 1",1,true) and work.dialog.description:find("Actual start Not calculated",1,true),"unresolved scope requests must not be described as resolved boundaries")
+    assert(activate(work,"Apply")==false and app.action==nil and plan.name=="Original")
+    local opened=false; work.planActions=function() opened=true end
+    activate(work,"Edit route"); assert(opened and app.action==nil,"review must lead to explicit edit controls without relaxing a restriction")
+end)
+
+test("actual bundled distribution annotations are game references rather than personal notes",function()
+    local part=require "KnoxAtlas/BuiltinSnapshotsData/Part01"
+    local metadata=require "KnoxAtlas/BuiltinSnapshotsData/Metadata"
+    local record
+    for _,candidate in ipairs(part.data.records) do if candidate.name=="AmbulanceDriverOutfit" then record=candidate; break end end
+    assert(record and record.claims[1].evidence=="annotation" and record.claims[1].applicability=="unknown","the fixture must use the actual shipped public claim")
+    local sourceId=record.claims[1].sourceId; local manifest=metadata.data.cache.manifest
+    local view={mode="Explore",inspector={entity=record},sources={{id=sourceId,name=manifest.name,manifest=manifest,localData=true}}}
+    local work=renderableWorkspace(view); work:sync()
+    local shown=table.concat(work.rightLines," ")
+    assert(shown:find("Game reference",1,true) and not shown:find("Personal annotation",1,true))
+    assert(shown:find("Applicability unknown",1,true) and shown:find("Uncertainty provider_snapshot",1,true))
+    assert(work.inspectorText:find(sourceId,1,true) and work.inspectorText:find("Evidence annotation",1,true) and work.inspectorText:find(record.properties.sourcePath,1,true),"full source and evidence detail must remain available")
+    view.sources[1].localData=false; work:sync(); shown=table.concat(work.rightLines," ")
+    assert(shown:find("Reference annotation",1,true) and not shown:find("Game reference",1,true),"self-declared manifest classes cannot substitute for trusted App provenance")
+end)
+
+test("personal annotation labels require the trusted private namespace",function()
+    local claim={sourceId="knoxatlas:private",evidence="annotation",applicability="matched",certainty="personal"}
+    local view={mode="Explore",inspector={entity={id="waypoint:camp",kind="waypoint",name="My camp",claims={claim}}}}
+    local work=renderableWorkspace(view); work:sync()
+    assert(table.concat(work.rightLines," "):find("Personal annotation",1,true))
+    assert(work.inspectorText:find("Source knoxatlas:private",1,true))
+    claim.sourceId="arbitrary_reference_provider"
+    view.sources={{id=claim.sourceId,name="Imported public reference",manifest={sourceClass="private"}}}
+    work:sync(); local shown=table.concat(work.rightLines," ")
+    assert(shown:find("Reference annotation",1,true) and shown:find("Imported public reference",1,true) and not shown:find("Personal annotation",1,true),"a provider cannot become personal evidence by declaring a source class or certainty label")
+end)
+
+test("unknown annotation sources retain unknown labels without borrowing another source",function()
+    local view={mode="Explore",sources={{id="known-game-source",name="Known game facts",localData=true}},inspector={entity={id="reference",name="Unclassified reference",claims={{evidence="annotation"}}}}}
+    local work=renderableWorkspace(view); work:sync(); local shown=table.concat(work.rightLines," ")
+    assert(shown:find("Reference annotation",1,true) and shown:find("Unknown source",1,true) and shown:find("Applicability Unknown",1,true))
+    assert(not shown:find("Game reference",1,true) and not shown:find("Known game facts",1,true) and not shown:find("Personal annotation",1,true))
+    assert(work.inspectorText:find("Source Unknown source",1,true) and work.inspectorText:find("Uncertainty Unknown",1,true))
+end)
+
+test("valid modal input replaces an invalid query without an onTextChange callback",function()
+    local invalid="kind IN ("; local valid="kind IN (waypoint) AND floor = 0"
+    local view={revision=1,mode="Explore",settings={values=Settings.defaults()},results={text=invalid,error="Expected a value",rows={{id="old",name="Last valid row"}},total=1}}
+    local work,app=formWorkspace(view); work.active=true; work.map.width=work.width; work.map.height=work.height
+    work.search=ISTextEntryBox:new(invalid,0,0,200,28); work.lastObservedText=invalid
+    local requests={}
+    app.dispatch=function(self,action)
+        assert(action.type=="query"); requests[#requests+1]=action.text; self.queryText=action.text
+        local ast,err=require("KnoxAtlas/Query").parse(action.text)
+        if not ast then return false,err end
+        return true
+    end
+    work:showFilters(); local sheet=work.sheet
+    sheet.actionButtons[1]:forceClick()
+    assert(work.sheet==sheet and #requests==1 and #sheet.errorLines>0,"the first invalid attempt must retain its draft and show inline feedback")
+    local input=sheet.controls.text.control
+    input.text=valid; input.internalText=valid
+    assert(input:getText()==valid and input:getInternalText()==valid,"both native buffers are current without an onTextChange event, as in the live reproduction")
+    sheet.actionButtons[1]:forceClick()
+    assert(work.sheet==nil and #requests==2 and requests[2]==valid and app.queryText==valid,"Run must read the current control buffer at click time")
+    assert(work.search:getText()==valid and work.status=="Searching...","an accepted modal query must synchronize the main entry before its result view arrives")
+    now=1000; work:prerender(); now=2000; work:prerender()
+    assert(#requests==2 and app.queryText==valid and work.search:getText()==valid,"the old main-search value cannot be debounced back into the app while its view is stale")
+    view.revision=2; work:prerender()
+    assert(work.search:getText()==valid and work.status=="Searching...","a newer unrelated cached view must not overwrite an unacknowledged query")
+    view.revision=3; view.results.text=valid; view.results.error=nil; view.status="Ready"; work:prerender()
+    assert(work.search:getText()==valid and work.status=="Ready" and #requests==2)
+    view.revision=4; view.results.text="another explicit query"; work:prerender()
+    assert(work.search:getText()=="another explicit query","a completed acknowledgement must release the field for later authoritative queries")
+end)
+
+test("AST query submission is synchronized and fresh user typing supersedes its acknowledgement",function()
+    local Query=require "KnoxAtlas/Query"
+    local view={revision=1,mode="Explore",settings={values=Settings.defaults()},results={text="old",rows={},total=0}}
+    local work=renderableWorkspace(view); work.active=true; work.map.width=work.width; work.map.height=work.height
+    work.search=ISTextEntryBox:new("old",0,0,200,28); work.lastObservedText="old"
+    local ast=assert(Query.parse("kind IN (waypoint)")); local formatted=Query.format(ast)
+    work:send({type="setQueryAst",ast=ast})
+    assert(work.search:getText()==formatted)
+    work.search.text="new user draft"; work.search.internalText="new user draft"
+    now=3000; work:prerender()
+    assert(work.search:getText()=="new user draft" and work.app.action.type=="setQueryAst","new typing must remain the active draft while an older query completes")
+    view.revision=2; view.results.text=formatted
+    work:sync(); assert(work.search:getInternalText()=="new user draft","late acknowledgement cannot replace the newer input")
+    now=3300; work:prerender()
+    assert(work.app.action.type=="query" and work.app.action.text=="new user draft","the next debounced command must use the newer input")
+end)
+
+test("submitting the current main query preserves its native caret position",function()
+    local text="kind IN (waypoint) AND floor = 0"
+    local work,app=workspace({revision=1,results={text=text}})
+    local control={text=text,cursor=8,getText=function(self) return self.text end,setText=function(self,value) self.text=value; self.cursor=#value end}
+    work.search=control; work.lastObservedText=text
+    work:runSearch()
+    assert(app.action.type=="query" and app.action.text==text and control.cursor==8,"submitting an unchanged main field cannot reset the editing position")
+end)
+
+local function sheetText(sheet)
+    local text={}
+    for _,child in ipairs(sheet.body.children) do if child.name then text[#text+1]=child.name end end
+    return table.concat(text," ")
+end
+
+local function browserList(sheet)
+    for _,child in ipairs(sheet.body.children) do if child.kind=="browser" then return child end end
+    error("browser list unavailable")
+end
+
+test("import review observes in-place status changes without exposing staged data",function()
+    local preview=setmetatable({id="import-1",kind="waypoints",status="running",summary="Validating private waypoints",warnings={"Current data remains active"}},
+        {__index=function(_,key) if key=="value" then error("validated import data is private to App") end end})
+    local view={importPreview=preview}; local work,app=formWorkspace(view)
+    work:updateDialogs(view)
+    local pending=work.sheet
+    assert(pending.actionButtons[1].enable==false and sheetText(pending):find("running",1,true))
+    pending.actionButtons[1]:forceClick()
+    assert(app.action==nil and work.sheet==pending,"a pending import cannot dispatch Apply even if a caller invokes the disabled action")
+    preview.status="ready"; preview.summary="Validated waypoints"
+    work:updateDialogs(view)
+    assert(work.sheet~=pending and work.sheet.actionButtons[1].enable==true and sheetText(work.sheet):find("Validated waypoints",1,true),"mutating one preview object must update the visible review")
+    work.sheet.actionButtons[1]:forceClick()
+    assert(app.action.type=="import" and app.action.apply and app.action.kind=="waypoints" and app.action.previewId=="import-1")
+    view.importPreview={id="legacy-import",kind="settings",summary="Legacy validated preview",warnings={}}
+    work:updateDialogs(view)
+    assert(work.sheet.actionButtons[1].enable==true,"legacy validated summaries without a status remain applicable")
+    work.sheet.actionButtons[1]:forceClick(); assert(app.action.previewId=="legacy-import")
+end)
+
+test("async import failures preserve unrelated drafts and remain explicitly reviewable",function()
+    local preview={id="import-2",kind="plan",status="running",summary="Validating route",warnings={}}
+    local view={importPreview=preview,map={position={x=10,y=20,z=0}}}; local work,app=formWorkspace(view)
+    work:updateDialogs(view); work:waypoint()
+    local authoring=work.sheet; authoring.controls.name.control:setText("Keep this waypoint draft")
+    preview.status="error"; preview.error="The imported route uses a future schema"; preview.summary="Import was not applied"
+    work:updateDialogs(view)
+    assert(work.sheet==authoring and authoring.controls.name.control:getText()=="Keep this waypoint draft","a completion cannot replace another authoring form")
+    work:closeSheet(); work:updateDialogs(view)
+    assert(work.sheet.actionButtons[1].enable==false and sheetText(work.sheet):find(preview.error,1,true))
+    work.sheet.actionButtons[1]:forceClick(); assert(app.action==nil and work.sheet)
+    work:closeSheet(); work:dataActions()
+    local list=browserList(work.sheet); local review
+    for _,row in ipairs(list.rows) do if row.id=="reviewImport" then review=row end end
+    assert(review,"a dismissed pending or failed import must remain discoverable")
+    list:activate(review,false,false)
+    assert(work.sheet.actionButtons[1].enable==false and sheetText(work.sheet):find(preview.error,1,true))
+    app.dispatch=function(self,action) self.action=action; if action.cancel then view.importPreview=nil end; return true end
+    work.sheet.actionButtons[2]:forceClick()
+    assert(app.action.type=="import" and app.action.cancel and app.action.previewId=="import-2" and work.sheet==nil)
+end)
+
+test("native map-note tools defer background review dialogs",function()
+    local preview={id="import-3",kind="settings",status="running",summary="Validating settings",warnings={}}
+    local view={importPreview=preview,settings={values=Settings.defaults()}}
+    local work,app,detach=exportWorkspace(view)
+    local layout=Workspace.layout; Workspace.layout=function() end
+    UI.update(app); local pending=work.dialog
+    work.map.symbolsUI={currentTool={}}
+    preview.status="ready"; preview.summary="Validated settings"
+    UI.update(app); assert(work.dialog==pending,"a background completion cannot take input from an active native note tool")
+    work.map.symbolsUI.currentTool=nil
+    UI.update(app); assert(work.dialog~=pending and work.dialog.description:find("Validated settings",1,true))
+    Workspace.layout=layout; detach()
+end)
+
+test("standalone Mods options keep asynchronous import review usable without a map",function()
+    local oldAllowed,oldShow=ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap
+    ISWorldMap.IsAllowed=function() return false end; ISWorldMap.ShowWorldMap=function() error("import review must not open a map") end; ISWorldMap_instance=nil
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local view={settings={values=Settings.defaults()}}; local last
+    local app={playerNum=0,view=function() return view end,dispatch=function(_,action)
+        last=action
+        if action.type=="import" and action.preview then view.importPreview={id="standalone-import",kind=action.kind,status="running",summary="Validating waypoints",warnings={}}
+        elseif action.type=="import" and action.cancel then view.importPreview=nil
+        elseif action.type=="import" and action.apply then view.importPreview.status="applying"; view.importPreview.summary="Preparing imported waypoints" end
+        return true
+    end}
+    local detach=UI.install(app); assert(UI.openSettings(app))
+    local host; for candidate in pairs(managed) do if candidate.app==app then host=candidate end end
+    host:importData(); local input=host.sheet
+    input.controls.kind.control.selected=2; input.controls.text.control:setText('{"schema":1,"kind":"waypoints","records":[]}')
+    input.actionButtons[1]:forceClick()
+    assert(last.preview and host.active and managed[host] and host.sheet~=input and host.sheet.actionButtons[1].enable==false,"accepted validation must replace its initiating form without closing the standalone host")
+    view.importPreview.status="ready"; view.importPreview.summary="Validated waypoints"
+    UI.update(app); assert(host.sheet.actionButtons[1].enable==true)
+    host.sheet.actionButtons[1]:forceClick()
+    assert(last.apply and last.previewId=="standalone-import" and host.active and managed[host] and host.sheet.actionButtons[1].enable==false,"commit preparation remains visible and cannot be applied twice")
+    view.importPreview=nil; UI.update(app)
+    assert(not host.active and managed[host]==nil,"completion removes the applying review without leaving a stuck modal")
+    detach(); ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap=oldAllowed,oldShow
+end)
+
+test("storage recovery exports open the same read-only JSON review in standalone settings",function()
+    local oldAllowed,oldShow=ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap
+    ISWorldMap.IsAllowed=function() return false end; ISWorldMap.ShowWorldMap=function() error("recovery must not open a map") end; ISWorldMap_instance=nil
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local expected='{"schema":1,"kind":"recovery","record":"global:settings","payload":{"schema":99},"originalText":["preserved"],"originalTextEncoding":"utf8"}'
+    local view={settings={values=Settings.defaults()},diagnostics={storageRecovery={{kind="global:settings",state="future",readOnly=true,exportAvailable=true},{kind="world:waypoints",state="error",readOnly=true,exportAvailable=false}}}}
+    local last; local app={playerNum=0,view=function() return view end,dispatch=function(_,action) last=action; view.exportText=expected; return true end}
+    local detach=UI.install(app); assert(UI.openSettings(app))
+    local host; for candidate in pairs(managed) do if candidate.app==app then host=candidate end end
+    host:showDiagnostics(); local list=browserList(host.sheet)
+    local available,unavailable
+    for _,row in ipairs(list.rows) do if row.recovery then if row.recovery.exportAvailable then available=row else unavailable=row end end end
+    assert(available.subtitle:find("Unsupported newer schema",1,true) and available.subtitle:find("Read only",1,true))
+    list:activate(unavailable,false,false); assert(host.sheet.actionButtons[1].enable==false)
+    host.sheet.actionButtons[1]:forceClick(); assert(last==nil,"unavailable recovery bytes cannot dispatch an export")
+    host:showDiagnostics(); list=browserList(host.sheet)
+    for _,row in ipairs(list.rows) do if row.recovery and row.recovery.exportAvailable then list:activate(row,false,false); break end end
+    host.sheet.actionButtons[1]:forceClick()
+    assert(last.type=="export" and last.kind=="recovery" and last.record=="global:settings")
+    assert(host.active and managed[host] and host.sheet.controls.json.field.readOnly and host.sheet.controls.json.control:getText()==expected)
+    local copied; Clipboard={setClipboard=function(value) copied=value end}; host.sheet.actionButtons[1]:forceClick(); assert(copied==expected)
+    host.sheet.actionButtons[2]:forceClick(); assert(not host.active and managed[host]==nil)
+    Clipboard=nil; detach(); ISWorldMap.IsAllowed,ISWorldMap.ShowWorldMap=oldAllowed,oldShow
+end)
+
+test("an explicit comparison takes priority over a background import completion",function()
+    local view={importPreview={id="import-4",kind="settings",status="running",summary="Validating",warnings={}}}
+    local work,app=formWorkspace(view)
+    work:updateDialogs(view); work:selectionActions()
+    local list=browserList(work.sheet); local compare
+    for _,row in ipairs(list.rows) do if row.id=="compare" then compare=row end end
+    app.dispatch=function(_,action)
+        assert(action.type=="compareSelection")
+        view.comparison={{id="camp",name="Chosen waypoint",kind="waypoint",properties={note="Compare this"}}}
+        view.importPreview.status="ready"; view.importPreview.summary="Validated settings"
+        return true
+    end
+    list:activate(compare,false,false)
+    local comparison=work.sheet
+    assert(browserList(comparison).rows[1].name=="Chosen waypoint")
+    work:updateDialogs(view); assert(work.sheet==comparison,"a background completion cannot replace the explicitly requested comparison")
+    work:closeSheet(); work:updateDialogs(view)
+    assert(work.sheet.actionButtons[1].title=="Apply import" and work.sheet.actionButtons[1].enable==true)
+end)
+
+local function uiAppFixture()
+    local App=require "KnoxAtlas/App"; local Storage=require "KnoxAtlas/Storage"; local Json=require "KnoxAtlas/Json"
+    local files={}; local io={read=function(path) return files[path],files[path]==nil and "not_found" or nil end,
+        write=function(path,text) files[path]=text; return true end,remove=function(path) files[path]=nil; return true end}
+    local bridge={mods={},build="ui-fixture",mapRevision=0,sessionMs=0,wallMs=100000,gameHours=10}
+    function bridge:scope() return {id="ui-import",world="ui-world",generation="ui-generation",character="ui-character",maps="ui-map",mods="ui-mods",rules="ui-rules",identityQuality="verified"} end
+    function bridge:clock() return {sessionMs=self.sessionMs,wallMs=self.wallMs,gameHours=self.gameHours} end
+    function bridge:wallNow() return self.wallMs end
+    function bridge:advance() self.sessionMs=self.sessionMs+50; self.wallMs=self.wallMs+50 end
+    function bridge:capabilities() return {} end
+    function bridge:telemetry() return {position={x=0,y=0,z=0,mapId="ui-map"},sessionMs=self.sessionMs,gameHours=self.gameHours} end
+    function bridge:visibleInventorySample() return nil end
+    function bridge:rules() return {} end
+    function bridge:isExplored() return true end
+    function bridge:readModFile() return nil,"not_found" end
+    function bridge:catalogJob()
+        return {key="ui-fixture-catalog",priority=5,signature="ui-empty",cancel=function() end,step=function()
+            return {done=true,result={sourceId="local_game",signature="ui-empty",manifest={providerId="local_game",lineageId="ui-data",sourceClass="local",enabled=true},records={},relations={},coverage={state="fixture"}}}
+        end}
+    end
+    function bridge:mapSourceIdentity() return "ui-native-roads" end
+    function bridge:mapJob()
+        local road={id="road:ui-main",sourceId="local_streets",mapSignature="ui-map",width=10,points={{x=0,y=0,z=0,mapId="ui-map"},{x=200,y=0,z=0,mapId="ui-map"}},properties={highway=false,paved=true,surface="paved"}}
+        return {key="ui-road-source",priority=4,signature="ui-road-source",cancel=function() end,step=function()
+            return {done=true,result={roads={road},signature="ui-road-source",nativeIdentity="ui-native-roads",coverage={state="fixture"}}}
+        end}
+    end
+    function bridge:shutdown() end
+    local app=App.new(bridge,assert(Storage.new(io,bridge:scope())),{global={}})
+    return app
+end
+
+test("public App async waypoint import drives the real review consumer to atomic completion",function()
+    local app=uiAppFixture()
+    local Json=require "KnoxAtlas/Json"
+    local work=formWorkspace(app:view()); work.app=app
+    local records=Json.array()
+    for index=1,200 do records[index]={name="Imported waypoint "..index,note=string.rep("x",80),point={x=index,y=0,z=0,mapId="ui-map"},visible=true} end
+    local text=assert(Json.encode({schema=1,kind="waypoints",records=records})); assert(#text>16384)
+    work:importData(); local input=work.sheet
+    input.controls.kind.control.selected=2; input.controls.text.control:setText(text); input.actionButtons[1]:forceClick()
+    assert(app:view().importPreview.status=="running" and app:view().importPreview.value==nil and #app:view().waypoints==0)
+    assert(work.sheet~=input and work.sheet.actionButtons[1].enable==false)
+    for _=1,10000 do
+        app:tick(); work:updateDialogs(app:view())
+        if app:view().importPreview.status~="running" then break end
+    end
+    assert(app:view().importPreview.status=="ready" and #app:view().waypoints==0,"validation must leave the current waypoints unchanged")
+    assert(work.sheet.actionButtons[1].enable==true)
+    work.sheet.actionButtons[1]:forceClick()
+    assert(app:view().importPreview.status=="applying" and #app:view().waypoints==0 and work.sheet.actionButtons[1].enable==false)
+    for _=1,10000 do
+        app:tick(); work:updateDialogs(app:view())
+        if not app:view().importPreview and #app:view().diagnostics.jobs.queued==0 then break end
+    end
+    assert(app:view().importPreview==nil and work.sheet==nil and #app:view().waypoints==200)
+    assert(app:view().waypoints[1].name=="Imported waypoint 1" and app:view().waypoints[200].point.x==200)
+    app:shutdown()
+end)
+
+test("world search visibility follows actual workspace transitions only once",function()
+    local oldMap,oldMini,oldPlayer,oldLayout,oldRelease=ISWorldMap_instance,getPlayerMiniMap,getSpecificPlayer,Workspace.layout,Workspace.releaseFocus
+    Workspace.layout=function() end; Workspace.releaseFocus=function() end
+    getPlayerMiniMap=function() return nil end; getSpecificPlayer=function() return {} end
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local map=element(0,0,1280,720); map.playerNum=0; map.visible=false
+    map.close=function(self) self:setVisible(false); return "closed" end
+    ISWorldMap_instance=map
+    local view={mode="Memory",settings={values=Settings.defaults()},results={text="remembered tools"}}
+    local calls={}; local app={playerNum=0,view=function() return view end,dispatch=function(_,action)
+        assert(action.type=="searchVisibility"); calls[#calls+1]=action.visible; return true
+    end}
+    local detach=UI.install(app); local work=map.children[1]
+    assert(#calls==0,"a hidden installed map must not request its empty/default query")
+    map:setVisible(true); UI.update(app); assert(#calls==1 and calls[1]==true)
+    UI.update(app); view.mode="Explore"; UI.update(app); assert(#calls==1,"repeated updates and mode display changes cannot resend the same visibility")
+    work:setActive(false); assert(#calls==2 and calls[2]==false)
+    work:setActive(false); UI.update(app); assert(#calls==2)
+    work:setActive(true); assert(#calls==3 and calls[3]==true)
+    map.symbolsUI={currentTool={}}; UI.update(app); assert(#calls==4 and calls[4]==false)
+    UI.update(app); assert(#calls==4)
+    map.symbolsUI.currentTool=nil; UI.update(app); assert(#calls==5 and calls[5]==true)
+    assert(map:close()=="closed" and #calls==6 and calls[6]==false)
+    UI.update(app); assert(#calls==6)
+    map:setVisible(true); UI.update(app); assert(#calls==7 and calls[7]==true)
+    getSpecificPlayer=function() return nil end; UI.update(app); assert(#calls==8 and calls[8]==false)
+    UI.update(app); assert(#calls==8)
+    getSpecificPlayer=function() return {} end; UI.update(app); assert(#calls==9 and calls[9]==true)
+    detach(); assert(#calls==10 and calls[10]==false,"detaching a visible workspace must cancel automatic world search")
+    assert(#map.children==0,"detach restores the native map's original children")
+    local count=0; for _ in pairs(managed) do count=count+1 end; assert(count==0)
+    ISWorldMap_instance,getPlayerMiniMap,getSpecificPlayer,Workspace.layout,Workspace.releaseFocus=oldMap,oldMini,oldPlayer,oldLayout,oldRelease
+end)
+
+test("minimap guidance and standalone settings do not activate world search",function()
+    local oldMap,oldMini,oldPlayer=ISWorldMap_instance,getPlayerMiniMap,getSpecificPlayer
+    ISWorldMap_instance=nil; getSpecificPlayer=function() return {} end
+    local mini=element(0,0,200,160); mini.playerNum=0
+    getPlayerMiniMap=function() return {inner=mini} end
+    local managed={}; Element.addToUIManager=function(self) managed[self]=true end; Element.removeFromUIManager=function(self) managed[self]=nil end
+    local calls={}; local view={settings={values=Settings.defaults()},execution={status="paused"},guidance={},plan={stops={}}}
+    local app={playerNum=0,view=function() return view end,dispatch=function(_,action) calls[#calls+1]=action; return true end}
+    local detach=UI.install(app); UI.update(app)
+    assert(UI.openSettings(app)); UI.update(app)
+    assert(#calls==0,"visible native minimap, compact guidance and preference search are not world result search")
+    detach(); assert(#calls==0)
+    ISWorldMap_instance,getPlayerMiniMap,getSpecificPlayer=oldMap,oldMini,oldPlayer
+end)
+
+local function reviewPlan(mapId)
+    local plan=assert(Routing.newPlan({{label="Clinic",point={x=100,y=0,z=0,mapId=mapId}}},{mode="current"},{objective="shortest"},{id="review-world",maps=mapId}))
+    plan.stops[1].id="target"; return plan
+end
+
+test("a first load candidate edits stable rows without creating or mutating the current draft",function()
+    local candidate=reviewPlan("current"); local preview={id="load-edit",kind="load",status="waiting",plan=candidate,coordinateIssues={}}
+    local view={preview=preview,diagnostics={scope={id="world",maps="current"}}}; local work,app=workspace(view)
+    work.browser=function(self,_,rows,pick) self.rows=rows; self.pick=pick end
+    work:previewElements(preview)
+    local row; for _,value in ipairs(work.rows) do if value.stop then row=value end end
+    work.pick(row); activate(work,"Preview changes",{label="Changed candidate"})
+    assert(app.action.type=="previewEdit" and app.action.previewId=="load-edit" and app.action.edit.stopId=="target")
+    assert(app.action.edit.changes.label=="Changed candidate" and candidate.stops[1].label=="Clinic" and view.plan==nil)
+    work:editStop(candidate.stops[1],1,{previewId="load-edit"}); activate(work,"More")
+    for _,action in ipairs(work.dialog.actions) do assert(action.label~="Skip this trip" and action.label~="Confirm objective","candidate editing cannot mutate the active execution") end
+    activate(work,"Remove"); assert(app.action.previewId=="load-edit" and app.action.edit.type=="removeStop")
+end)
+
+test("coordinate review reads current input and fences each fresh staged preview",function()
+    local current=reviewPlan("current"); current.id="current-route"
+    local saved=reviewPlan("old-map"); saved.stops[1].target.z=nil
+    local preview={id="coordinate-1",kind="load",status="needs_review",plan=saved,coordinateIssues={{kind="stopTarget",stopId="target",message="Resolve the saved target"}}}
+    local view={plan=current,preview=preview,map={position={x=20,y=30,z=0}},diagnostics={scope={id="world",maps="current"}}}
+    local work,app=workspace(view); work.browser=function(self,_,rows,pick) self.rows=rows; self.pick=pick end
+    app.dispatch=function(self,action)
+        self.action=action
+        if action.type=="resolvePreviewCoordinate" then
+            assert(action.previewId=="coordinate-1" and action.issueIndex==1)
+            local changed=assert(Routing.edit(saved,{type="updateStop",stopId="target",changes={target={x=action.point.x,y=action.point.y,z=action.point.z,mapId="current"}}}))
+            view.preview={id="coordinate-2",kind="load",status="waiting",plan=changed,coordinateIssues={},edited=true}
+        end
+        return true
+    end
+    work:previewElements(preview)
+    local stopRow; for _,row in ipairs(work.rows) do if row.stop then stopRow=row end end
+    work.pick(stopRow)
+    assert(work.rows[1].issue.kind=="stopTarget" and app.action==nil,"metadata editing cannot silently reinterpret unresolved target coordinates")
+    work:previewActions(); assert(activate(work,"Apply")==false and app.action==nil)
+    activate(work,"Review coordinates"); assert(work.rows[1].name:find("Clinic",1,true) and work.rows[1].name:find("Stop target",1,true))
+    work.pick(work.rows[1]); assert(field(work,"z").value==nil,"an unknown saved floor must stay blank until explicitly chosen")
+    activate(work,"Use these coordinates",{x=150,y=40,z=0})
+    assert(app.action.point.x==150 and app.action.point.y==40 and app.action.point.z==0 and current.stops[1].target.x==100 and saved.stops[1].target.z==nil)
+    assert(work.dialog.description:find("unsaved planning edits",1,true))
+    activate(work,"Check feasibility"); assert(app.action.type=="calculate" and app.action.previewId=="coordinate-2")
+    work:editStop(saved.stops[1],1,{previewId="coordinate-1"}); assert(work.status:find("preview changed",1,true),"an editor cannot silently switch to a newer candidate")
+end)
+
+test("road-coordinate resolution picks an actual interval while retaining saved direction and identity",function()
+    local saved=reviewPlan("old-map")
+    saved.roads={{id="must-keep",mode="must",direction="reverse",fromStopId="origin",toStopId="target",anchor={entry={x=0,y=0,z=0,mapId="old-map"},exit={x=100,y=0,z=0,mapId="old-map"},geometry={{x=0,y=0,z=0,mapId="old-map"},{x=100,y=0,z=0,mapId="old-map"}},mapSignature="old-map",z=0}}}
+    local source={id="active-road",label="Current street",explored=true,geometry={{x=0,y=0,z=0},{x=200,y=0,z=0}},anchor={sourceId="native",mapSignature="current",nativeRoadId="Nav17",contextSignature="native-context"}}
+    local preview={id="road-review",kind="load",status="needs_review",plan=saved,coordinateIssues={{kind="roadAnchor",roadId="must-keep"}}}
+    local view={preview=preview,map={roads={source}},diagnostics={scope={maps="current"}}}; local work,app=workspace(view)
+    work.browser=function(self,_,rows,pick) self.rows=rows; self.pick=pick end
+    work:reviewCoordinates(preview); work.pick(work.rows[1]); work.pick(work.rows[1])
+    assert(field(work,"mode")==nil and field(work,"direction")==nil and field(work,"leg")==nil,"anchor review cannot quietly change saved traversal semantics")
+    assert(work.dialog.description:find("must | reverse | origin > target",1,true))
+    activate(work,"Use current road interval",{entry=20,exit=40})
+    local action=app.action
+    assert(action.type=="resolvePreviewCoordinate" and action.previewId=="road-review" and action.issueIndex==1)
+    assert(action.anchor.entry.x==20 and action.anchor.exit.x==40 and action.anchor.entry.z==0 and action.anchor.entry.mapId=="current" and action.anchor.nativeRoadId=="Nav17")
+    assert(saved.roads[1].id=="must-keep" and saved.roads[1].direction=="reverse" and saved.roads[1].anchor.mapSignature=="old-map" and source.geometry[1].mapId==nil)
+end)
+
+test("candidate road replacement preserves user choices and a derived return-leg owner",function()
+    local plan=reviewPlan("current"); plan.settings.returnToOrigin=true
+    local choice={id="stable-road",mode="must",direction="forward",fromStopId="target",toStopId="return-origin",anchor={entry={x=20,y=0,z=0},exit={x=40,y=0,z=0},geometry={{x=20,y=0,z=0},{x=40,y=0,z=0}},mapSignature="current",z=0}}
+    plan.roads={choice}
+    local source={id="replacement",label="Replacement street",explored=true,geometry={{x=0,y=0,z=0},{x=200,y=0,z=0}},anchor={sourceId="native",mapSignature="current",contextSignature="replacement"}}
+    local view={preview={id="replace-preview",kind="load",status="conflict",plan=plan},map={roads={source}},diagnostics={scope={maps="current"}}}
+    local work,app=formWorkspace(view); work:editRoad(choice,nil,{previewId="replace-preview"})
+    local sheet=work.sheet
+    local leg=sheet.controls.leg; assert(leg.field.options[leg.control.selected].value=="leg-target>return-origin","a missing calculation cannot transfer a return-road choice to the first leg")
+    sheet.controls.mode.control.selected=2; sheet.controls.direction.control.selected=3
+    local replace; for _,child in ipairs(sheet.body.children) do if child.atlasTitle=="Choose replacement road" then replace=child end end
+    assert(replace); replace:forceClick()
+    local list=browserList(work.sheet); list:activate(list.rows[1],false,false)
+    sheet=work.sheet; assert(sheet.controls.mode.field.options[sheet.controls.mode.control.selected].value=="prefer" and sheet.controls.direction.field.options[sheet.controls.direction.control.selected].value=="reverse")
+    sheet.actionButtons[1]:forceClick()
+    local edit=app.action.edit
+    assert(app.action.previewId=="replace-preview" and edit.type=="updateRoad" and edit.roadId=="stable-road")
+    assert(edit.changes.mode=="prefer" and edit.changes.direction=="reverse" and edit.changes.fromStopId=="target" and edit.changes.toStopId=="return-origin")
+    assert(choice.mode=="must" and choice.direction=="forward" and choice.anchor.entry.x==20)
+end)
+
+test("explicit polygon review retags only a private geometry copy",function()
+    local plan=reviewPlan("old-map"); local original={mapId="old-map",polygon={{x=0,y=0,mapId="old-map"},{x=10,y=0,mapId="old-map"},{x=10,y=10,mapId="old-map"}}}; plan.blocks={original}
+    local preview={id="block-review",kind="load",status="needs_review",plan=plan,coordinateIssues={{kind="block",blockIndex=1}}}
+    local work,app=workspace({preview=preview,diagnostics={scope={maps="current"}}}); work.browser=function(self,_,rows,pick) self.rows=rows; self.pick=pick end
+    work:reviewCoordinates(preview); work.pick(work.rows[1]); activate(work,"Use current map coordinates")
+    assert(app.action.type=="resolvePreviewCoordinate" and app.action.previewId=="block-review" and app.action.issueIndex==1 and app.action.block.mapId=="current")
+    for _,point in ipairs(app.action.block.polygon) do assert(point.mapId=="current") end
+    assert(original.mapId=="old-map" and original.polygon[1].mapId=="old-map" and original.z==nil)
+end)
+
+test("route review refreshes completed jobs without replacing another authoring sheet",function()
+    local plan=reviewPlan("current"); local preview={id="route-live",kind="load",status="running",plan=plan}
+    local view={revision=1,mode="Explore",preview=preview,results={rows={},total=0}}; local work=formWorkspace(view)
+    work:previewActions(); local running=work.sheet; assert(running.actionButtons[1].enable==false)
+    preview.status="ready"; preview.calculation={signature="calculation-1",feasible=true,legs={},distanceTiles=100}
+    work:updateDialogs(view); assert(work.sheet~=running and work.sheet.actionButtons[1].enable==true)
+    work:waypoint(nil,{x=10,y=20,z=0}); local authoring=work.sheet; authoring.controls.name.control:setText("Keep this new draft")
+    preview.calculation.signature="calculation-2"; work:updateDialogs(view); assert(work.sheet==authoring and authoring.controls.name.control:getText()=="Keep this new draft")
+    work:closeSheet(); work:sync(); assert(work.inspectButton.title=="Review preview","a first route preview stays discoverable outside Plan mode")
+    work.inspectButton.onclick(); assert(work.sheet.actionButtons[1].enable==true)
+end)
+
+test("changed-trip review displays intent matches and leaves Resume as a separate action",function()
+    local plan=reviewPlan("current"); plan.id="trip-plan"; plan.revision=2
+    local execution={planId=plan.id,planRevision=1,scopeId="world",status="paused",reached={}}
+    local summary={preservedStops={"target","other"},resetStops={"changed"},preservedRoads={"r1"},resetRoads={"r2","r3"},archivedObjectives=2,missingIntent=true}
+    local view={plan=plan,execution=execution,diagnostics={scope={id="world",maps="current"}}}; local work,app=formWorkspace(view)
+    app.dispatch=function(self,action)
+        self.action=action
+        if action.type=="reviewResume" then view.preview={id="resume-review",kind="resume",status="ready",plan=plan,reconciliation=summary,calculation={feasible=true,signature="resume-feasible"}}
+        elseif action.type=="applyPreview" then execution.planRevision=2; execution.status="paused"; view.preview=nil end
+        return true
+    end
+    work:startTrip(); local review
+    for _,child in ipairs(work.sheet.body.children) do if child.atlasTitle=="Review changed trip" then review=child end end
+    assert(review); review:forceClick(); assert(app.action.type=="reviewResume" and execution.planRevision==1 and execution.status=="paused")
+    local text=sheetText(work.sheet)
+    for _,expected in ipairs({"Unchanged stop intent 2","Changed stop intent 1","Unchanged road intent 1","Changed road intent 2","Archived objective completions 2","Prior intent metadata is missing"}) do assert(text:find(expected,1,true),"resume review omits "..expected) end
+    work.sheet.actionButtons[1]:forceClick(); assert(app.action.type=="applyPreview" and execution.status=="paused")
+    work:startTrip(); work.sheet.actionButtons[2]:forceClick(); assert(app.action.type=="startTrip" and app.action.mode=="resume")
+end)
+
+test("restored dirty drafts still require Save Discard or Cancel before library replacement",function()
+    local current=reviewPlan("current"); current.dirty=true; current.name="Recovered changes"
+    local work,app=workspace({plan=current}); work:libraryActions({id="saved",name="Named original",settings={}})
+    activate(work,"Load preview")
+    assert(work.dialog.title=="Unsaved route changes" and app.action==nil)
+    local names={}; for _,action in ipairs(work.dialog.actions) do names[action.label]=true end
+    assert(names["Save and continue"] and names["Discard and continue"] and names.Cancel)
+    activate(work,"Cancel"); assert(app.action==nil and current.dirty)
+end)
+
+test("a real plan import reviews current coordinates and preserves the old trip until route Apply",function()
+    local app=uiAppFixture(); local Json=require "KnoxAtlas/Json"
+    app:attachMap({width=100,height=100})
+    assert(app:dispatch({type="createPlan",targets={{label="Original stop",point={x=20,y=0,z=0,mapId="ui-map"}}},origin={mode="current"}}))
+    for _=1,10000 do app:tick(); if app:view().plan.calculation and app:view().plan.calculation.feasible then break end end
+    assert(app:view().plan.calculation and app:view().plan.calculation.feasible)
+    assert(app:dispatch({type="savePlan",name="Original named route"}))
+    assert(app:dispatch({type="startTrip",mode="new"}))
+    for _=1,10000 do app:tick(); if app:view().execution and app:view().execution.status=="active" then break end end
+    assert(app:dispatch({type="pauseTrip"}))
+    local oldPlanId,oldTripId=app:view().plan.id,app:view().execution.id
+    local imported=reviewPlan("foreign-map"); local text=assert(Json.encode({schema=1,kind="plan",plan=imported}))
+    local work=formWorkspace(app:view()); work.app=app
+    work:importData(); work.sheet.controls.text.control:setText(text); work.sheet.actionButtons[1]:forceClick()
+    assert(app:view().importPreview and app:view().importPreview.status=="ready")
+    work.sheet.actionButtons[1]:forceClick()
+    assert(app:view().preview.kind=="load" and app:view().preview.status=="needs_review" and app:view().importPreview==nil)
+    assert(app:view().plan.id==oldPlanId and app:view().execution.id==oldTripId)
+    work.sheet.actionButtons[2]:forceClick(); local list=browserList(work.sheet); list:activate(list.rows[1],false,false)
+    work.sheet.controls.x.control:setText("150"); work.sheet.controls.y.control:setText("0"); work.sheet.controls.z.control:setText("0")
+    work.sheet.actionButtons[1]:forceClick()
+    for _=1,10000 do
+        app:tick(); work:updateDialogs(app:view())
+        if app:view().preview.status=="ready" or app:view().preview.status=="conflict" then break end
+    end
+    assert(app:view().preview.status=="ready" and app:view().preview.calculation.distanceTiles==150)
+    assert(app:view().plan.id==oldPlanId and app:view().execution.id==oldTripId and app:view().execution.status=="paused","review cannot replace the original draft or execution")
+    work.sheet.actionButtons[1]:forceClick()
+    assert(app:view().plan.id~=oldPlanId and app:view().plan.stops[1].target.x==150 and app:view().plan.dirty==true)
+    assert(app:view().execution==nil and app:view().library[1].id==oldPlanId and app:view().library[1].stops[1].target.x==20)
+    app:shutdown()
+end)
+
+test("coordinate-review road handles retain their staged preview context",function()
+    local plan=reviewPlan("old-map"); local saved={id="saved-road",mode="must",direction="reverse",fromStopId="origin",toStopId="target"}
+    local source={id="active",explored=true,geometry={{x=0,y=0,z=0},{x=200,y=0,z=0}},anchor={sourceId="native",mapSignature="current",contextSignature="active"}}
+    local view={preview={id="handle-preview",kind="load",status="needs_review",plan=plan},map={roads={source}},diagnostics={scope={maps="current"}}}
+    local work,app,detach=exportWorkspace(view); local map=work.map; local mx,my=60,0
+    map.mapAPI={worldToUIX=function(_,x) return x end,worldToUIY=function(_,_,y) return y end,uiToWorldX=function(_,x) return x end,uiToWorldY=function(_,_,y) return y end}
+    map.getMouseX=function() return mx end; map.getMouseY=function() return my end
+    work:editRoad(source,nil,{previewId="handle-preview",resolveIndex=1,savedRoad=saved})
+    map:onMouseDown(60,0); mx=30; map:onMouseMove(-30,0); map:onMouseUp(30,0)
+    assert(field(work,"entry").value==30 and field(work,"exit").value==140 and field(work,"direction")==nil and app.action==nil)
+    activate(work,"Use current road interval")
+    assert(app.action.type=="resolvePreviewCoordinate" and app.action.previewId=="handle-preview" and app.action.issueIndex==1 and app.action.anchor.entry.x==30)
+    detach()
+end)
+
+test("a valid saved endpoint-only anchor can change mode without fabricated geometry",function()
+    local plan=reviewPlan("current")
+    local choice={id="endpoint-only",mode="must",direction="forward",fromStopId="origin",toStopId="target",anchor={mapSignature="current",z=0,entry={x=20,y=0,z=0,mapId="current"},exit={x=40,y=0,z=0,mapId="current"}}}
+    plan.roads={choice}
+    local work,app=workspace({preview={id="endpoint-review",kind="load",status="conflict",plan=plan},map={roads={}}})
+    work:editRoad(choice,nil,{previewId="endpoint-review"})
+    assert(field(work,"entry").readOnly and field(work,"exit").readOnly and work.roadEdit==nil)
+    activate(work,"Preview choice",{mode="prefer",direction="reverse"})
+    assert(app.action.previewId=="endpoint-review" and app.action.edit.roadId=="endpoint-only")
+    assert(app.action.edit.changes.mode=="prefer" and app.action.edit.changes.anchor.geometry==nil and app.action.edit.changes.anchor.entry.x==20 and app.action.edit.changes.anchor.exit.x==40)
+    assert(choice.mode=="must" and choice.anchor.geometry==nil)
+end)
+
+test("backend materialized pages are rendered once with snapshot-wide counts",function()
+    local rows={{id="result:3",name="Third"},{id="result:4",name="Fourth"}}
+    local view={mode="Explore",results={text="all",rows=rows,total=5,page=2,pageSize=2,pageCount=3,pagePending=false,facets={kind={values={place=5}}}},selection={entityIds={"result:1"},count=1}}
+    local work=renderableWorkspace(view); work.search=ISTextEntryBox:new(view.results.text,0,0,200,28); work:sync()
+    assert(#work.list.rows==2 and work.list.rows[1].id=="result:3" and work.page==2,"a materialized second page cannot be sliced a second time")
+    assert(work.resultCount.tooltip:find("5 results | 2/3",1,true) and work.pagePrev.enable and work.pageNext.enable)
+    work:changePage(1); assert(work.app.action.type=="queryPage" and work.app.action.page==3 and view.results.total==5 and view.selection.count==1)
+    view.results.page=3; view.results.rows={{id="result:5",name="Fifth"}}; work:sync()
+    assert(#work.list.rows==1 and work.list.rows[1].id=="result:5" and not work.pageNext.enable)
+    work:selectResultPage(); assert(work.app.action.type=="selectPage" and #work.app.action.ids==1 and work.app.action.ids[1]=="result:5" and work.app.action.page==3)
+    assert(view.results.facets.kind.values.place==5 and view.selection.entityIds[1]=="result:1")
+end)
+
+test("pending page details disable every stale row action without changing selection",function()
+    local row={id="old:row",name="Old page row"}
+    local view={mode="Explore",results={text="all",rows={row},total=5,page=2,pageSize=2,pageCount=3,pagePending=true},selection={entityIds={"kept"},count=1}}
+    local work=renderableWorkspace(view); work.search=ISTextEntryBox:new(view.results.text,0,0,200,28); work:sync(); assert(#work.list.rows==0 and work.pageSelect.enable==false and work.resultCount.tooltip:find("Loading page details",1,true))
+    local routes=0; work.createRoute=function() routes=routes+1 end
+    local list=classes.KnoxAtlasVirtualList:new(0,0,300,200,work,"results")
+    list:activate(row,false,false); list:activate(row,false,true); list:activate(row,true,false)
+    assert(work.app.action==nil and routes==0 and view.selection.entityIds[1]=="kept")
+    assert(work:selectResultPage()==false and work.app.action==nil)
+    work:changePage(1); assert(work.app.action.type=="queryPage" and work.app.action.page==3,"a newer page request may supersede pending details")
+end)
+
+test("Memory pages use backend totals while legacy results retain local navigation",function()
+    local pageRows={{id="memory:5",name="Fifth memory"},{id="memory:6",name="Sixth memory"}}
+    local view={mode="Memory",results={text="memory",rows=pageRows,total=19,page=3,pageSize=2,pageCount=10},memory={rows=pageRows}}
+    local work=renderableWorkspace(view); work.search=ISTextEntryBox:new(view.results.text,0,0,200,28); work:sync()
+    assert(work.list.kind=="memory" and #work.list.rows==2 and work.resultCount.tooltip:find("19 memory records | 3/10",1,true))
+    work:changePage(-1); assert(work.app.action.type=="queryPage" and work.app.action.page==2)
+    local legacy={mode="Explore",settings={values=Settings.defaults()},results={text="legacy",rows={{id="1"},{id="2"},{id="3"},{id="4"},{id="5"}},total=5}}
+    legacy.settings.values["search.pageSize"]=2
+    work=renderableWorkspace(legacy); work.search=ISTextEntryBox:new(legacy.results.text,0,0,200,28); work:sync(); work:changePage(1); work:sync()
+    assert(work.app.action==nil and work.page==2 and work.list.rows[1].id=="3" and work.list.rows[2].id=="4")
+end)
+
+test("a standalone road review keeps numeric intervals and explains unavailable map handles",function()
+    local plan=reviewPlan("current"); local saved={id="saved",mode="must",direction="forward",fromStopId="origin",toStopId="target"}
+    local source={id="active",geometry={{x=0,y=0,z=0},{x=200,y=0,z=0}},anchor={mapSignature="current",contextSignature="active"}}
+    local view={preview={id="numeric-review",kind="load",status="needs_review",plan=plan},diagnostics={scope={maps="current"}}}
+    local work,app=formWorkspace(view); work.map=nil
+    work:editRoad(source,nil,{previewId="numeric-review",resolveIndex=1,savedRoad=saved})
+    local sheet=work.sheet; assert(sheet.actionButtons[2].enable==false and sheet.actionButtons[2].tooltip:find("Open the Atlas map",1,true))
+    sheet.actionButtons[2]:forceClick(); assert(app.action==nil and work.sheet==sheet)
+    sheet.controls.entry.control:setText("20"); sheet.controls.exit.control:setText("40"); sheet.actionButtons[1]:forceClick()
+    assert(app.action.type=="resolvePreviewCoordinate" and app.action.anchor.entry.x==20 and app.action.anchor.exit.x==40)
 end)
 
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")

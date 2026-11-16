@@ -1,6 +1,7 @@
 local JobBoundary=require "KnoxAtlas/JobBoundary"
 local Json = require "KnoxAtlas/Json"
 local Text = require "KnoxAtlas/Text"
+local Data = require "KnoxAtlas/CatalogData"
 local Catalog = {}
 
 local LIMITS = {entities = 80000, records = 160000, relations = 400000, sources = 128,
@@ -35,11 +36,20 @@ local function point(value)
     return {x = value.x, y = value.y, z = value.z, mapId = value.mapId}
 end
 
+local EMPTY_OBJECT,EMPTY_ARRAY={},Json.array()
+
+local function intern(value,strings)
+    if type(value)~="string" or not strings then return value end
+    local shared=strings[value]
+    if not shared then strings[value]=value;shared=value end
+    return shared
+end
+
 local function copyData(value, work, depth, seen, budget)
     if value == Json.null then return Json.null end
     local kind = type(value)
     budget.count = budget.count + 1
-    if budget.count > 100000 or depth > 24 then JobBoundary.fail("catalog record data limit exceeded", 0) end
+    if budget.count > (budget.limit or 100000) or depth > 24 then JobBoundary.fail("catalog record data limit exceeded", 0) end
     work()
     if kind == "nil" or kind == "boolean" then return value end
     if kind == "number" then
@@ -48,7 +58,7 @@ local function copyData(value, work, depth, seen, budget)
     end
     if kind == "string" then
         if #value > 262144 then JobBoundary.fail("catalog string limit exceeded", 0) end
-        return value
+        return intern(value,budget.strings)
     end
     if not Json.isDataTable(value) then JobBoundary.fail("catalog records must contain data only", 0) end
     if seen[value] then JobBoundary.fail("cyclic catalog record", 0) end
@@ -58,13 +68,21 @@ local function copyData(value, work, depth, seen, budget)
         if type(key) ~= "string" and (type(key) ~= "number" or key < 1 or key ~= math.floor(key)) then
             JobBoundary.fail("invalid catalog data key", 0)
         end
-        out[key] = copyData(item, work, depth + 1, seen, budget)
+        out[intern(key,budget.strings)] = copyData(item, work, depth + 1, seen, budget)
     end
     seen[value] = nil
+    local empty=true
+    for _ in pairs(out) do empty=false;break end
+    if empty then return Json.isArray(out) and EMPTY_ARRAY or EMPTY_OBJECT end
     return out
 end
 
-local function copy(value, work) return copyData(value, work, 1, {}, {count = 0}) end
+local function copy(value, work, strings)
+    local out=copyData(value,work,1,{}, {count=0,strings=strings})
+    if out==EMPTY_OBJECT then return {} end
+    if out==EMPTY_ARRAY then return Json.array() end
+    return out
+end
 
 local function normalizeClaim(raw, sourceId, lineageId, fallbackId, work, budget)
     if type(raw) ~= "table" then JobBoundary.fail("claim must be a record", 0) end
@@ -76,14 +94,15 @@ local function normalizeClaim(raw, sourceId, lineageId, fallbackId, work, budget
     if not identifier(id) then JobBoundary.fail("invalid claim ID", 0) end
     lineageId = raw.lineageId or lineageId
     if not identifier(lineageId) then JobBoundary.fail("invalid claim lineage ID", 0) end
-    local out = {id = id, sourceId = sourceId, lineageId = lineageId,
-        evidence = evidence, applicability = applicability, certainty = raw.certainty or "unknown",
+    local strings=budget and budget.strings
+    local out = {id = intern(id,strings), sourceId = intern(sourceId,strings), lineageId = intern(lineageId,strings),
+        evidence = intern(evidence,strings), applicability = intern(applicability,strings), certainty = intern(raw.certainty or "unknown",strings),
         conditions = copyData(raw.conditions or {}, work, 1, {}, budget or {count = 0})}
     if type(out.certainty) ~= "string" or #out.certainty > 128 then JobBoundary.fail("invalid claim certainty", 0) end
     local locationId = raw.locationId or raw.locationRef
     if locationId ~= nil and locationId ~= Json.null then
         if not identifier(locationId) then JobBoundary.fail("invalid location ID", 0) end
-        out.locationId = locationId
+        out.locationId = intern(locationId,strings)
     end
     if raw.point ~= nil and raw.point ~= Json.null then
         out.point = point(raw.point)
@@ -93,7 +112,7 @@ local function normalizeClaim(raw, sourceId, lineageId, fallbackId, work, budget
         local value = raw[key]
         if value ~= nil and value ~= Json.null then
             if type(value) ~= "string" and not finite(value) then JobBoundary.fail("invalid claim " .. key, 0) end
-            out[key] = value
+            out[key] = intern(value,strings)
         end
     end
     if out.observedGameHours == nil and finite(raw.observedAtGameHours) then out.observedGameHours = raw.observedAtGameHours end
@@ -112,12 +131,12 @@ local function sourceRank(manifest, domain)
     return native and 2000 or 1000
 end
 
-local function normalizeRecord(raw, source, index, work, limits)
+local function normalizeRecord(raw, source, index, work, limits, strings)
     if type(raw) ~= "table" then JobBoundary.fail("entity must be a record", 0) end
     local id = raw.id or raw.entityId
     if not identifier(id) or not id:find(":", 1, true) then JobBoundary.fail("entity requires a namespaced strong ID", 0) end
     if not identifier(raw.kind) then JobBoundary.fail("entity requires a kind", 0) end
-    local budget = {count = 0}
+    local budget = {count = 0,strings=strings}
     local properties = copyData(raw.properties or {}, work, 1, {}, budget)
     if type(properties) ~= "table" or properties == Json.null then JobBoundary.fail("entity properties must be an object", 0) end
     for key, value in pairs(properties) do if value == Json.null then properties[key] = nil end end
@@ -125,16 +144,15 @@ local function normalizeRecord(raw, source, index, work, limits)
     if name == nil and type(raw.displayNames) == "table" then name = raw.displayNames.en end
     name = name or id
     if type(name) ~= "string" or #name > 4096 then JobBoundary.fail("invalid entity name", 0) end
-    local out = {id = id, kind = raw.kind, name = name, aliases = {}, properties = properties,
-        claims = {}, relationIds = {}, definitionSignature = raw.definitionSignature or raw.definitionFingerprint,
-        _sourceId = source.id, _rank = sourceRank(source.manifest, "definition"),
-        _labelRank = sourceRank(source.manifest, "labels"), _pointRank = sourceRank(source.manifest, "placement")}
+    local out = {id = intern(id,strings), kind = intern(raw.kind,strings), name = intern(name,strings), aliases = {}, properties = properties,
+        claims = {}, relationIds = {}, definitionSignature = intern(raw.definitionSignature or raw.definitionFingerprint,strings),
+        sourceIds=source.entitySourceIds,lineageIds=source.entityLineageIds,independentLineageCount=1}
     local aliasSeen = {}
     arraySize(raw.aliases or {}, "entity aliases", work)
     for _, alias in ipairs(raw.aliases or {}) do
         if type(alias) ~= "string" or #alias > 4096 then JobBoundary.fail("invalid alias", 0) end
         if #out.aliases >= limits.aliases then JobBoundary.fail("entity alias limit exceeded", 0) end
-        if not aliasSeen[alias] then out.aliases[#out.aliases + 1], aliasSeen[alias] = alias, true end
+        if not aliasSeen[alias] then out.aliases[#out.aliases + 1], aliasSeen[alias] = intern(alias,strings), true end
         work()
     end
     if raw.point ~= nil and raw.point ~= Json.null then
@@ -162,18 +180,20 @@ local function normalizeRecord(raw, source, index, work, limits)
         arraySize(raw.relationIds, "entity relation IDs", work)
         for i, relationId in ipairs(raw.relationIds) do
             if i > 1024 or not identifier(relationId) then JobBoundary.fail("invalid relation ID", 0) end
-            out.relationIds[#out.relationIds + 1] = relationId; work()
+            out.relationIds[#out.relationIds + 1] = intern(relationId,strings); work()
         end
     end
+    if #out.aliases==0 then out.aliases=EMPTY_OBJECT end
+    if #out.relationIds==0 then out.relationIds=EMPTY_OBJECT end
     return out
 end
 
-local function normalizeRelation(raw, source, index, work)
+local function normalizeRelation(raw, source, index, work, strings)
     if type(raw) ~= "table" or not identifier(raw.id) or not identifier(raw.from)
         or not identifier(raw.to) or not identifier(raw.kind) then JobBoundary.fail("invalid relation", 0) end
-    return {id = raw.id, from = raw.from, to = raw.to, kind = raw.kind,
-        conditions = copy(raw.conditions or {}, work),
-        claim = raw.claim and normalizeClaim(raw.claim, source.id, source.lineageId, raw.id .. ":claim", work)
+    return {id = intern(raw.id,strings), from = intern(raw.from,strings), to = intern(raw.to,strings), kind = intern(raw.kind,strings),
+        conditions = copy(raw.conditions or {}, work,strings),
+        claim = raw.claim and normalizeClaim(raw.claim, source.id, source.lineageId, raw.id .. ":claim", work,{count=0,strings=strings})
             or {id = raw.id .. ":claim", sourceId = source.id, lineageId = source.lineageId,
                 evidence = "possible_source", applicability = source.manifest.applicability or "unknown",
                 certainty = "conditional", conditions = {}}}
@@ -190,6 +210,101 @@ local function partitionSignature(partition)
 end
 
 Catalog.partitionSignature=partitionSignature
+
+local function relationAllowed(relation,filter)
+    if not filter then return true end
+    return (not filter.owned[relation.from] or filter.selected[relation.from])
+        and (not filter.owned[relation.to] or filter.selected[relation.to])
+        and (not relation.domain or filter.domains[relation.domain])
+end
+
+local function endpoints(data,index,filter)
+    local from,to=Data.endpoint(data,index,"from"),Data.endpoint(data,index,"to")
+    local domain=data.domains and Data.endpoint(data,index,"domains")
+    local allowed=not filter or (not filter.owned[from] or filter.selected[from])
+        and (not filter.owned[to] or filter.selected[to]) and (not domain or filter.domains[domain])
+    return from,to,allowed
+end
+
+function Catalog.sourceRelationCount(partition,pulse)
+    local count=#(partition.relations or {})
+    local segments=partition.relationSegments or (partition.relationData and {{data=partition.relationData,
+        filter=partition.relationFilter,limit=partition.relationData.count}}) or {}
+    for _,segment in ipairs(segments) do
+        if not segment.filter then count=count+segment.limit
+        else
+            for index=1,segment.limit do
+                local _,_,allowed=endpoints(segment.data,index,segment.filter)
+                if allowed then count=count+1 end
+                if pulse then pulse() end
+            end
+        end
+    end
+    return count
+end
+
+function Catalog.sourceRelations(partition,pulse)
+    local data=partition.relationData
+    local read=data and Data.reader(data,256,pulse)
+    local packed,plain=0,0
+    return function()
+        while data and packed<data.count do
+            packed=packed+1
+            local relation=read(packed)
+            if relationAllowed(relation,partition.relationFilter) then return relation end
+            if pulse then pulse() end
+        end
+        plain=plain+1
+        return (partition.relations or {})[plain]
+    end
+end
+
+function Catalog.relations(catalog,id,pulse)
+    local sourceIndex,chunk,at=0,1,1
+    local source,list,read
+    return function()
+        while true do
+            if list and list[chunk] then
+                if at<=#list[chunk] then
+                    local index=Data.number(list[chunk],at)
+                    at=at+4
+                    if index<=(source.limit or source.data.count) then
+                        local relation=read(index)
+                        if relationAllowed(relation,source.filter) then return relation end
+                    end
+                else chunk,at=chunk+1,1 end
+            else
+                sourceIndex=sourceIndex+1
+                source=(catalog.relationSources or {})[sourceIndex]
+                if not source then return nil end
+                list=source.data.byFrom[id]
+                chunk,at=1,1
+                read=Data.reader(source.data,256,pulse)
+            end
+            if pulse then pulse() end
+        end
+    end
+end
+
+
+function Catalog.relationCoverage(catalog,pulse)
+    local count,unresolved,missing=0,0,{}
+    for _,segment in ipairs(catalog.relationSources or {}) do
+        for index=1,segment.limit do
+            local from,to,allowed=endpoints(segment.data,index,segment.filter)
+            if allowed then
+                count=count+1
+                if not catalog.entitiesById[from] or not catalog.entitiesById[to] then
+                    unresolved=unresolved+1
+                    if not catalog.entitiesById[from] then missing[from]=true end
+                    if not catalog.entitiesById[to] then missing[to]=true end
+                end
+            end
+            if pulse then pulse() end
+        end
+    end
+    return count,unresolved,missing
+end
 
 local function sortedKeys(value, work)
     local keys = {}
@@ -283,6 +398,7 @@ end
 
 function Catalog.mergeRecord(entity, record, source, limits, coverage, gap, work)
     local sourceId=source.id
+    local ranks=source.ranks
     if entity.kind ~= record.kind then gap("strong ID has conflicting entity kinds", sourceId); return end
     if not entity._sourceSet[sourceId] then
         entity.sourceIds[#entity.sourceIds + 1], entity._sourceSet[sourceId] = sourceId, true
@@ -290,21 +406,21 @@ function Catalog.mergeRecord(entity, record, source, limits, coverage, gap, work
     if not entity._lineageSet[source.lineageId] then
         entity.lineageIds[#entity.lineageIds + 1], entity._lineageSet[source.lineageId] = source.lineageId, true
     end
-    if not entity._ranks.name or record._labelRank > entity._ranks.name then
-        entity.name, entity._ranks.name = record.name, record._labelRank
+    if not entity._ranks.name or ranks.labels > entity._ranks.name then
+        entity.name, entity._ranks.name = record.name, ranks.labels
     end
-    if not entity._ranks.definition or record._rank > entity._ranks.definition then
-        entity.definitionSignature, entity._ranks.definition = record.definitionSignature, record._rank
+    if not entity._ranks.definition or ranks.definition > entity._ranks.definition then
+        entity.definitionSignature, entity._ranks.definition = record.definitionSignature, ranks.definition
     end
     for key, value in pairs(record.properties) do
         local rankKey = "property:" .. tostring(key)
-        if not entity._ranks[rankKey] or record._rank > entity._ranks[rankKey] then
-            entity.properties[key], entity._ranks[rankKey] = value, record._rank
+        if not entity._ranks[rankKey] or ranks.definition > entity._ranks[rankKey] then
+            entity.properties[key], entity._ranks[rankKey] = value, ranks.definition
         end
         work()
     end
-    if record.point and (not entity._ranks.point or record._pointRank > entity._ranks.point) then
-        entity.point, entity.approach, entity._ranks.point = record.point, record.approach, record._pointRank
+    if record.point and (not entity._ranks.point or ranks.placement > entity._ranks.point) then
+        entity.point, entity.approach, entity._ranks.point = record.point, record.approach, ranks.placement
     end
     for _, alias in ipairs(record.aliases) do
         if not entity._aliasSet[alias] and #entity.aliases < limits.aliases then
@@ -343,6 +459,7 @@ function Catalog.buildJob(partitions, previous, options)
     end
     if type(options) == "table" and options.textBytes ~= nil then limits.textBytes = options.textBytes end
     local cancelled, done, result, failure, progress = false, false, nil, nil, 0
+    local frameLimit
     local job = {key = "catalog", priority = 3, signature = "catalog-pending"}
     local thread = JobBoundary.create(function()
         if options ~= nil and type(options) ~= "table" then JobBoundary.fail("catalog options must be a table", 0) end
@@ -356,215 +473,257 @@ function Catalog.buildJob(partitions, previous, options)
         arraySize(partitions, "catalog partitions")
         local ticks = 0
         local function work()
-            ticks = ticks + 1
-            if ticks >= 32 then ticks = 0; coroutine.yield() end
+            ticks=ticks+1
+            if ticks%32==0 and (ticks>=256 or frameLimit and frameLimit.clock()>=frameLimit.deadline) then
+                ticks=0;coroutine.yield()
+            end
         end
-        local byteAllowance=options and options.byteAllowance or math.floor(metadataMiB * 1048576)
-        if not finite(byteAllowance) or byteAllowance < 4096 or byteAllowance > math.floor(metadataMiB * 1048576) then
-            JobBoundary.fail("internal catalog byte allowance is outside the metadata budget", 0)
+        local byteAllowance=options and options.byteAllowance or math.floor(metadataMiB*1048576)
+        if not finite(byteAllowance) or byteAllowance<4096 or byteAllowance>math.floor(metadataMiB*1048576) then
+            JobBoundary.fail("internal catalog byte allowance is outside the metadata budget",0)
         end
-        local resources = {model="retained-metadata-v1",
-            accounting="96 per table, 48 per entry or string header, 2 per string unit, 16 per scalar; staged data charged twice plus merge and index allowances",
-            metadataMiB=metadataMiB, budgetBytes=math.floor(byteAllowance),
-            accountedBytes=4096, components={structure=4096, sources=0, records=0, relations=0, indexes=0}, exhausted=false,
+        local strings={}
+        local resources={model="retained-metadata-v1",representation="immutable-entities-packed-relations-v2",
+            accounting="96 per table, 48 per entry or string header, 2 per string unit, 16 per scalar; immutable source records are published directly, packed relation data is retained once, and collisions and indexes are charged separately",
+            metadataMiB=metadataMiB,budgetBytes=math.floor(byteAllowance),accountedBytes=4096,
+            components={structure=4096,sources=0,records=0,relations=0,indexes=0},exhausted=false,
             excludes="caller-owned input partitions, previous snapshots, transient work, allocator overhead, and JVM heap"}
-        resources.indexReserveBytes = math.floor(resources.budgetBytes / 6)
-        resources.admissionBudgetBytes = resources.budgetBytes - resources.indexReserveBytes
-        local function reserve(component, bytes)
-            local capacity = component == "indexes" and resources.budgetBytes or resources.admissionBudgetBytes
-            if resources.accountedBytes + bytes > capacity then resources.exhausted = true; return false end
-            resources.accountedBytes = resources.accountedBytes + bytes
-            resources.components[component] = resources.components[component] + bytes
-            return true
-        end
-        local function estimate(value, seen)
-            local kind = type(value)
-            if kind == "string" then return 48 + #value * 2 end
-            if kind ~= "table" or value == Json.null then return 16 end
-            seen = seen or {}
-            if seen[value] then return 16 end
-            seen[value] = true
-            local bytes = 96
-            for key, item in pairs(value) do bytes = bytes + 48 + estimate(key, seen) + estimate(item, seen); work() end
+        resources.indexReserveBytes=math.floor(resources.budgetBytes/6)
+        resources.admissionBudgetBytes=resources.budgetBytes-resources.indexReserveBytes
+        local seenTables,seenStrings={},{}
+        local function cost(value,localTables,localStrings)
+            local kind=type(value)
+            if kind=="string" then
+                if seenStrings[value] or localStrings[value] then return 0 end
+                localStrings[value]=true
+                return 48+#value*2
+            end
+            if kind~="table" or value==Json.null then return 16 end
+            if seenTables[value] or localTables[value] then return 0 end
+            localTables[value]=true
+            local bytes=96
+            for key,item in pairs(value) do bytes=bytes+48+cost(key,localTables,localStrings)+cost(item,localTables,localStrings);work() end
             return bytes
         end
-        local configuration = assert(Json.encode({metadataMiB=metadataMiB, limits=limits,
-            byteAllowance=resources.budgetBytes, indexReserveBytes=resources.indexReserveBytes, textEncoding="ordinal24-chunks64"}))
-        local compatiblePrevious = previous and previous.resources and previous.resources.configuration == configuration
-        resources.configuration = configuration
-        local coverage = {partial = false, gaps = {}, rejectedSources = {}, changedPartitions = 0,
-            reusedPartitions = 0, unresolvedRelations = 0, droppedEntities = 0, droppedRelations = 0,
-            truncatedTokens = 0, truncatedAliases = 0, limits = limits, performance = "unmeasured"}
-        local function gap(reason, sourceId)
-            coverage.partial = true
-            if #coverage.gaps < 256 then coverage.gaps[#coverage.gaps + 1] = {reason = reason, sourceId = sourceId} end
+        local function reserve(component,bytes)
+            local capacity=component=="indexes" and resources.budgetBytes or resources.admissionBudgetBytes
+            if resources.accountedBytes+bytes>capacity then resources.exhausted=true;return false end
+            resources.accountedBytes=resources.accountedBytes+bytes
+            resources.components[component]=resources.components[component]+bytes
+            return true
         end
-        local staged, sourceIds, signatures, stagedRecords, stagedRelations = {}, {}, {}, 0, 0
-        local ordered = {}
+        local function retain(component,value,entry)
+            local tables,texts={},{}
+            local bytes=(entry or 0)+cost(value,tables,texts)
+            if not reserve(component,bytes) then return false end
+            for key in pairs(tables) do seenTables[key]=true;work() end
+            for key in pairs(texts) do seenStrings[key]=true;work() end
+            return true
+        end
+        local configuration=assert(Json.encode({metadataMiB=metadataMiB,limits=limits,byteAllowance=resources.budgetBytes,
+            indexReserveBytes=resources.indexReserveBytes,textEncoding="ordinal24-chunks64",representation=resources.representation}))
+        resources.configuration=configuration
+        local coverage={partial=false,gaps={},rejectedSources={},changedPartitions=0,reusedPartitions=0,
+            unresolvedRelations=0,droppedEntities=0,droppedRelations=0,truncatedTokens=0,truncatedAliases=0,
+            limits=limits,performance="unmeasured"}
+        local function gap(reason,sourceId)
+            coverage.partial=true
+            if #coverage.gaps<256 then coverage.gaps[#coverage.gaps+1]={reason=intern(reason,strings),sourceId=sourceId} end
+        end
+        local staged,sourceIds,signatures,stagedRecords,stagedRelations={},{},{},0,0
+        local ordered={}
         local function private(partition)
-            return type(partition) == "table" and type(partition.manifest) == "table" and partition.manifest.sourceClass == "private"
+            return type(partition)=="table" and type(partition.manifest)=="table" and partition.manifest.sourceClass=="private"
         end
-        for pass = 1, 2 do
-            for _, partition in ipairs(partitions) do
-                if private(partition) == (pass == 1) then ordered[#ordered + 1] = partition end
+        for pass=1,2 do
+            for _,partition in ipairs(partitions) do
+                if private(partition)==(pass==1) then ordered[#ordered+1]=partition end
                 work()
             end
         end
-        for i, partition in ipairs(ordered) do
-            if i > limits.sources then gap("source limit exceeded"); break end
-            local sourceId = partition.sourceId
-            if not identifier(sourceId) then JobBoundary.fail("invalid partition source ID", 0) end
-            if staged[sourceId] then JobBoundary.fail("duplicate partition source ID", 0) end
-            local signature, err = partitionSignature(partition)
-            if not signature then JobBoundary.fail(err, 0) end
-            local manifest = copy(partition.manifest or {}, work)
-            local lineage = manifest.lineageId or sourceId
-            if not identifier(lineage) then JobBoundary.fail("invalid source lineage ID", 0) end
-            sourceIds[#sourceIds + 1] = sourceId
-            signatures[sourceId] = signature
-            local sourceCoverage = copy(partition.coverage or {}, work)
-            if not reserve("sources", 2048 + 2 * estimate(manifest) + 2 * estimate(sourceCoverage)) then
-                gap("metadata accounting budget reached", sourceId); break
-            end
-            local old = compatiblePrevious and previous._partitions and previous._partitions[sourceId]
-            if old and old.signature == signature and stagedRecords + #old.records <= limits.records
-                and stagedRelations + #old.relations <= limits.relations
-                and old.accountedBytes and resources.accountedBytes + old.accountedBytes <= resources.admissionBudgetBytes then
-                reserve("records", old.accountedBytes)
-                staged[sourceId] = old
-                stagedRecords = stagedRecords + #old.records
-                stagedRelations = stagedRelations + #old.relations
-                coverage.reusedPartitions = coverage.reusedPartitions + 1
+        for i,partition in ipairs(ordered) do
+            if i>limits.sources then gap("source limit exceeded");break end
+            local sourceId=intern(partition.sourceId,strings)
+            if not identifier(sourceId) then JobBoundary.fail("invalid partition source ID",0) end
+            if staged[sourceId] then JobBoundary.fail("duplicate partition source ID",0) end
+            local signature,err=partitionSignature(partition)
+            if not signature then JobBoundary.fail(err,0) end
+            signature=intern(signature,strings)
+            local manifest=copy(partition.manifest or {},work,strings)
+            local lineage=intern(manifest.lineageId or sourceId,strings)
+            if not identifier(lineage) then JobBoundary.fail("invalid source lineage ID",0) end
+            sourceIds[#sourceIds+1]=sourceId;signatures[sourceId]=signature
+            local old=previous and previous.resources and previous.resources.representation==resources.representation
+                and previous._partitions and previous._partitions[sourceId]
+            if old and old.complete and old.signature==signature and stagedRecords+#old.records<=limits.records
+                and stagedRelations+old.relationCount<=limits.relations and finite(old.accountedBytes)
+                and reserve("records",old.accountedBytes) then
+                staged[sourceId]=old
+                stagedRecords=stagedRecords+#old.records;stagedRelations=stagedRelations+old.relationCount
+                coverage.reusedPartitions=coverage.reusedPartitions+1
             else
-                coverage.changedPartitions = coverage.changedPartitions + 1
-                local source = {id = sourceId, lineageId = lineage, manifest = manifest,
-                    signature = signature, records = {}, relations = {}, coverage = sourceCoverage, accountedBytes = 0}
-                if manifest.enabled == false or manifest.applicability == "incompatible" then
-                    source.disabled = true
-                    if manifest.applicability == "incompatible" then gap("source is incompatible", sourceId) end
+                coverage.changedPartitions=coverage.changedPartitions+1
+                seenTables,seenStrings={},{}
+                local sourceStart=resources.accountedBytes
+                local recordSignature=partition.recordSignature and sourceId..":"..lineage..":"..partition.recordSignature
+                local dataSignature=partition.relationDataSignature and sourceId..":"..lineage..":"..partition.relationDataSignature
+                local source={id=sourceId,lineageId=lineage,manifest=manifest,signature=signature,records={},relationSegments={},
+                    coverage=copy(partition.coverage or {},work,strings),complete=true,recordsComplete=true,relationCount=0,
+                    recordSignature=recordSignature,dataSignature=dataSignature,recordBytes=0,dataBytes=0,extraRelationBytes=0,
+                    accountedBytes=0,ownedRelationData=false,disabled=false,
+                    ranks={definition=sourceRank(manifest,"definition"),labels=sourceRank(manifest,"labels"),placement=sourceRank(manifest,"placement")},
+                    entitySourceIds={sourceId},entityLineageIds={lineage}}
+                if source.coverage.partial==nil then source.coverage.partial=false end
+                if not retain("sources",source,64) then gap("metadata accounting budget reached",sourceId);break end
+                local sourceHeaderBytes=resources.accountedBytes-sourceStart
+                if manifest.enabled==false or manifest.applicability=="incompatible" then
+                    source.disabled=true
+                    if manifest.applicability=="incompatible" then gap("source is incompatible",sourceId) end
                 else
-                    arraySize(partition.records or {}, "partition records", work)
-                    arraySize(partition.relations or {}, "partition relations", work)
-                    for n, raw in ipairs(partition.records or {}) do
-                        if n > limits.entities then
-                            source.coverage.partial = true; gap("source entity limit exceeded", sourceId); break
+                    arraySize(partition.records or {},"partition records",work)
+                    arraySize(partition.relations or {},"partition relations",work)
+                    local reusable=old and recordSignature and old.recordSignature==recordSignature and old.recordsComplete
+                        and #old.records==#(partition.records or {}) and #old.records<=limits.entities
+                        and stagedRecords+#old.records<=limits.records and finite(old.recordBytes)
+                    if reusable and reserve("records",old.recordBytes) then
+                        source.records=old.records;source.recordBytes=old.recordBytes
+                        stagedRecords=stagedRecords+#old.records
+                    else
+                        seenTables,seenStrings={},{}
+                        local recordStart=resources.accountedBytes
+                        if not reserve("records",96) then source.complete=false;source.recordsComplete=false end
+                        for n,raw in ipairs(partition.records or {}) do
+                            if not source.recordsComplete or n>limits.entities or stagedRecords>=limits.records then
+                                source.complete=false;source.recordsComplete=false;source.coverage.partial=true
+                                gap("source or global contribution limit exceeded",sourceId);break
+                            end
+                            local record
+                            if old and old.lineageId==lineage and old.records[n]==raw then record=raw
+                            else record=normalizeRecord(raw,source,n,work,limits,strings) end
+                            if not retain("records",record,64) then
+                                source.complete=false;source.recordsComplete=false;source.coverage.partial=true
+                                gap("metadata accounting budget reached",sourceId);break
+                            end
+                            source.records[#source.records+1]=record;stagedRecords=stagedRecords+1
+                            work()
                         end
-                        if stagedRecords >= limits.records then
-                            source.coverage.partial = true; gap("global contribution limit exceeded", sourceId); break
-                        end
-                        local record = normalizeRecord(raw, source, n, work, limits)
-                        local bytes = 2048 + 2 * estimate(record)
-                        if not reserve("records", bytes) then
-                            source.coverage.partial = true; gap("metadata accounting budget reached", sourceId); break
-                        end
-                        source.accountedBytes = source.accountedBytes + bytes
-                        source.records[#source.records + 1] = record
-                        stagedRecords = stagedRecords + 1
-                        work()
+                        source.recordBytes=resources.accountedBytes-recordStart
                     end
-                    for n, raw in ipairs(partition.relations or {}) do
-                        if stagedRelations >= limits.relations then
-                            source.coverage.partial = true; gap("global relation contribution limit exceeded", sourceId); break
+                    if partition.relationData then
+                        local data=partition.relationData
+                        if type(data)~="table" or data.version~=1 or not finite(data.count) or data.count<0 or data.count%1~=0
+                            or data.count>400000 then JobBoundary.fail("invalid compact source relations",0) end
+                        seenTables,seenStrings={},{}
+                        local owned
+                        if old and dataSignature and old.dataSignature==dataSignature and old.ownedRelationData
+                            and finite(old.dataBytes) and reserve("relations",old.dataBytes) then
+                            owned=old.ownedRelationData;source.dataBytes=old.dataBytes;seenTables[owned]=true
+                        else
+                            owned=copyData(data,work,1,{}, {count=0,strings=strings,limit=4000000})
+                            local dataStart=resources.accountedBytes
+                            if retain("relations",owned) then source.dataBytes=resources.accountedBytes-dataStart
+                            else owned=nil end
                         end
-                        local relation = normalizeRelation(raw, source, n, work)
-                        local bytes = 256 + 2 * estimate(relation)
-                        if not reserve("relations", bytes) then
-                            source.coverage.partial = true; gap("metadata accounting budget reached", sourceId); break
+                        if owned then
+                            source.ownedRelationData=owned
+                            local filter=partition.relationFilter and copyData(partition.relationFilter,work,1,{}, {count=0,strings=strings,limit=4000000})
+                            local segment={data=owned,filter=filter,limit=math.min(data.count,limits.relations-stagedRelations)}
+                            if segment.limit<data.count then source.complete=false;source.coverage.partial=true;gap("global relation contribution limit exceeded",sourceId) end
+                            local segmentStart=resources.accountedBytes
+                            if retain("relations",segment,64) then
+                                source.relationSegments[#source.relationSegments+1]=segment
+                                source.relationCount=source.relationCount+segment.limit;stagedRelations=stagedRelations+segment.limit
+                            else source.complete=false;source.coverage.partial=true;gap("metadata accounting budget reached",sourceId) end
+                            source.extraRelationBytes=source.extraRelationBytes+resources.accountedBytes-segmentStart
+                        else source.complete=false;source.coverage.partial=true;gap("metadata accounting budget reached",sourceId) end
+                    end
+                    local builder
+                    for n,raw in ipairs(partition.relations or {}) do
+                        if stagedRelations>=limits.relations then
+                            source.complete=false;source.coverage.partial=true;gap("global relation contribution limit exceeded",sourceId);break
                         end
-                        source.accountedBytes = source.accountedBytes + bytes
-                        source.relations[#source.relations + 1] = relation
-                        stagedRelations = stagedRelations + 1
-                        work()
+                        builder=builder or Data.builder(work)
+                        builder.add(normalizeRelation(raw,source,n,work,strings))
+                        stagedRelations=stagedRelations+1
+                    end
+                    if builder then
+                        seenTables,seenStrings={},{}
+                        local extraStart=resources.accountedBytes
+                        local segment={data=builder.store,limit=builder.store.count}
+                        if retain("relations",segment,64) then
+                            source.relationSegments[#source.relationSegments+1]=segment
+                            source.relationCount=source.relationCount+segment.limit
+                        else
+                            stagedRelations=stagedRelations-segment.limit
+                            source.complete=false;source.coverage.partial=true;gap("metadata accounting budget reached",sourceId)
+                        end
+                        source.extraRelationBytes=source.extraRelationBytes+resources.accountedBytes-extraStart
                     end
                 end
-                staged[sourceId] = source
+                source.accountedBytes=sourceHeaderBytes+source.recordBytes+source.dataBytes+source.extraRelationBytes
+                staged[sourceId]=source
             end
-            progress = 0.3 * i / math.max(1, #partitions)
+            progress=0.3*i/math.max(1,#partitions);work()
+        end
+        sourceIds=sortedKeys(staged,work);ordered={}
+        for pass=1,2 do
+            for _,id in ipairs(sourceIds) do if private(staged[id])==(pass==1) then ordered[#ordered+1]=id end;work() end
+        end
+        sourceIds=ordered
+        local sigParts={}
+        for _,id in ipairs(sourceIds) do sigParts[#sigParts+1]=id.."="..signatures[id];work() end
+        local signatureText=table.concat(sigParts,"\n")
+        local signature=intern("catalog:3:"..#signatureText..":"..Json.checksum(signatureText..configuration),strings)
+        job.signature=signature
+        if previous and previous.signature==signature and not previous.coverage.textIndexing then return previous end
+        local out={revision=(previous and previous.revision or 0)+1,signature=signature,indexSignature=signature..":indexed",entitiesById={},ids={},
+            postings={tokens={},facets={},text={grams={{},{},{}},fallbackIds={},complete=true,chunkSize=64,maxValues=limits.textValues,maxBytes=limits.textBytes}},
+            spatial={cellSize=128,cells={},pointsById={},maps={},floors={}},relationSources={},missingEndpoints={},
+            coverage=coverage,resources=resources,sources={},_partitions=staged}
+        local entityCount,relationCount,postingCount,pointCount=0,0,0,0
+        local merged={}
+        for sourceIndex,sourceId in ipairs(sourceIds) do
+            local source=staged[sourceId]
+            out.sources[sourceId]={id=sourceId,lineageId=source.lineageId,manifest=source.manifest,signature=source.signature,
+                disabled=source.disabled,coverage=source.coverage}
+            if source.coverage.partial or source.coverage.state=="partial" or source.coverage.state=="unavailable"
+                or source.coverage.state=="unsupported" then gap("source reports incomplete coverage",sourceId) end
+            for domain,state in pairs(source.coverage) do
+                if type(state)=="table" and (state.state=="unavailable" or state.state=="partial" or state.state=="unsupported") then
+                    gap(tostring(domain)..": "..tostring(state.reason or state.state),sourceId)
+                end
+                work()
+            end
+            for _,record in ipairs(source.records) do
+                local entity=out.entitiesById[record.id]
+                if not entity and entityCount<limits.entities then
+                    out.entitiesById[record.id]=record;entityCount=entityCount+1
+                elseif not entity then coverage.droppedEntities=coverage.droppedEntities+1
+                else
+                    if not merged[record.id] then
+                        local owner=staged[entity.sourceIds[1]]
+                        local combined=Catalog.newEntity(entity)
+                        Catalog.mergeRecord(combined,entity,owner,limits,coverage,gap,work)
+                        entity=combined;out.entitiesById[record.id]=entity;merged[record.id]=true
+                    end
+                    Catalog.mergeRecord(entity,record,source,limits,coverage,gap,work)
+                end
+                work()
+            end
+            for _,segment in ipairs(source.relationSegments) do out.relationSources[#out.relationSources+1]=segment;work() end
+            progress=0.3+0.3*sourceIndex/math.max(1,#sourceIds)
+        end
+        for id in pairs(merged) do
+            if not retain("records",out.entitiesById[id],80) then JobBoundary.fail("merged catalog exceeds the retained metadata budget",0) end
             work()
         end
-        sourceIds = sortedKeys(staged, work)
-        ordered = {}
-        for pass = 1, 2 do
-            for _, id in ipairs(sourceIds) do
-                if private(staged[id]) == (pass == 1) then ordered[#ordered + 1] = id end
-                work()
-            end
-        end
-        sourceIds = ordered
-        local sigParts = {}
-        for _, id in ipairs(sourceIds) do sigParts[#sigParts + 1] = id .. "=" .. signatures[id]; work() end
-        local signatureText = table.concat(sigParts, "\n")
-        local signature = "catalog:2:" .. #signatureText .. ":" .. Json.checksum(signatureText .. configuration)
-        job.signature = signature
-        if previous and previous.signature == signature then return previous end
-        local out = {revision = (previous and previous.revision or 0) + 1, signature = signature,
-            entitiesById = {}, ids = {}, postings = {tokens = {}, facets = {},
-                text = {grams = {{}, {}, {}}, fallbackIds = {}, complete = true, chunkSize = 64,
-                    maxValues = limits.textValues, maxBytes = limits.textBytes}},
-            spatial = {cellSize = 128, cells = {}, pointsById = {}, maps = {}, floors = {}},
-            relationsByFrom = {}, relationsById = {}, coverage = coverage, resources = resources, sources = {}, _partitions = staged}
-        local entityCount, relationCount, postingCount, pointCount = 0, 0, 0, 0
-        for sourceIndex, sourceId in ipairs(sourceIds) do
-            local source = staged[sourceId]
-            out.sources[sourceId] = {id = sourceId, lineageId = source.lineageId, manifest = source.manifest,
-                signature = source.signature, disabled = source.disabled, coverage = source.coverage}
-            if source.coverage.partial then gap("source reports incomplete coverage", sourceId) end
-            for domain, state in pairs(source.coverage) do
-                if type(state) == "table" and (state.state == "unavailable" or state.state == "partial" or state.state == "unsupported") then
-                    gap(tostring(domain) .. ": " .. tostring(state.reason or state.state), sourceId)
-                end
-                work()
-            end
-            for _, record in ipairs(source.records) do
-                local entity = out.entitiesById[record.id]
-                if not entity and entityCount < limits.entities then
-                    entity = Catalog.newEntity(record)
-                    entityCount = entityCount + 1; out.entitiesById[record.id] = entity
-                end
-                if not entity then coverage.droppedEntities = coverage.droppedEntities + 1
-                else Catalog.mergeRecord(entity, record, source, limits, coverage, gap, work) end
-                work()
-            end
-            for _, relation in ipairs(source.relations) do
-                if relationCount >= limits.relations then coverage.droppedRelations = coverage.droppedRelations + 1
-                else
-                    local key = sourceId .. "\0" .. relation.id
-                    if not out.relationsById[key] then
-                        local bucket = out.relationsByFrom[relation.from] or {}
-                        out.relationsByFrom[relation.from] = bucket
-                        bucket[#bucket + 1] = relation
-                        out.relationsById[key] = relation
-                        if not out.relationsById[relation.id] then out.relationsById[relation.id] = relation end
-                        relationCount = relationCount + 1
-                        local entity = out.entitiesById[relation.from]
-                        if entity and not entity._relationSet[relation.id] then
-                            entity.relationIds[#entity.relationIds + 1], entity._relationSet[relation.id] = relation.id, true
-                        end
-                    end
-                end
-                work()
-            end
-            progress = 0.3 + 0.3 * sourceIndex / math.max(1, #sourceIds)
-        end
-        if coverage.droppedEntities > 0 then gap("global entity limit exceeded") end
-        if coverage.droppedRelations > 0 then gap("global relation limit exceeded") end
-        if coverage.truncatedAliases > 0 then gap("merged entity alias limit exceeded") end
-        for from, relations in pairs(out.relationsByFrom) do
-            local entity = out.entitiesById[from]
-            if entity then
-                for _, relation in ipairs(relations) do
-                    if not entity._relationSet[relation.id] then
-                        entity.relationIds[#entity.relationIds + 1], entity._relationSet[relation.id] = relation.id, true
-                    end
-                    work()
-                end
-            end
-        end
-        out.ids = sortedKeys(out.entitiesById, work)
+        if coverage.droppedEntities>0 then gap("global entity limit exceeded") end
+        if coverage.truncatedAliases>0 then gap("merged entity alias limit exceeded") end
+        out.ids=sortedKeys(out.entitiesById,work)
         local postingBudgetPartial, pointBudgetPartial = false, false
         local function post(index, value, id)
             if value == nil or value == Json.null then return end
-            value = tostring(value):lower()
+            value = intern(tostring(value):lower(),strings)
             if postingCount >= limits.postings then return end
             local bucket = index[value]
             if bucket and bucket[#bucket] == id then return end
@@ -578,6 +737,43 @@ function Catalog.buildJob(partitions, previous, options)
             if type(value) == "table" and value ~= Json.null then
                 for _, item in ipairs(value) do post(index, item, id); work() end
             else post(index, value, id) end
+        end
+        local blocks={encoding="blocks-v1",blocks={},fallbackIds={},complete=true,maxValues=limits.textValues,maxBytes=limits.textBytes}
+        local blockParts,blockStarts,blockOrdinals,blockBytes={},{},{},0
+        local function flushBlock()
+            if #blockParts==0 then return end
+            local text,starts,ordinals=table.concat(blockParts),table.concat(blockStarts),table.concat(blockOrdinals)
+            local bytes=768+2*(#text+#starts+#ordinals)
+            if reserve("indexes",bytes) then blocks.blocks[#blocks.blocks+1]={text=text,starts=starts,ordinals=ordinals}
+            else blocks.complete=false end
+            blockParts,blockStarts,blockOrdinals,blockBytes={},{},{},0
+            work()
+        end
+        local function indexBlock(entity,ordinal)
+            if not options or not options.progressive or not blocks.complete then return end
+            local values=Catalog.textValues(entity,limits.textValues,work)
+            local fallback=values.unknown or false
+            for _,entry in ipairs(values) do
+                if type(entry.value)=="string" then
+                    local value=Text.toBytes(entry.value,limits.textBytes,work)
+                    if not value then fallback=true
+                    else
+                        value=value:gsub("[A-Z]",function(char) return string.char(char:byte()+32) end)
+                        if blockBytes+#value+1>16384 then flushBlock() end
+                        if blocks.complete then
+                            blockStarts[#blockStarts+1]=Data.ordinal(blockBytes+1)
+                            blockOrdinals[#blockOrdinals+1]=Data.ordinal(ordinal)
+                            blockParts[#blockParts+1]=value;blockParts[#blockParts+1]="\0"
+                            blockBytes=blockBytes+#value+1
+                        end
+                    end
+                end
+                work()
+            end
+            if fallback then
+                if reserve("indexes",64) then blocks.fallbackIds[#blocks.fallbackIds+1]=entity.id
+                else blocks.complete=false end
+            end
         end
         local textPostingCount = 0
         local function indexText(entity, ordinal)
@@ -594,7 +790,7 @@ function Catalog.buildJob(partitions, previous, options)
                         value = value:gsub("[A-Z]", function(char) return string.char(char:byte() + 32) end)
                         for at = 1, #value do
                             for width = 1, math.min(3, #value - at + 1) do
-                                local gram = value:sub(at, at + width - 1)
+                                local gram = intern(value:sub(at, at + width - 1),strings)
                                 if not seen[width][gram] then
                                     if count >= limits.textGrams or textPostingCount >= limits.textPostings then
                                         fallback = true; break
@@ -625,6 +821,12 @@ function Catalog.buildJob(partitions, previous, options)
             if entity.kind == "remembered_item" and type(entity.properties.itemId) == "string" then
                 local definition = out.entitiesById["item:" .. entity.properties.itemId]
                 if definition then
+                    if not merged[id] then
+                        local owner=staged[entity.sourceIds[1]]
+                        local combined=Catalog.newEntity(entity)
+                        Catalog.mergeRecord(combined,entity,owner,limits,coverage,gap,work)
+                        entity=combined;out.entitiesById[id]=entity;merged[id]=true
+                    end
                     entity.name = definition.name
                     for _, alias in ipairs(definition.aliases) do
                         if not entity._aliasSet[alias] and #entity.aliases < limits.aliases then
@@ -648,7 +850,7 @@ function Catalog.buildJob(partitions, previous, options)
             end
             tokens(id); tokens(entity.name)
             for _, alias in ipairs(entity.aliases) do tokens(alias) end
-            indexText(entity, index - 1)
+            indexBlock(entity,index-1)
             facet("kind", entity.kind, id)
             facet("category", entity.properties.category, id)
             facet("tags", entity.properties.tags, id)
@@ -681,15 +883,11 @@ function Catalog.buildJob(partitions, previous, options)
             end
             if #points > 0 then out.spatial.pointsById[id] = points end
             Catalog.finishEntity(entity)
-            progress = 0.6 + 0.35 * index / math.max(1, #out.ids)
+            if merged[id] and not retain("indexes",entity) then JobBoundary.fail("materialized entity exceeds the retained metadata budget",0) end
+            progress = 0.6 + 0.15 * index / math.max(1, #out.ids)
             work()
         end
-        for from, relations in pairs(out.relationsByFrom) do
-            for _, relation in ipairs(relations) do
-                if not out.entitiesById[from] or not out.entitiesById[relation.to] then coverage.unresolvedRelations = coverage.unresolvedRelations + 1 end
-                work()
-            end
-        end
+        relationCount,coverage.unresolvedRelations,out.missingEndpoints=Catalog.relationCoverage(out,work)
         if coverage.unresolvedRelations > 0 then gap("unresolved relation endpoints") end
         if postingCount >= limits.postings then gap("posting limit reached") end
         if pointCount >= limits.points then gap("spatial point limit reached") end
@@ -699,21 +897,55 @@ function Catalog.buildJob(partitions, previous, options)
         if resources.exhausted then gap("metadata accounting budget reached") end
         out.postings.partial = postingBudgetPartial or postingCount >= limits.postings
         out.spatial.partial = pointBudgetPartial or pointCount >= limits.points
+        flushBlock()
+        if options and options.progressive then
+            if not reserve("indexes",112*#out.ids+1024*#sourceIds+8192) then
+                JobBoundary.fail("readable catalog structure exceeds the retained metadata budget",0)
+            end
+            local readable={}
+            for key,value in pairs(out) do readable[key]=value;work() end
+            readable.indexSignature=out.signature..":readable"
+            readable.postings={tokens=out.postings.tokens,facets=out.postings.facets,partial=out.postings.partial,text=blocks}
+            readable.coverage=copy(out.coverage,work)
+            readable.coverage.textIndexing=true
+            readable.coverage.textFallbackCount=#blocks.fallbackIds
+            readable.resources=copy(resources,work)
+            coroutine.yield({catalog=readable})
+        end
+        for index,id in ipairs(out.ids) do
+            indexText(out.entitiesById[id],index-1)
+            progress=0.75+0.2*index/math.max(1,#out.ids)
+            work()
+        end
+        coverage.textPostingCount,coverage.textFallbackCount=textPostingCount,#out.postings.text.fallbackIds
+        if resources.exhausted then gap("metadata accounting budget reached") end
+        local savedTables,savedStrings=seenTables,seenStrings
+        seenTables,seenStrings={},{}
+        local retained=4096+cost(out,{}, {})
+        seenTables,seenStrings=savedTables,savedStrings
+        if retained>resources.budgetBytes then JobBoundary.fail("catalog retained graph exceeds the metadata budget",0) end
+        if retained>resources.accountedBytes then
+            resources.components.structure=resources.components.structure+retained-resources.accountedBytes
+            resources.accountedBytes=retained
+        end
         return out
     end)
     job.cancel = function() cancelled = true end
     job.step = function(maxOps, frameBudget)
+        frameLimit=frameBudget
         if cancelled then return {done = true, progress = progress, error = "cancelled"} end
+        local publication
         if not done then
             local ops = math.max(1, math.min(100000, math.floor(tonumber(maxOps) or 128)))
             for _ = 1, ops do
                 local ok, value = JobBoundary.resume(thread)
                 if not ok then done, failure = true, tostring(value); break end
                 if coroutine.status(thread) == "dead" then done, result, progress = true, value, 1; break end
+                if type(value)=="table" and value.catalog then publication=value.catalog;break end
                 if frameBudget and frameBudget.clock() >= frameBudget.deadline then break end
             end
         end
-        return {done = done, progress = progress, result = result, error = failure}
+        return {done = done, progress = progress, result = publication or result, error = failure}
     end
     return job
 end

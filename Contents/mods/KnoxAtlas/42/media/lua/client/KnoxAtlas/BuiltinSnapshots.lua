@@ -22,7 +22,9 @@ local identity,cache=bundle.identity,bundle.cache
 for _,part in ipairs(parts) do
     local data=restore(part)
     for _,record in ipairs(data.records) do cache.records[#cache.records+1]=record end
-    for _,relation in ipairs(data.relations) do cache.relations[#cache.relations+1]=relation end
+    for _,value in ipairs(data.scalars) do cache.relationData.scalars[#cache.relationData.scalars+1]=value end
+    for _,value in ipairs(data.nodes) do cache.relationData.nodes[#cache.relationData.nodes+1]=value end
+    data.records=nil;data.scalars=nil;data.nodes=nil
 end
 
 function BuiltinSnapshots.lookup(manifest)
@@ -59,7 +61,8 @@ function BuiltinSnapshots.preparedCatalog(partition,options)
         or options.byteAllowance~=nil and options.byteAllowance~=80*1048576
         or BuiltinSnapshots.lookup(partition.manifest)~=cache
         or partition.sourceId~=preparedSource.sourceId or partition.signature~=preparedSource.signature
-        or partition.records~=preparedSource.records or partition.relations~=preparedSource.relations then return nil end
+        or partition.records~=preparedSource.records or partition.relationData~=preparedSource.relationData
+        or #(partition.relations or {})>0 or partition.relationFilter~=nil then return nil end
     if Catalog.partitionSignature(partition)~=prepared._partitions[preparedSource.sourceId].signature then return nil end
     return prepared
 end

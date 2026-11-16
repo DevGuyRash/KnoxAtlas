@@ -51,14 +51,15 @@ local function start(playerNum,globalOverride)
     local io=bridge:storageIO()
     local globals,globalFailure=Storage.new(io,{id="global"})
     if not globals then error(globalFailure) end
-    local prefs=globals:load("settings")
-    local globalValues=globalOverride or prefs and prefs.values or {}
+    local prefs,prefsStatus=globals:load("settings")
+    local globalRecovery=prefsStatus and prefsStatus.readOnly and {value=prefs,status=prefsStatus} or nil
+    local globalValues=not globalRecovery and (globalOverride or prefs and prefs.values) or {}
     local scope=bridge:scope(globalValues["privacy.profile"])
     local storage,failure=Storage.new(io,scope)
     if not storage then error(failure) end
     local publicStore,publicFailure=Storage.new(io,{id="dataset:"..bridge.build..":"..scope.maps..":"..scope.mods})
     if not publicStore then error(publicFailure) end
-    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues})
+    local app=App.new(bridge,storage,{globalStore=globals,publicStore=publicStore,global=globalValues,globalRecovery=globalRecovery})
     app.playerNum=playerNum
     Atlas.apps[playerNum]=app
     Atlas.detachers[playerNum]=UI.install(app)

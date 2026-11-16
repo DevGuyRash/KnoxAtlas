@@ -162,6 +162,8 @@ local function point(raw,m,policy,maps,unknownFloor)
     local z=raw.z; if z==Json.null then z=nil end
     if z~=nil and (not finite(z) or z%1~=0 or z < -32 or z>64) or z==nil and not unknownFloor then return nil,"Snapshot coordinates require an explicit valid floor" end
     local id=raw.mapId or m.coordinateSpec.mapId
+    local declared=id
+    local layer
     if id=="active_world" then
         if m.coordinateSpec.mapId~="active_world" or not maps.verified or not text(policy.mapId) then return nil,"The active_world alias requires verified active build and map compatibility" end
         id=policy.mapId
@@ -170,7 +172,22 @@ local function point(raw,m,policy,maps,unknownFloor)
     if bounds and finite(bounds.minX) and (raw.x<bounds.minX or raw.x>bounds.maxX or raw.y<bounds.minY or raw.y>bounds.maxY) then
         return nil,"Snapshot geometry exceeds known map bounds"
     end
-    return {x=raw.x,y=raw.y,z=z,mapId=id}
+    if id~=policy.mapId then
+        if not text(policy.mapId) then return nil,"The current world tile frame is unavailable" end
+        layer=id;id=policy.mapId
+    end
+    return {x=raw.x,y=raw.y,z=z,mapId=id,sourceMapId=declared,sourceLayerId=layer}
+end
+local function coordinateOrigin(conditions,p)
+    if not p then return end
+    local derived={sourceMapId=p.sourceMapId,sourceLayerId=p.sourceLayerId,coordinateFrame="pz-world-tiles",
+        canonicalMapId=p.mapId,layerApplicability="unverified"}
+    for _,key in ipairs({"sourceMapId","sourceLayerId","coordinateFrame","canonicalMapId","layerApplicability"}) do
+        if conditions[key]~=nil and conditions[key]~=derived[key] then
+            conditions["reported"..key:sub(1,1):upper()..key:sub(2)]=conditions[key]
+        end
+        conditions[key]=derived[key]
+    end
 end
 local function claims(asserted,m,index,maps,p,pulse,policy)
     if not array(asserted or {},64) then return nil,"Provider claim limit or shape is invalid" end
@@ -190,14 +207,17 @@ local function claims(asserted,m,index,maps,p,pulse,policy)
         local cp=p
         if c.point and c.point~=Json.null then local error; cp,error=point(c.point,m,policy,maps,false); if not cp then return nil,error end end
         c.point=copy(cp,pulse)
+        coordinateOrigin(c.conditions,cp)
         for _,key in ipairs({"effectiveDate","fetchedAtUtc","ageSeconds"}) do
             if c[key]~=nil and c[key]~=Json.null and not text(c[key],2048) and not finite(c[key]) then return nil,"Invalid provider claim "..key end
         end
         for _,key in ipairs({"locationId","locationRef"}) do if c[key]~=nil and c[key]~=Json.null and not text(c[key]) then return nil,"Invalid provider location reference" end end
         c.observedGameHours=nil; c.observedAtGameHours=nil; c.scopeId=nil; out[#out+1]=c
     end
-    out[#out+1]={id="provider:"..m.providerId..":"..index,sourceId=m.providerId,lineageId=m.lineageId,evidence="annotation",
+    local summary={id="provider:"..m.providerId..":"..index,sourceId=m.providerId,lineageId=m.lineageId,evidence="annotation",
         applicability=maps.applicability,certainty="provider_snapshot",point=copy(p,pulse),effectiveDate=m.effectiveDate,conditions={datasetVersion=m.datasetVersion}}
+    coordinateOrigin(summary.conditions,p)
+    out[#out+1]=summary
     return out
 end
 local function normalizedRecord(raw,m,index,policy,maps,pulse)
@@ -228,6 +248,14 @@ local function normalizedRecord(raw,m,index,policy,maps,pulse)
     end
     local cs,error=claims(v.claims,m,index,maps,v.point,pulse,policy)
     if not cs then return nil,error end
+    if v.approach then
+        local origin={}
+        coordinateOrigin(origin,v.approach)
+        for _,claim in ipairs(cs) do
+            if claim.conditions.sourceApproach~=nil then claim.conditions.reportedSourceApproach=claim.conditions.sourceApproach end
+            claim.conditions.sourceApproach=origin
+        end
+    end
     v.claims=cs; v.sourceId=m.providerId; v.lineageId=m.lineageId; v.definitionSignature=m.manifestChecksum; v.domains=recordDomains(v,m)
     return v
 end
@@ -242,13 +270,18 @@ local function normalizedRoad(raw,m,index,policy,maps,pulse)
     end
     if not array(geometry,16384) or #geometry<2 then return nil,"Snapshot road requires 2 to 16384 points" end
     local mapId=raw.mapId or p.mapId or m.coordinateSpec.mapId; local points=Json.array()
+    local layerId
     for _,rp in ipairs(geometry) do
         if not Json.isDataTable(rp) then return nil,"Invalid snapshot road point" end
         local candidate=coordinates and {x=rp[1],y=rp[2],z=rp[3],mapId=mapId} or copy(rp,pulse)
         candidate.mapId=candidate.mapId or mapId; candidate.z=candidate.z or raw.z
         local value,error=point(candidate,m,policy,maps,true)
         if not value then return nil,error end
-        if points[1] and (points[1].mapId~=value.mapId or points[1].z~=value.z) then return nil,"A snapshot road cannot join different maps or floors" end
+        if points[1] and (points[1].mapId~=value.mapId or points[1].z~=value.z
+            or layerId and value.sourceLayerId and layerId~=value.sourceLayerId) then
+            return nil,"A snapshot road cannot join different maps, declared layers, or floors"
+        end
+        layerId=layerId or value.sourceLayerId
         points[#points+1]=value; pulse()
     end
     local direction=raw.direction or p.direction or p.oneway or "unknown"
@@ -274,7 +307,9 @@ local function normalizedRoad(raw,m,index,policy,maps,pulse)
     return {id=id,name=name,label=name,kind="road",domain="roads",sourceId=m.providerId,lineageId=m.lineageId,
         mapSignature=policy.mapId or points[1].mapId,points=points,geometry=points,z=points[1].z,width=width,properties=p,
         provenance={sourceId=m.providerId,lineageId=m.lineageId,evidence="annotation",applicability=maps.applicability,
-            effectiveDate=m.effectiveDate,datasetVersion=m.datasetVersion},domains=recordDomains({kind="road",name=name},m)}
+            effectiveDate=m.effectiveDate,datasetVersion=m.datasetVersion,sourceMapId=points[1].sourceMapId,
+            sourceLayerId=layerId,coordinateFrame="pz-world-tiles",canonicalMapId=points[1].mapId,
+            layerApplicability="unverified"},domains=recordDomains({kind="road",name=name},m)}
 end
 local function due(m,history,policy,config,id,now)
     local r=m.refresh or {}; local minimum=math.max(m.minimumIntervalSeconds or 0,r.minimumIntervalSeconds or 0,r.minIntervalSeconds or 0)*1000
@@ -299,13 +334,13 @@ local builtinViews={}
 local function builtinSnapshot(policy,manifest,partition)
     if type(policy.builtinSnapshot)~="function" then return nil end
     local builtin=policy.builtinSnapshot(manifest)
-    if not builtin or partition and (partition.records~=builtin.records or partition.relations~=builtin.relations) then return nil end
+    if not builtin or partition and (partition.records~=builtin.records or partition.relationData~=builtin.relationData) then return nil end
     return builtin
 end
 local function cacheDescriptor(partition,pulse)
     local out={}
     for key,value in pairs(partition) do
-        if key=="records" or key=="relations" or key=="roads" or key=="domains" then out[key]=value
+        if key=="records" or key=="relations" or key=="relationData" or key=="roads" or key=="domains" then out[key]=value
         else out[key]=copy(value,pulse) end
     end
     return out
@@ -324,11 +359,12 @@ local function activePartition(partition,config,policy,pulse,maps,builtin)
     active.manifest.fieldPrecedence={definition=precedence=="fallback" and 500 or 1000,placement=precedence=="fallback" and 500 or 1000,labels=precedence=="fallback" and 500 or 2500}
     active.manifest.domains=copy(partition.domains,pulse); active.manifest.selectedDomains=copy(domains or partition.domains,pulse)
     local complete=builtin~=nil
+    if builtin then active.relationDataSignature=partition.signature end
     if complete then
         for _,domain in ipairs(partition.domains or {}) do if not allowed(domain) then complete=false; break end end
         local view=builtinViews[builtin]
         if complete and view then
-            active.records=view; active.relations=builtin.relations; active.roads=builtin.roads
+            active.records=view; active.recordSignature=partition.signature; active.relationData=builtin.relationData; active.roads=builtin.roads
             return active
         end
     end
@@ -376,8 +412,15 @@ local function activePartition(partition,config,policy,pulse,maps,builtin)
     end
     if complete then
         builtinViews[builtin]=active.records
-        active.relations=builtin.relations; active.roads=builtin.roads
+        active.recordSignature=partition.signature
+        active.relationData=builtin.relationData; active.roads=builtin.roads
         return active
+    end
+    if builtin then
+        local selected={}
+        for _,domain in ipairs(domains or partition.domains or {}) do selected[domain]=true end
+        active.relationData=builtin.relationData
+        active.relationFilter={owned=ownedIds,selected=ids,domains=selected}
     end
     for _,relation in ipairs(partition.relations or {}) do
         if (ids[relation.from] or not ownedIds[relation.from]) and (ids[relation.to] or not ownedIds[relation.to])
@@ -448,7 +491,7 @@ function Packs.refreshJob(manifests,previous,policy)
                 local records,relations,sourceRoads,hashes,recordIds,roadIds=Json.array(),Json.array(),Json.array(),{},{},{}
                 local failure
                 local builtin=builtinSnapshot(policy,m)
-                if builtin then records,relations,sourceRoads=builtin.records,builtin.relations,builtin.roads end
+                if builtin then records,sourceRoads=builtin.records,builtin.roads end
                 local function add(inputs,isRoads)
                     if not array(inputs,100000) then failure="Snapshot records must be a bounded array"; return end
                     for _,raw in ipairs(inputs) do
@@ -518,7 +561,7 @@ function Packs.refreshJob(manifests,previous,policy)
                     if not m.domains then coverage.reason="Manifest domain coverage is undeclared; domains were derived from records" end
                     if unclassified>0 then coverage.domainGap="Records outside declared domain coverage are retained but do not contribute" end
                     cache[id]={sourceId=id,signature=builtin and builtin.signature or tostring(m.manifestChecksum or "manifest")..":"..m.datasetVersion..":"..table.concat(hashes,":"),manifest=copy(m,pulse),
-                        records=records,relations=relations,roads=sourceRoads,domains=domains,coverage=coverage,checkedAtMs=now,lastAttemptAtMs=now,validated=true}
+                        records=records,relations=relations,relationData=builtin and builtin.relationData or nil,roads=sourceRoads,domains=domains,coverage=coverage,checkedAtMs=now,lastAttemptAtMs=now,validated=true}
                     checks[id].checkedAtMs=now
                     entry.status=old and cache[id].signature==old.signature and "not_modified" or "ready"; entry.stale=false
                     entry.datasetVersion=m.datasetVersion; entry.datasetDate=m.effectiveDate; entry.availableDomains=copy(domains,pulse)
@@ -529,7 +572,7 @@ function Packs.refreshJob(manifests,previous,policy)
             local retained=cache[id]
             if retained then
                 entry.checkedAtMs=retained.checkedAtMs; entry.lastAttemptAtMs=retained.lastAttemptAtMs
-                entry.recordCount=#(retained.records or {}); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
+                entry.recordCount=#(retained.records or {}); entry.relationCount=#(retained.relations or {})+(retained.relationData and retained.relationData.count or 0); entry.roadCount=#(retained.roads or {}); entry.contentHash=retained.signature
                 local _,retainedError=validate(retained.manifest,policy.build); local retainedMaps,retainedMapError=mapState(retained.manifest,policy)
                 if enabled and not blocked and not retainedError and retainedMaps then
                     local active,error=activePartition(retained,config,policy,pulse,retainedMaps,builtinSnapshot(policy,retained.manifest,retained))

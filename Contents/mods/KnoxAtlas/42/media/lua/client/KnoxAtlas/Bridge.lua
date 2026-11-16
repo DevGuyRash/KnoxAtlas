@@ -2,6 +2,8 @@ local Scheduler=require "KnoxAtlas/Scheduler"
 local Rules=require "KnoxAtlas/Rules"
 local Text=require "KnoxAtlas/Text"
 local CatalogRelations=require "KnoxAtlas/CatalogRelations"
+local RoadZones=require "KnoxAtlas/RoadZones"
+local FuelObserver=require "KnoxAtlas/FuelObserver"
 local Bridge={}
 Bridge.__index=Bridge
 
@@ -38,6 +40,55 @@ local function hash(text)
     return string.format("%08x",h)
 end
 
+local function fingerprint(value,pulse)
+    local h,work=5381,0
+    local function feed(text)
+        for i=1,#text do
+            h=(h*33+text:byte(i))%4294967296
+            work=work+1
+            if work>=512 then work=0; pulse() end
+        end
+    end
+    local function less(a,b)
+        if type(a)==type(b) then return a<b end
+        return type(a)<type(b)
+    end
+    local visit
+    visit=function(item)
+        local kind=type(item)
+        feed(kind)
+        if kind~="table" then
+            local text=tostring(item)
+            feed(tostring(#text)..":"..text)
+            return
+        end
+        local keys={}
+        for key in pairs(item) do
+            keys[#keys+1]=key; work=work+1
+            if work>=512 then work=0; pulse() end
+        end
+        local width,scratch=1,{}
+        while width<#keys do
+            for first=1,#keys,width*2 do
+                local a,b=first,first+width
+                local aEnd,bEnd=math.min(first+width-1,#keys),math.min(first+width*2-1,#keys)
+                for target=first,bEnd do
+                    if a<=aEnd and (b>bEnd or less(keys[a],keys[b])) then scratch[target]=keys[a]; a=a+1
+                    else scratch[target]=keys[b]; b=b+1 end
+                    work=work+1
+                    if work>=512 then work=0; pulse() end
+                end
+            end
+            keys,scratch,width=scratch,keys,width*2
+        end
+        feed(tostring(#keys).."{")
+        for _,key in ipairs(keys) do visit(key); visit(item[key]) end
+        feed("}")
+    end
+    visit(value)
+    return string.format("%08x",h)
+end
+
 local function strings(list)
     local result={}
     for i=0,size(list)-1 do result[#result+1]=tostring(at(list,i)) end
@@ -46,7 +97,7 @@ end
 
 local function point(object)
     local x,y,z=call(object,"getX"),call(object,"getY"),call(object,"getZ")
-    if x and y then return {x=x,y=y,z=z or 0} end
+    if x and y then return {x=x,y=y,z=z} end
 end
 
 local function read(reader,maxBytes)
@@ -85,6 +136,7 @@ function Bridge.new(playerNum)
     self.mapSignature=hash(table.concat(self.maps,"|"))
     self.nativeBuild=tostring(global("getGameVersion") or "unknown")
     self.build=tostring(call(global("getCore"),"getGameAndBuildVersion") or self.nativeBuild)
+    self.fuelObserver=FuelObserver.new({nativeBuild=self.build,mods=self.mods,client=global("isClient")})
     return self
 end
 
@@ -138,7 +190,9 @@ function Bridge:capabilities()
         nativeMap=allowed,fullAtlas=allowed,privateFiles=type(getFileReader)=="function" and type(getFileWriter)=="function",
         snapshotPacks=type(getModFileReader)=="function",https=false,guidanceSound=type(getSoundManager)=="function",
         observationSynchronization=global("isClient")==true and "stabilization_heuristic" or "local",
-        clock=self.clockQuality or "unprobed",coverage=self.coverage or {},diagnostics=self.diagnostics}
+        clock=self.clockQuality or "unprobed",coverage=self.coverage or {},diagnostics=self.diagnostics,
+        vehicleFuel=self.fuelObserver and {definitionVerified=self.fuelObserver.definitionKnown,
+            qualification=self.fuelObserver.reason or "native_sp_controlled_intervals"}}
 end
 
 function Bridge:storageIO()
@@ -218,6 +272,14 @@ function Bridge:catalogJob(onDefinitions)
             report.processed,report.progress=0,0
             checkpoint()
         end
+        local resolvedMods={}
+        for _,id in ipairs(strings(global("getActivatedMods"))) do
+            local info=global("getModInfoByID",id)
+            resolvedMods[#resolvedMods+1]={id=id,version=call(info,"getModVersion"),versionDir=call(info,"getVersionDir")}
+            checkpoint()
+        end
+        local environment=fingerprint({build=bridge.build,mods=resolvedMods,maps=strings(global("getLotDirectories")),
+            rules=bridge:rules().signature},checkpoint)
         local manager=global("getScriptManager")
         local domains={{kind="item",method="getAllItems"},{kind="vehicle",method="getAllVehicleScripts"},
             {kind="recipe",method="getAllRecipes"},{kind="recipe",method="getAllCraftRecipes"}}
@@ -227,20 +289,36 @@ function Bridge:catalogJob(onDefinitions)
             build=bridge.build,modSignature=bridge.modSignature,mapSignature=bridge.mapSignature},records,relations,coverage,seen)
         local function publishDefinitions(stage)
             if not onDefinitions then return end
-            local definitions,definitionRelations={},{}
+            local definitions,definitionRelations,contents={},{},{environment}
             phase("definitions_publication",stage,#records+#relations)
             for _,record in ipairs(records) do
                 definitions[#definitions+1]=record
+                contents[#contents+1]=record.definitionSignature or fingerprint(record,checkpoint)
                 report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
             end
             for _,relation in ipairs(relations) do
                 definitionRelations[#definitionRelations+1]=relation
+                contents[#contents+1]=fingerprint(relation,checkpoint)
                 report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
             end
-            onDefinitions({sourceId="local_game",signature=bridge.build..":"..bridge.modSignature..":definitions:"..stage,
+            local ready=onDefinitions({sourceId="local_game",signature=bridge.build..":"..environment..":definitions:"..stage..":"..fingerprint(contents,checkpoint),
                 manifest={providerId="local_game",lineageId=bridge.build..":"..bridge.modSignature,sourceClass="local",enabled=true},
-                records=definitions,relations=definitionRelations,coverage={state="partial",definitions=stage,
+                records=definitions,relations=definitionRelations,coverage={state="partial",partial=true,definitions=stage,
                     recipes=stage=="complete" and "indexed" or "indexing",locations="indexing"}})
+            if type(ready)=="function" then
+                phase("definitions_publication",stage,#definitions)
+                local accepted=ready()
+                while not accepted do checkpoint();accepted=ready() end
+                if type(accepted)=="table" and type(accepted.records)=="table" and #accepted.records==#definitions then
+                    phase("definitions_adoption",stage,#definitions)
+                    for index,record in ipairs(accepted.records) do
+                        local acquired=records[index]
+                        if record.id==acquired.id and type(record.definitionSignature)=="string"
+                            and record.definitionSignature==acquired.definitionSignature then records[index]=record end
+                        if index%32==0 then report.processed=index;checkpoint() end
+                    end
+                end
+            end
         end
         for _,domain in ipairs(domains) do
             local list=call(manager,domain.method)
@@ -268,10 +346,10 @@ function Bridge:catalogJob(onDefinitions)
                             name=tostring(domain.kind=="item" and call(value,"getDisplayName") or call(value,"getName") or canonical),
                             aliases={canonical},properties=properties,claims={{id="definition:"..id,
                                 sourceId="local_game",lineageId=bridge.build..":"..bridge.modSignature,
-                                evidence="definition",applicability="matched",certainty="active_definition"}},
-                            definitionSignature=bridge.modSignature}
+                                evidence="definition",applicability="matched",certainty="active_definition"}}}
                         records[#records+1]=record
                         if domain.kind=="recipe" then joins:recipe(value,record,domain.method=="getAllRecipes") end
+                        record.definitionSignature=environment..":"..fingerprint({id=id,name=record.name,properties=properties},checkpoint)
                     end
                 end
                 report.processed=i+1; report.progress=report.processed/math.max(1,report.total)
@@ -307,8 +385,9 @@ function Bridge:catalogJob(onDefinitions)
                     local rp={x=rx+(call(room,"getW") or 1)/2,y=ry+(call(room,"getH") or 1)/2,z=call(room,"getZ") or 0,mapId=bridge.mapSignature}
                     local rid="room:"..bridge.mapSignature..":"..tostring(call(room,"getIDString") or (id..":"..j))
                     records[#records+1]={id=rid,kind="room",name=label,point=rp,
-                        approach={x=x-2,y=y+h/2,z=0,mapId=bridge.mapSignature},
-                        properties={category=label,buildingId=id,floor=rp.z},claims={{id="placement:"..rid,
+                        properties={category=label,buildingId=id,floor=rp.z,approachRequired=true,
+                            approachStatus="requires_review",requiresReview=true,
+                            approachReason="Static building metadata does not establish a reachable ground approach."},claims={{id="placement:"..rid,
                             sourceId="local_game",lineageId=bridge.mapSignature,evidence="placement",point=rp,
                             applicability="matched",certainty="static_metadata"}}}
                     relations[#relations+1]={id=rid..":building",from=rid,to=id,kind="within"}
@@ -318,8 +397,9 @@ function Bridge:catalogJob(onDefinitions)
                 end
                 local labels={}; for label in pairs(categories) do labels[#labels+1]=label end; table.sort(labels)
                 records[#records+1]={id=id,kind="building",name=#labels>0 and table.concat(labels,", ") or "Mapped building",
-                    point=p,approach={x=x-2,y=y+h/2,z=0,mapId=bridge.mapSignature},
-                    properties={category="building",roomCategories=labels,width=w,height=h},claims={{id="placement:"..id,
+                    point=p,properties={category="building",roomCategories=labels,width=w,height=h,approachRequired=true,
+                        approachStatus="requires_review",requiresReview=true,
+                        approachReason="Static building metadata does not establish a reachable ground approach."},claims={{id="placement:"..id,
                         sourceId="local_game",lineageId=bridge.mapSignature,evidence="placement",point=p,
                         applicability="matched",certainty="static_metadata"}}}
             end
@@ -331,69 +411,110 @@ function Bridge:catalogJob(onDefinitions)
         joins:finish(_G.SuburbsDistributions,_G.ProceduralDistributions)
         coverage.fixtures={state="partial",reason="Only static mapped rooms and legitimately inspected containers are indexed."}
         bridge.coverage=coverage
-        return {sourceId="local_game",signature=bridge.build..bridge.modSignature..bridge.mapSignature,
-            manifest={providerId="local_game",lineageId=bridge.build,sourceClass="local",localGame=true,enabled=true,license="local game access",domains={"definitions","recipes","distributions","buildings","rooms"}},
+        phase("fingerprinting",nil,#records+#relations)
+        local contents={environment}
+        for _,list in ipairs({records,relations}) do
+            for _,value in ipairs(list) do
+                contents[#contents+1]=value.definitionSignature or fingerprint(value,checkpoint)
+                report.processed=report.processed+1; report.progress=report.processed/math.max(1,report.total); checkpoint()
+            end
+        end
+        return {sourceId="local_game",signature=bridge.build..":"..environment..":"..fingerprint(contents,checkpoint),
+            manifest={providerId="local_game",lineageId=bridge.build..":"..bridge.modSignature,sourceClass="local",localGame=true,enabled=true,license="local game access",domains={"definitions","recipes","distributions","buildings","rooms"}},
             records=records,relations=relations,coverage=coverage}
     end)
+end
+
+function Bridge:mapSourceIdentity()
+    local grid=call(global("getWorld"),"getMetaGrid")
+    local zones=call(grid,"getZones")
+    return table.concat({hash(table.concat(strings(global("getLotDirectories")),"|")),
+        hash(table.concat(strings(global("getActivatedMods")),"|")),tostring(grid),tostring(size(zones))},"|")
 end
 
 function Bridge:mapJob(mapUI)
     local bridge=self
     return Scheduler.job("native-roads",4,self.mapSignature,function(pulse)
+        local sourceIdentity=bridge:mapSourceIdentity()
+        local grid=call(global("getWorld"),"getMetaGrid")
+        local nativeZones=call(grid,"getZones")
+        local maps=strings(global("getLotDirectories"))
+        local mapSignature=#maps>0 and hash(table.concat(maps,"|")) or bridge.mapSignature
+        local function capture(phase)
+            local records,identity={},{}
+            local count=size(nativeZones)
+            pulse({phase=phase,processed=0,total=count,progress=0})
+            for i=0,count-1 do
+                local zone=at(nativeZones,i)
+                if call(zone,"getType")=="Nav" then
+                    local kind=call(zone,"isRectangle") and "rectangle" or call(zone,"isPolygon") and "polygon" or call(zone,"isPolyline") and "polyline" or "unsupported"
+                    local record={kind=kind,z=call(zone,"getZ"),x=call(zone,"getX"),y=call(zone,"getY"),
+                        width=call(zone,"getWidth"),height=call(zone,"getHeight"),name=call(zone,"getName"),originalName=call(zone,"getOriginalName")}
+                    local parts={tostring(zone),kind,tostring(record.z),tostring(record.x),tostring(record.y),tostring(record.width),tostring(record.height),tostring(record.name),tostring(record.originalName)}
+                    if kind=="polygon" or kind=="polyline" then
+                        record.points={}
+                        local points=call(zone,"getPointsToLua")
+                        local n=size(points)
+                        for j=0,n-1,2 do
+                            local x,y=at(points,j),at(points,j+1)
+                            record.points[#record.points+1]={x=x,y=y}
+                            parts[#parts+1]=tostring(x)..","..tostring(y); pulse()
+                        end
+                        if kind=="polyline" then record.hasFootprint=call(zone,"getPolylineOutlineTriangles")~=nil; parts[#parts+1]=tostring(record.hasFootprint) end
+                    end
+                    records[#records+1]=record; identity[#identity+1]=table.concat(parts,"|")
+                end
+                if (i+1)%32==0 or i==count-1 then pulse({phase=phase,processed=i+1,total=count,progress=(i+1)/count}) else pulse() end
+            end
+            if size(nativeZones)~=count then error("Native zone registry changed during extraction. Refresh road metadata.") end
+            return records,identity
+        end
+        local zones,zoneIdentity=capture("native_zone_capture")
         local canvas=mapUI and (mapUI.mapUI or mapUI)
         local object=canvas and canvas.javaObject
         local api=mapUI and mapUI.mapAPI or call(object,"getAPIv3")
-        local streets=call(api,"getStreetsAPI")
-        if not streets then return {roads={},coverage={state="unavailable",reason="Native street enumeration unavailable"}} end
-        local roads={}
-        local count=call(streets,"getStreetDataCount") or 0
-        local seen={}
+        local nativeStreets=call(api,"getStreetsAPI")
+        local streets,seen={},{}
+        local count=call(nativeStreets,"getStreetDataCount") or 0
         for d=0,count-1 do
-            local data=call(streets,"getStreetDataByIndex",d)
+            local data=call(nativeStreets,"getStreetDataByIndex",d)
             local entries=global("getStreets",data)
-            local n=size(entries)
-            for i=0,n-1 do
-                local street=at(entries,i)
-                local p={}
-                local pn=math.min(call(street,"getNumPoints") or 0,16384)
-                for j=0,pn-1 do
+            local entryCount=size(entries)
+            pulse({phase="native_street_capture",domain=d+1,processed=0,total=entryCount,progress=0})
+            for i=0,entryCount-1 do
+                local street=at(entries,i); local points={}
+                for j=0,(call(street,"getNumPoints") or 0)-1 do
                     local x,y=call(street,"getPointX",j),call(street,"getPointY",j)
-                    if x and y then p[#p+1]={x=x,y=y,mapId=bridge.mapSignature} end
-                    pulse((d+i/math.max(1,n))/math.max(1,count))
+                    if type(x)=="number" and type(y)=="number" then points[#points+1]={x=x,y=y} end
+                    pulse()
                 end
-                if #p>1 then
-                    local label=tostring(call(street,"getTranslatedText") or call(street,"getUntranslatedText") or "Mapped street")
-                    local signature=label..":"..p[1].x..":"..p[1].y..":"..p[#p].x..":"..p[#p].y
-                    if not seen[signature] then
-                        seen[signature]=true
-                        roads[#roads+1]={id="road:"..hash(signature),points=p,geometry=p,name=label,label=label,
-                            sourceId="local_game",mapSignature=bridge.mapSignature,
-                            properties={coverage="street_metadata",level="unknown",clearance="unknown",labelWidth=call(street,"getWidth")}}
-                    end
+                if #points>1 then
+                    local name=tostring(call(street,"getTranslatedText") or call(street,"getUntranslatedText") or "Mapped street")
+                    local parts={name}
+                    for _,p in ipairs(points) do parts[#parts+1]=tostring(p.x)..","..tostring(p.y); pulse() end
+                    local identity=table.concat(parts,"|")
+                    if not seen[identity] then seen[identity]=true; streets[#streets+1]={id="street:"..hash(identity),points=points,name=name,nativeNavWidth=call(street,"getWidth")} end
                 end
-                pulse((d+i/math.max(1,n))/math.max(1,count))
+                if (i+1)%16==0 or i==entryCount-1 then pulse({phase="native_street_capture",domain=d+1,processed=i+1,total=entryCount,progress=(i+1)/entryCount}) else pulse() end
             end
         end
-        local spatial={cellSize=1024,cells={},entries=0}
-        local byId={}
-        for _,road in ipairs(roads) do
-            byId[road.id]=road
-            for j=2,#road.points do
-                local a,b=road.points[j-1],road.points[j]
-                local x0,x1=math.floor(math.min(a.x,b.x)/1024),math.floor(math.max(a.x,b.x)/1024)
-                local y0,y1=math.floor(math.min(a.y,b.y)/1024),math.floor(math.max(a.y,b.y)/1024)
-                if (x1-x0+1)*(y1-y0+1)<=4096 and spatial.entries<200000 then
-                    for x=x0,x1 do for y=y0,y1 do
-                        local key=x..","..y
-                        local bucket=spatial.cells[key] or {ids={},seen={}}; spatial.cells[key]=bucket
-                        if not bucket.seen[road.id] then bucket.seen[road.id]=true; bucket.ids[#bucket.ids+1]=road.id; spatial.entries=spatial.entries+1 end
-                        pulse()
-                    end end
-                else spatial.partial=true end
-            end
+        local result=RoadZones.build(zones,streets,mapSignature,pulse)
+        local _,verifiedIdentity=capture("native_zone_verify")
+        local unchanged=#zoneIdentity==#verifiedIdentity
+        for i,identity in ipairs(zoneIdentity) do
+            if identity~=verifiedIdentity[i] then unchanged=false; break end
+            pulse({phase="native_zone_compare",processed=i,total=#zoneIdentity,progress=i/#zoneIdentity})
         end
-        for _,bucket in pairs(spatial.cells) do bucket.seen=nil; pulse() end
-        return {roads=roads,spatial=spatial,roadsById=byId,coverage={state="partial",count=#roads,reason="Named-street geometry; drivable coverage, direction and crossing levels are unverified."}}
+        if not unchanged or sourceIdentity~=bridge:mapSourceIdentity() then error("Native map metadata changed during extraction. Refresh road metadata.") end
+        result.coverage.registryAvailable=nativeZones~=nil
+        result.coverage.registeredZones=size(nativeZones)
+        result.coverage.namedStreets=#streets
+        result.coverage.lineage="Registered Nav zones from the active native metagrid. In 42.22.2 native street registration creates floor-zero Nav footprints; physical crossing grade remains unverified."
+        result.nativeIdentity=sourceIdentity
+        result.mapSignature=mapSignature
+        if result.signature~=bridge.nativeRoadSignature then bridge.mapRevision=bridge.mapRevision+1; bridge.nativeRoadSignature=result.signature end
+        result.revision=bridge.mapRevision
+        return result
     end)
 end
 
@@ -403,34 +524,94 @@ function Bridge:isExplored(p)
     return ok and value==true
 end
 
+local function vehicleDefinition(bridge, name, script)
+    local generation=bridge.build.."|"..bridge.modSignature.."|"..name.."|"..tostring(call(script,"getScriptVersion") or "unknown")
+    bridge.vehicleDefinitions=bridge.vehicleDefinitions or {}
+    local cached=bridge.vehicleDefinitions[generation]
+    if cached and cached.script==script then return cached.value end
+    local extents=call(script,"getExtents")
+    local value={definition=name,definitionGeneration=generation,scriptMass=call(script,"getMass"),
+        engineForce=call(script,"getEngineForce"),engineIdleSpeed=call(script,"getEngineIdleSpeed"),
+        dimensions={width=call(extents,"x"),height=call(extents,"y"),length=call(extents,"z"),units="native_script_extents"}}
+    bridge.vehicleDefinitionOrder=bridge.vehicleDefinitionOrder or {}
+    if not cached then
+        if #bridge.vehicleDefinitionOrder>=64 then bridge.vehicleDefinitions[table.remove(bridge.vehicleDefinitionOrder,1)]=nil end
+        bridge.vehicleDefinitionOrder[#bridge.vehicleDefinitionOrder+1]=generation
+    end
+    bridge.vehicleDefinitions[generation]={script=script,value=value}
+    return value
+end
+
+function Bridge:roadAssociation(p)
+    if not p or type(p.z)~="number" or p.z~=math.floor(p.z) then return nil end
+    local x,y=math.floor(p.x),math.floor(p.y)
+    local zones=call(call(global("getWorld"),"getMetaGrid"),"getZonesAt",x,y,p.z)
+    if not zones or size(zones)>16 then return nil end
+    local ids,seen={},{}
+    for i=0,size(zones)-1 do
+        local zone=at(zones,i)
+        if call(zone,"getType")=="Nav" then
+            if call(zone,"contains",x,y,p.z)~=true then return nil end
+            local kind=call(zone,"isRectangle") and "rectangle" or call(zone,"isPolygon") and "polygon"
+            if not kind then return nil end
+            local value={kind=kind,z=call(zone,"getZ"),x=call(zone,"getX"),y=call(zone,"getY"),
+                width=call(zone,"getWidth"),height=call(zone,"getHeight")}
+            if kind=="polygon" then
+                local points=call(zone,"getPointsToLua")
+                local count=size(points)
+                if count<6 or count>256 or count%2~=0 then return nil end
+                value.points={}
+                for j=0,count-1,2 do value.points[#value.points+1]={x=at(points,j),y=at(points,j+1)} end
+            end
+            local id=RoadZones.zoneId(value)
+            if not id then return nil end
+            if not seen[id] then seen[id]=true; ids[#ids+1]=id end
+        end
+    end
+    return {source="native_nav_contains",position={x=p.x,y=p.y,z=p.z},mapSignature=self.mapSignature,zoneIds=ids}
+end
+
 function Bridge:telemetry()
     local player=self:player()
-    if not player then return nil end
+    if not player then
+        if self.fuelObserver then self.fuelObserver:clear() end
+        return nil
+    end
     local p=point(player)
     local vehicle=call(player,"getVehicle")
+    if not vehicle and self.fuelObserver then self.fuelObserver:clear() end
     local record={position=p,heading=call(player,"getDirectionAngle"),walking=vehicle==nil,
         sessionMs=self.sessionMs,activeSeconds=self.activeSeconds,gameHours=self.gameHours,
         sessionId=self.sessionId,paused=self.paused,clockQuality=self.clockQuality,discontinuity=self.clockDiscontinuity}
+    record.roadAssociation=self:roadAssociation(p)
     if vehicle then
         local script=call(vehicle,"getScript")
+        local definition=vehicleDefinition(self,tostring(call(vehicle,"getScriptName") or "unknown"),script)
         local parts=call(vehicle,"getPartCount") or 0
-        local fuel,capacity,tankId
+        local fuel,capacity,tankId,tank
         local conditions={}
         for i=0,math.min(parts,128)-1 do
             local part=call(vehicle,"getPartByIndex",i)
             local id=tostring(call(part,"getId") or i)
             conditions[id]=call(part,"getCondition")
             if id=="GasTank" then
-                fuel=call(part,"getContainerContentAmount"); capacity=call(part,"getContainerCapacity"); tankId=id
+                fuel=call(part,"getContainerContentAmount"); capacity=call(part,"getContainerCapacity"); tankId=id; tank=part
             end
         end
-        record.vehicle={id=tostring(call(vehicle,"getId") or "unknown"),definition=tostring(call(vehicle,"getScriptName") or "unknown"),
+        record.vehicle={id=tostring(call(vehicle,"getId") or "unknown"),definition=definition.definition,
+            definitionGeneration=definition.definitionGeneration,scriptMass=definition.scriptMass,dimensions=definition.dimensions,
+            engineForce=definition.engineForce,engineIdleSpeed=definition.engineIdleSpeed,
             mass=call(vehicle,"getMass"),speedKmHour=call(vehicle,"getCurrentSpeedKmHour"),
             engineRunning=call(vehicle,"isEngineRunning"),engineCondition=call(vehicle,"getEngineCondition"),
-            fuel=fuel,fuelCapacity=capacity,tankId=tankId,fuelUnits="l",fuelUnitsVerified=true,
-            fuelSynchronization=global("isClient")==true and "unverified" or "local",parts=conditions,
+            fuel=fuel,fuelCapacity=capacity,tankId=tankId,parts=conditions,
             towing=call(vehicle,"getVehicleTowing")~=nil,towed=call(vehicle,"getVehicleTowedBy")~=nil,
-            maxSpeed=call(script,"getMaxSpeed"),enginePower=call(script,"getEnginePower")}
+            maxSpeed=call(vehicle,"getMaxSpeed"),enginePower=call(vehicle,"getEnginePower")}
+        if self.fuelObserver then
+            record.fuelObservation=self.fuelObserver:read(vehicle,tank)
+            for _,name in ipairs({"fuelUnits","fuelUnitsVerified","fuelSynchronization","tankId","leaking"}) do
+                record.vehicle[name]=record.fuelObservation[name]
+            end
+        end
         record.speedKmHour=record.vehicle.speedKmHour
     end
     return record
@@ -441,9 +622,10 @@ function Bridge:vehicleProfile(id)
     id=id:gsub("^vehicle:","")
     local script=call(global("getScriptManager"),"getVehicle",id)
     if not script then return nil end
-    local extents=call(script,"getExtents")
-    return {id="manual:"..id,definition=call(script,"getFullName") or id,mass=call(script,"getMass"),
-        dimensions={width=call(extents,"x"),height=call(extents,"y"),length=call(extents,"z"),units="native_script_extents"},
+    local definition=vehicleDefinition(self,tostring(call(script,"getFullName") or id),script)
+    return {id="manual:"..id,definition=definition.definition,definitionGeneration=definition.definitionGeneration,
+        mass=definition.scriptMass,dimensions=definition.dimensions,engineForce=definition.engineForce,
+        engineIdleSpeed=definition.engineIdleSpeed,
         provenance="manually_selected_script_definition",fuelSynchronization="unavailable"}
 end
 
@@ -482,7 +664,7 @@ function Bridge:containerLocator(container)
     local parent=call(container,"getParent")
     if not square then square=call(parent,"getSquare") end
     local p=point(square)
-    if not p then return nil end
+    if not p or p.z==nil then return nil end
     local sprite=call(call(parent,"getSprite"),"getName")
     local index=call(parent,"getContainerIndex",container) or 0
     local objectIndex=call(parent,"getObjectIndex")
@@ -575,6 +757,7 @@ function Bridge:rules()
 end
 
 function Bridge:shutdown()
+    if self.fuelObserver then self.fuelObserver:shutdown() end
     self.inspection=nil
 end
 

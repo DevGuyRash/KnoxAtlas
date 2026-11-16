@@ -68,7 +68,7 @@ end)
 check("public ordinal text chunks remain shared while private fallbacks stay sorted",function()
     for ordinal,id in ipairs(public.ids) do assert(composed.ids[ordinal]==id,"public ordinal must stay unchanged") end
     assert(composed.postings.text.grams==public.postings.text.grams)
-    assert(composed.relationsByFrom==public.relationsByFrom and composed.relationsById==public.relationsById)
+    assert(composed.coverage.relationCount==public.coverage.relationCount)
     local previous
     for _,id in ipairs(composed.postings.text.fallbackIds) do assert(not previous or previous<id); previous=id end
 end)

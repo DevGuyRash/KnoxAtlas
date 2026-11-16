@@ -21,7 +21,7 @@ RUNTIME = ROOT / "Contents"
 def input_hashes():
     paths = {path for path in RUNTIME.rglob("*") if path.is_file()}
     for directory in (ROOT / "tools", ROOT / "tests"):
-        paths.update(path for path in directory.rglob("*") if path.suffix in {".py", ".lua", ".java"})
+        paths.update(path for path in directory.rglob("*") if path.suffix in {".py", ".lua", ".java", ".json", ".c", ".h", ".sh"})
     paths.update((ROOT / "docs").glob("*.md"))
     paths.update(ROOT / name for name in ("README.md", "PRD.md", "preview.png", "LICENSE", "workshop.txt", "NOTICE.md", ".audit/decisions.tsv") if (ROOT / name).is_file())
     return {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -154,7 +154,12 @@ def main():
             report["checks"].append({"name": "package-contract", "status": "fail", "error": str(failure)})
             print(f"FAIL package-contract: {failure}", flush=True)
     if all(check["status"] == "pass" for check in report["checks"]):
-        checks = [("launcher-safety", [sys.executable, str(ROOT / "tests/check.py")], 120)]
+        checks = [("launcher-safety", [sys.executable, str(ROOT / "tests/check.py")], 120),
+                  ("completion-register", [sys.executable, str(ROOT / "tools/completion.py"),
+                    "--output", str(evidence / "completion.json")], 30),
+                  ("completion-guard", [sys.executable, str(ROOT / "tests/completion.py")], 120)]
+        checks.append(("native-global-guard", [sys.executable, str(ROOT / "tests/native_compatibility.py")], 30))
+        checks.append(("community-source-adapter", [sys.executable, str(ROOT / "tests/domain/community_sources.py")], 120))
         checks.extend(("domain-" + path.stem, [lua, str(path)], 120)
                       for path in domain_checks)
         checks.append(("regex-oracle", [sys.executable, str(ROOT / "tests/domain/regex_oracle.py")], 180))
@@ -177,6 +182,23 @@ def main():
             report["checks"].append(run_check("native-workshop-package", [sys.executable,
                 str(ROOT / "tests/native/workshop-package.py"), "--game", str(game), "--archive", str(archive),
                 "--evidence", str(evidence / "native-workshop-package")], evidence, 180))
+            report["checks"].append(run_check("native-road-zones", [sys.executable,
+                str(ROOT / "tests/native/native-zones.py"), "--game", str(game),
+                "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],
+                "--evidence", str(evidence / "native-road-zones")], evidence, 180))
+            report["checks"].append(run_check("native-route-association", [sys.executable,
+                str(ROOT / "tests/native/native-zones.py"), "--game", str(game),
+                "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],
+                "--check", str(ROOT / "tests/native/native-route-association.lua"),
+                "--evidence", str(evidence / "native-route-association")], evidence, 180))
+            report["checks"].append(run_check("native-private-storage", [sys.executable,
+                str(ROOT / "tests/native/storage-physical.py"), "--game", str(game),
+                "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],
+                "--evidence", str(evidence / "native-private-storage")], evidence, 180))
+            report["checks"].append(run_check("native-vehicle-observation", [sys.executable,
+                str(ROOT / "tests/native/native-vehicle.py"), "--game", str(game),
+                "--expected-jar-sha256", report["runtime"]["native"]["jarSha256"],
+                "--evidence", str(evidence / "native-vehicle-observation")], evidence, 180))
             stable = runtime_identity(lua, game)["native"] == report["runtime"]["native"]
             report["checks"].append({"name": "native-runtime-stability", "status": "pass" if stable else "fail"})
     current_inputs = input_hashes()
