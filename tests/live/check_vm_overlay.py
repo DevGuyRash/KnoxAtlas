@@ -1027,22 +1027,57 @@ print(json.dumps({"denied": denied}))
             with self.assertRaises(ProcessLookupError):
                 vm.identity(42)
 
+    def wait_for_owned_exec(self, pid, executable, arguments):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                actual = vm.identity(pid)
+            except vm.UnstableProcessIdentity:
+                actual = None
+            if actual is not None and actual["exe"] == executable and actual["argv"]:
+                break
+            if time.monotonic() >= deadline:
+                self.fail("owned child did not finish exec")
+            time.sleep(0.001)
+        self.assertEqual(actual["argv"], arguments)
+        return actual
+
+    def test_owned_exec_waits_for_pending_arguments(self):
+        pending = {"pid": 42, "start_ticks": "123", "exe": "/owned/sleep", "argv": []}
+        ready = {**pending, "argv": ["sleep", "10"]}
+        with patch.object(vm, "identity", side_effect=[pending, ready]) as identity, \
+                patch.object(time, "monotonic", side_effect=[0, 0]), \
+                patch.object(time, "sleep") as sleep:
+            self.assertEqual(self.wait_for_owned_exec(42, pending["exe"], ready["argv"]), ready)
+            self.assertEqual(identity.call_count, 2)
+            sleep.assert_called_once_with(0.001)
+
+    def test_owned_exec_empty_arguments_have_bounded_wait(self):
+        pending = {"pid": 42, "start_ticks": "123", "exe": "/owned/sleep", "argv": []}
+        with patch.object(vm, "identity", return_value=pending) as identity, \
+                patch.object(time, "monotonic", side_effect=[0, 5]), \
+                patch.object(time, "sleep") as sleep:
+            with self.assertRaisesRegex(self.failureException, "owned child did not finish exec"):
+                self.wait_for_owned_exec(42, pending["exe"], ["sleep", "10"])
+            identity.assert_called_once_with(42)
+            sleep.assert_not_called()
+
+    def test_owned_exec_rejects_wrong_nonempty_arguments(self):
+        wrong = {"pid": 42, "start_ticks": "123", "exe": "/owned/sleep", "argv": ["sleep", "99"]}
+        with patch.object(vm, "identity", return_value=wrong) as identity, \
+                patch.object(time, "monotonic", return_value=0), \
+                patch.object(time, "sleep") as sleep:
+            with self.assertRaises(self.failureException):
+                self.wait_for_owned_exec(42, wrong["exe"], ["sleep", "10"])
+            identity.assert_called_once_with(42)
+            sleep.assert_not_called()
+
     def test_identity_observes_owned_exec_and_exit(self):
         pid = os.fork()
         if pid == 0:
             os.execv("/bin/sleep", ["sleep", "10"])
         try:
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    actual = vm.identity(pid)
-                except vm.UnstableProcessIdentity:
-                    actual = None
-                if actual is not None and actual["exe"] == str(Path("/bin/sleep").resolve()):
-                    break
-                if time.monotonic() >= deadline:
-                    self.fail("owned child did not exec")
-            self.assertEqual(actual["argv"], ["sleep", "10"])
+            self.wait_for_owned_exec(pid, str(Path("/bin/sleep").resolve()), ["sleep", "10"])
         finally:
             os.kill(pid, signal.SIGTERM)
             os.waitpid(pid, 0)
