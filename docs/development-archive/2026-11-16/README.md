@@ -1,0 +1,7 @@
+# Preserved development variants
+
+These exact files consolidate historical uncommitted work, not production changes. The gzip tar contains content-addressed blobs; `manifest.json` records original paths, worktree/head provenance and hashes. Every blob was SHA-256 verified after writing. Extract into a separate scratch directory, then select the manifest entry for the desired original path. Do not overlay the archive onto current runtime.
+
+[Unfinished investigations](unfinished-investigations.md) identifies useful test ports, diagnostic experiments and unresolved partial implementations. Those tasks remain open. [Branch reconciliation](branch-reconciliation.md) distinguishes exact squash equivalents from older evolved snapshots.
+
+This archive is intentionally outside Contents, tools and tests so it is neither shipped nor executed. It is a recovery and review source, not evidence of feature completeness or current gameplay qualification.
