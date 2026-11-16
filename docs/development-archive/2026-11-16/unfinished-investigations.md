@@ -24,4 +24,4 @@ Do not overlay any old runtime file onto the primary checkout. No missing produc
 ## Remaining review scope
 Variants categorized older partial implementation/test are NOT certified semantically redundant. They need targeted assertion/behavior review if a missing feature is reported. The preserved exact files plus path/head/hash manifest are the evidence; branches/worktrees should only be cleaned after the coordinator records that status and verifies recoverability.
 
-Detailed classification and excerpts: `/tmp/knox-semantic-triage.json`. Exact historical matching: `/tmp/knox-variant-history.json`.
+Detailed classification and excerpts: [semantic-triage.json](semantic-triage.json). Exact historical matching: [variant-history.json](variant-history.json).

@@ -5,3 +5,7 @@ These exact files consolidate historical uncommitted work, not production change
 [Unfinished investigations](unfinished-investigations.md) identifies useful test ports, diagnostic experiments and unresolved partial implementations. Those tasks remain open. [Branch reconciliation](branch-reconciliation.md) distinguishes exact squash equivalents from older evolved snapshots.
 
 This archive is intentionally outside Contents, tools and tests so it is neither shipped nor executed. It is a recovery and review source, not evidence of feature completeness or current gameplay qualification.
+
+## Actionable review queue
+
+[open-tasks.json](open-tasks.json) tracks every unresolved novel implementation/test variant and diagnostic by exact hash, source path, evidence, and acceptance criteria. [semantic-triage.json](semantic-triage.json) and [variant-history.json](variant-history.json) retain detailed classifications. [original-refs.txt](original-refs.txt) and [original-worktrees.txt](original-worktrees.txt) resolve original provenance even after branch removal. These are open development tasks, not completed implementations.

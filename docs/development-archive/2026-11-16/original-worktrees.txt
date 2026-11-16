@@ -1,0 +1,216 @@
+worktree ~/repos/KnoxAtlas
+HEAD 2b1fca602c27aecd1586d1b5dd82641f092afc9b
+branch refs/heads/codex/workshop-item-identity-20261114
+
+worktree ~/.codex/worktrees/knoxatlas-neutral-reply/KnoxAtlas
+HEAD 0100462fb923d371408821c45cea86bfc037597c
+branch refs/heads/codex/query-prefilter-prune-20261114
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/explored-road-scope/worktree
+HEAD 12393c7cef8fa6e35ea71460534b954043482b79
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/game-performance-observer/source
+HEAD 485f59df176ee985ae28fc3d824421601bf93fd8
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/native-source-phase-probe/cache-noop-source
+HEAD 485f59df176ee985ae28fc3d824421601bf93fd8
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/native-source-phase-probe/road-adoption-source
+HEAD 485f59df176ee985ae28fc3d824421601bf93fd8
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/native-source-phase-probe/source
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/native-source-phase-probe/source-rows-source
+HEAD 485f59df176ee985ae28fc3d824421601bf93fd8
+detached
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-controller-launch-ownership-repair-20261113/worktree
+HEAD cdf8f19fb2c2d98c2956205a664b93a4fdf06ecd
+branch refs/heads/fix/controller-launch-ownership-20261113
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-controller-overlay-path-20261113/worktree
+HEAD 13b04afc98fc044a489513a415364a10191f6b69
+branch refs/heads/qa/controller-owned-overlay-path
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-controller-overlay-transaction-repair-20261113/worktree
+HEAD 0d6410271867167e708b2bf909bc4fa054387d1f
+branch refs/heads/fix/controller-overlay-transactions
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-departure-choice-implementation-20261112/worktree
+HEAD 6f7586eed292f65aa881e164875aed44f04a4d81
+branch refs/heads/departure-road-choice
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-external-verification-root-20261113/worktree
+HEAD ec14ab7048b3411ad410a89375f22270160e4a74
+branch refs/heads/qa/external-verification-root-20261113
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-finished-restore-repair-20261113/worktree
+HEAD 0daa1101ffd987e1d60156828c82d789cca19d70
+branch refs/heads/preserve-finished-trip-restore
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-qualification-refresh-20261113/worktree
+HEAD 76366263aa01cbbb2c927c06a7ecb490a98fa985
+branch refs/heads/record-current-qualification
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-road-bootstrap-fix-20261112/worktree
+HEAD 8b23c2ebcee882c55a7c7790cb0b4c8636f512b2
+branch refs/heads/fix-road-bootstrap-job-key
+
+worktree ~/.local/state/app-verification/KnoxAtlas/prd-completion/resume-route-conflict-ui-20261112/worktree
+HEAD b6caa6971f4e0877b25d966e41919d68d49ef449
+branch refs/heads/explain-route-conflicts
+
+worktree ~/repos/KnoxAtlas-native-character
+HEAD 84904e11d20cf914a21f681f98db72dce7c66e54
+branch refs/heads/fix/native-character-lifecycle
+
+worktree ~/repos/KnoxAtlas-traceability-contract
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/prd-completion/native-number-serialization/worktree
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/adversary-revisit-fixed
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/adversary-revisit-utility
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/app-memory-rules
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/app-workflows
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-app-workflows
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/builtin-data-bootstrap
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/perf/builtin-data-bootstrap
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/catalog-integration
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/integrate-native-catalog
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/catalog-publication
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-catalog-publication
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/community-source
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-community-source
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/container-continuity
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/fix-native-container-continuity
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/fix-progressive-selection
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/fix-revisit-coalescing
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/forecast-coherence
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/import-boundaries
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-import-boundaries
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/local-requirements
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/memory-completion
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-memory-completion
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/native-corridors
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-native-corridors
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/native-mobile-containers
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/native-route-association
+HEAD a2a29e4821515e2abb6474d076f8d0b4c8cf15b6
+branch refs/heads/agent/native-route-association
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/nested-controller-focus
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/observation-stack
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/review-observation-stack
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/policy-query-priority
+HEAD a6fafacd87d816199fd64b2ecf2b646e9d23d820
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/revisit-lineage
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/revisit-native-utility
+HEAD c14dd460e9d4df54395895375d2e6f6a8b846366
+branch refs/heads/agent/revisit-native-utility
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/road-local-verifier
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/road-throughput
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-road-throughput
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/route-intent
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-route-intent
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/route-schema
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-route-schema
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/settings-consumer-complete
+HEAD d8d758d045b16767494f85d13d3e0136f26c43f0
+branch refs/heads/agent/settings-consumer-complete
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/settings-full-facets
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/travel-evidence
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-travel-evidence
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/ui-compact-selection
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+detached
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/ui-remaining-controls
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-ui-remaining-controls
+
+worktree ~/repos/KnoxAtlas/.local/worktrees/ui-workspace
+HEAD 17ec29dfa2569bab1443cef14ea5c36bd5f24d44
+branch refs/heads/prd-ui-workspace
+
+worktree $STORAGE/KnoxAtlas-verification/external-root-repair-20261113/worktree
+HEAD f87f34f03b6a1f9311f92ed9a8614e13b11870c2
+branch refs/heads/fix/external-root-clone-scenarios-20261113
+

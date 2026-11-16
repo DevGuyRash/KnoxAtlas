@@ -28,7 +28,7 @@ Four single snapshot branches contain broad, older full-worktree snapshots based
 - settings-consumers.lua: main uses inventoryObservation with derivedSettledSample and scoped runtime fixture setup/shutdown, replacing older visibleInventorySample calls.
 - NativeLifecycleProbe.java: main adds ownership traversal and native road fixture diagnostics. native-lifecycle.py adds a 1 GiB bounded JVM heap.
 
-These observations support superseded snapshots but do NOT prove every blob or semantic change has been incorporated. A blind ours merge would not be justified by this audit alone. Full blob lists are in /tmp/knox-branch-blob-reconcile.json. Exact blob identity against main and prd-completion history is only a positive test: nonmatching files may be superseded, not necessarily missing.
+These observations support superseded snapshots but do NOT prove every blob or semantic change has been incorporated. A blind ours merge would not be justified by this audit alone. Full blob lists are in branch-blob-reconcile.json. Exact blob identity against main and prd-completion history is only a positive test: nonmatching files may be superseded, not necessarily missing.
 
 ## Unique historical QA work
 
