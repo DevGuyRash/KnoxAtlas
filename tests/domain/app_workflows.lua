@@ -3874,6 +3874,69 @@ test("View location reserves one marker slot and retains the explicitly chosen w
     equal(count,1,"The held chosen point is not displaced by the current authored marker")
 end)
 
+test("Saved routes and collections are searchable private identities with guarded handoffs",function()
+ local state=withRoads(world());createPlan(state);action(state.app,{type="savePlan",name="UniqueSupplyCircuit"});settle(state.app)
+ local planId=state.app.plan.id
+ action(state.app,{type="setPlanMetadata",planId=planId,notes="EmergencyCacheNotes",tags={"SupplyTag"}});settle(state.app)
+ local function search(text)
+  action(state.app,{type="query",text=text});settle(state.app);equal(state.app:view().results.total,1)
+  return state.app:view().results.rows[1]
+ end
+ local row=search("UniqueSupplyCircuit");equal(row.kind,"saved_route");equal(row.point,nil)
+ equal(search("EmergencyCacheNotes").id,row.id);equal(search("SupplyTag").id,row.id)
+ action(state.app,{type="setPlanMetadata",planId=planId,notes=string.rep("padding ",499).."ab ".."CrossBoundarySupplyUnique"});settle(state.app)
+ equal(search("CrossBoundarySupplyUnique").id,row.id)
+ action(state.app,{type="renamePlan",planId=planId,name="RenamedCircuit"});settle(state.app);equal(search("RenamedCircuit").id,row.id)
+ action(state.app,{type="query",text="UniqueSupplyCircuit"});settle(state.app);equal(state.app:view().results.total,0)
+ action(state.app,{type="setPlanMetadata",notes="Unsaved draft"});local draft=assert(Json.encode(state.app.plan))
+ rejected(state.app,{type="openSavedResult",id=row.id,savedId=planId,scopeId=state.app.scope.id})
+ equal(assert(Json.encode(state.app.plan)),draft)
+ rejected(state.app,{type="openSavedResult",id=row.id,savedId=planId,scopeId="different-profile",discardDraft=true})
+ action(state.app,{type="openSavedResult",id=row.id,savedId=planId,scopeId=state.app.scope.id,discardDraft=true});settle(state.app)
+ equal(state.app.preview.kind,"load");equal(assert(Json.encode(state.app.plan)),draft);equal(state.app.execution,nil)
+ action(state.app,{type="cancelPreview"})
+ action(state.app,{type="select",ids={"place:depot","place:clinic"}});settle(state.app)
+ action(state.app,{type="saveCollection",name="UniqueSupplyCollection"});settle(state.app)
+ local collection=search("UniqueSupplyCollection");equal(collection.kind,"saved_collection");equal(collection.point,nil)
+ action(state.app,{type="clearSelection"});action(state.app,{type="openSavedResult",id=collection.id,savedId=state.app.collections[1] and state.app.collections[1].id or "erased",scopeId=state.app.scope.id});settle(state.app)
+ equal(state.app:view().selection.count,2);assert(state.app:selectionContains("place:depot"));equal(assert(Json.encode(state.app.plan)),draft)
+ flush(state);local restored=withRoads(world({io=state.io}));action(restored.app,{type="query",text="RenamedCircuit"});settle(restored.app)
+ equal(restored.app:view().results.total,1);equal(restored.app:view().results.rows[1].id,row.id)
+ action(restored.app,{type="query",text="UniqueSupplyCollection"});settle(restored.app);equal(restored.app:view().results.total,1)
+ action(state.app,{type="deletePlan",planId=planId});settle(state.app)
+ action(state.app,{type="query",text="RenamedCircuit"});settle(state.app);equal(state.app:view().results.total,0)
+ rejected(state.app,{type="openSavedResult",id=row.id,savedId=planId,scopeId=state.app.scope.id,discardDraft=true})
+ action(state.app,{type="forgetProfile",confirm=true});settle(state.app)
+ action(state.app,{type="query",text="UniqueSupplyCollection"});settle(state.app);equal(state.app:view().results.total,0)
+ rejected(state.app,{type="openSavedResult",id=collection.id,savedId=state.app.collections[1] and state.app.collections[1].id or "erased",scopeId=state.app.scope.id})
+ state.app:shutdown();restored.app:shutdown()
+end)
+
+test("Saved search bounds valid long identities and disambiguates checksum collisions",function()
+ local state=withRoads(world());local plan=copy(createPlan(state));plan.id=string.rep("r",256);plan.name="LongStoredRouteUnique"
+ local other=copy(plan);other.id=string.rep("s",256);other.name="SecondStoredRouteUnique"
+ assert(require("KnoxAtlas/Routing").validatePlan(plan));state.app:shutdown()
+ local job=assert(state.storage:saveJob("library",{schema=1,plans={plan,other}}))
+ for _=1,10000 do local result=job.step(100);assert(not result.error,result.error);if result.done then break end end
+ local checksum=Json.checksum
+ Json.checksum=function(text,pulse) if text:find(":saved_route:",1,true) then return "forced-collision" end;return checksum(text,pulse) end
+ local ok,failure=pcall(function()
+  local restored=withRoads(world({io=state.io}));local found={}
+  for _,name in ipairs({plan.name,other.name}) do
+   action(restored.app,{type="query",text=name});settle(restored.app);equal(restored.app:view().results.total,1)
+   found[#found+1]=restored.app:view().results.rows[1].id
+  end
+  assert(found[1]~=found[2]);assert(#found[1]<256 and #found[2]<256)
+  rejected(restored.app,{type="openSavedResult",id=found[1],savedId=other.id,scopeId=restored.app.scope.id})
+  action(restored.app,{type="deletePlan",planId=plan.id});settle(restored.app)
+  rejected(restored.app,{type="openSavedResult",id=found[1],savedId=plan.id,scopeId=restored.app.scope.id})
+  action(restored.app,{type="query",text=other.name});settle(restored.app);equal(restored.app:view().results.total,1)
+  action(restored.app,{type="openSavedResult",id=restored.app:view().results.rows[1].id,savedId=other.id,scopeId=restored.app.scope.id,discardDraft=true});settle(restored.app)
+  equal(restored.app.preview.plan.id,other.id);restored.app:shutdown()
+ end)
+ Json.checksum=checksum;assert(ok,failure)
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"

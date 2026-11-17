@@ -4018,4 +4018,19 @@ test("View location cancellation and stale candidate callbacks cannot move the c
     work.pick(work.choices[2]);assert(calls==1 and app.action.point.x==3,"A retry must use the newly chosen candidate")
 end)
 
+test("Saved search inspectors use explicit guarded preview and collection restore actions",function()
+ local view={plan={id="draft",dirty=true,name="Working"},inspector={id="owned-route",kind="saved_route",name="Saved",properties={savedScopeId="profile",savedId="plan-owned",notes="Private note"}}}
+ local work,app=workspace(view);work.browser=function(self,title,rows,pick) self.rows=rows;self.pick=pick end
+ work.previewActions=function(self) self.previewOpened=true end;work.closeSheet=function(self) self.closed=true end
+ work:inspectorActions();assert(#work.rows==1 and work.rows[1].name=="Preview saved route")
+ work.pick(work.rows[1]);activate(work,"Load preview",{settings="saved"})
+ assert(work.dialog.title=="Unsaved route changes" and app.action==nil)
+ activate(work,"Cancel");assert(app.action==nil)
+ work:inspectorActions();work.pick(work.rows[1]);activate(work,"Load preview",{settings="current"});activate(work,"Discard and continue")
+ assert(app.action.type=="openSavedResult" and app.action.id=="owned-route" and app.action.scopeId=="profile" and app.action.settings=="current" and app.action.discardDraft and work.previewOpened)
+ view.inspector={id="owned-collection",kind="saved_collection",name="Supplies",properties={savedScopeId="profile",savedId="collection-owned"}}
+ work:inspectorActions();assert(#work.rows==1 and work.rows[1].name=="Restore collection");work.pick(work.rows[1])
+ assert(app.action.type=="openSavedResult" and app.action.id=="owned-collection" and work.closed)
+end)
+
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")

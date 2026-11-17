@@ -520,6 +520,53 @@ function App:_memoryOptions()
         contamination=values["respawn.contamination"],maxHypotheses=values["respawn.maxHypotheses"]}
 end
 
+local function savedSearchIds(scopeId,kind,values,pulse)
+    local groups,ids={},{}
+    for _,saved in ipairs(values) do
+        local framed=#scopeId..":"..scopeId..":"..kind..":"..saved.id
+        local key="knoxatlas:saved:"..kind..":"..Json.checksum(framed)
+        groups[key]=groups[key] or {};groups[key][#groups[key]+1]=saved.id
+        if pulse then pulse() end
+    end
+    for key,group in pairs(groups) do
+        table.sort(group)
+        for index,id in ipairs(group) do
+            ids[id]=key..":"..index
+            if pulse then pulse() end
+        end
+    end
+    return ids
+end
+
+local function savedSearchRecord(saved,kind,scopeId,id,pulse)
+    local aliases={}
+    -- Catalog aliases are bounded to 4096 bytes each. Keep native text characters intact.
+    local chunk,bytes={},0
+    for character in Text.characters(saved.notes or "") do
+        local width=#Text.toBytes(character)
+        if bytes+width>4000 then
+            local split=#chunk
+            for index=#chunk,1,-1 do if chunk[index]:match("%s") then split=index;break end end
+            aliases[#aliases+1]=table.concat(chunk,"",1,split)
+            local retained={};for index=split+1,#chunk do retained[#retained+1]=chunk[index] end
+            chunk=retained;bytes=#Text.toBytes(table.concat(chunk))
+        end
+        chunk[#chunk+1]=character;bytes=bytes+width;pulse()
+    end
+    if #chunk>0 then aliases[#aliases+1]=table.concat(chunk) end
+    chunk,bytes={},0
+    for _,tag in ipairs(saved.tags or {}) do
+        local width=#Text.toBytes(tag)
+        if bytes+width+1>4000 then aliases[#aliases+1]=table.concat(chunk," ");chunk={};bytes=0 end
+        chunk[#chunk+1]=tag;bytes=bytes+width+1;pulse()
+    end
+    if #chunk>0 then aliases[#aliases+1]=table.concat(chunk," ") end
+    return {id=id,kind=kind,name=saved.name,aliases=aliases,
+        properties={savedId=saved.id,savedScopeId=scopeId,notes=saved.notes,tags=copy(saved.tags,nil,pulse)},
+        claims={{id=id..":annotation",sourceId="knoxatlas:private",lineageId=scopeId,
+            evidence="annotation",applicability="matched",certainty="user_annotation"}}}
+end
+
 function App:_privatePartitions(manualChanged)
     if manualChanged or not self.partitions.private then
         self.privateVersion=(self.privateVersion or 0)+1
@@ -529,8 +576,13 @@ function App:_privatePartitions(manualChanged)
             manifest={providerId="knoxatlas:private",lineageId=snapshot.scopeId,sourceClass="private",enabled=true},
             records={},relations={},coverage={state="private_annotations"}}
         local waypoints,annotations=self.waypoints,self.annotations
+        local library,collections=self.library,self.collections
         local job=Scheduler.job("private-snapshot",3,"private-"..snapshot.version,function(pulse)
             local records={}
+            for _,group in ipairs({{kind="saved_route",values=library},{kind="saved_collection",values=collections}}) do
+                local ids=savedSearchIds(snapshot.scopeId,group.kind,group.values,pulse)
+                for _,saved in ipairs(group.values) do records[#records+1]=savedSearchRecord(saved,group.kind,snapshot.scopeId,ids[saved.id],pulse);pulse() end
+            end
             for _,waypoint in ipairs(waypoints) do records[#records+1]=copy(waypoint,nil,pulse); pulse() end
             for id,annotation in pairs(annotations) do
                 records[#records+1]={id=id,kind=annotation.kind,name=annotation.name,properties={tags=copy(annotation.tags,nil,pulse),pinned=annotation.pinned},
@@ -2545,6 +2597,22 @@ function App:dispatch(action)
         self.results=self.lastValidResults or {rows={},entityIds={},total=0,unknown=0,facets={}}
         self:publish(); return true
     end
+    if kind=="openSavedResult" then
+        if action.scopeId~=self.scope.id then return false,"This saved result belongs to another profile. Search again." end
+        local routeIds=savedSearchIds(self.scope.id,"saved_route",self.library)
+        for _,saved in ipairs(self.library) do
+            if action.savedId==saved.id and action.id==routeIds[saved.id] then
+                return self:dispatch({type="loadPlan",planId=saved.id,settings=action.settings,discardDraft=action.discardDraft})
+            end
+        end
+        local collectionIds=savedSearchIds(self.scope.id,"saved_collection",self.collections)
+        for _,saved in ipairs(self.collections) do
+            if action.savedId==saved.id and action.id==collectionIds[saved.id] then
+                return self:dispatch({type="select",ids=copy(saved.entityIds or saved.ids or {}),selected=true})
+            end
+        end
+        return false,"This saved route or collection is no longer available. Search again."
+    end
     local partition=persistentActions[kind]
     if kind=="setSetting" or kind=="resetSetting" then
         local scope=action.scope or "global"
@@ -2765,7 +2833,7 @@ function App:dispatch(action)
             if token~=self:_selectionToken() then return end
             if failure then self:_error("Collection",failure);return end
             self.collections[#self.collections+1]={id=self:_id("collection"),name=action.name,entityIds=ids,query=query,catalogSignature=signature}
-            self.dirtyKinds.collections=true;self:publish()
+            self.dirtyKinds.collections=true;self:_privatePartitions(true);self:_queueIndex();self:publish()
         end)
     elseif kind=="inspect" then
         local entity=self:_selectedEntity(action.id) or selectable(self,action.id)
@@ -3078,7 +3146,7 @@ function App:dispatch(action)
         local found=false
         for i,saved in ipairs(self.library) do if saved.id==self.plan.id then self.library[i]=copy(self.plan); found=true; break end end
         if not found then self.library[#self.library+1]=copy(self.plan) end
-        self.planDirty=false; self.dirtyKinds.library=true; self.dirtyKinds.draft=true; self:flush()
+        self.planDirty=false; self.dirtyKinds.library=true; self.dirtyKinds.draft=true; self:_privatePartitions(true);self:_queueIndex();self:flush()
     elseif kind=="appendPlan" then
         if not self.plan then return false,"Create a route before adding stops from a saved route" end
         local saved
@@ -3166,6 +3234,7 @@ function App:dispatch(action)
             if action.favorite~=nil then saved.favorite=action.favorite==true end
             if saved==self.plan then self:_markPlan() else self.dirtyKinds.library=true end
         end
+        if saved~=self.plan then self:_privatePartitions(true);self:_queueIndex() end
     elseif kind=="startTrip" or kind=="resumeTrip" then
         if not self.plan then return false,"Create a route first" end
         local mode=kind=="resumeTrip" and "resume" or action.mode or "new"

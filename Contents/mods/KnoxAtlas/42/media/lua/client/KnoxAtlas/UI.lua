@@ -2349,6 +2349,28 @@ function Workspace:inspectorActions()
     if item.kind=="leg" then self:editLeg(item); return end
     if item.kind=="stop" then self:editStop(item.stop or item,item.index or 1); return end
     local p=item.properties or {}
+    if item.kind=="saved_route" or item.kind=="saved_collection" then
+        local route=item.kind=="saved_route"
+        self:browser(item.name or item.id,{{id="open",name=label(route and "Preview saved route" or "Restore collection"),
+            subtitle=label(route and "Review before replacing the working route; guidance stays stopped" or "Restore saved identities without starting guidance")}},function()
+            if not route then
+                if self:send({type="openSavedResult",id=item.id,savedId=p.savedId,scopeId=p.savedScopeId}) then self:closeSheet() end
+                return
+            end
+            local preference=values(self.app:view())["library.loadSettings"] or "saved"
+            self:form("Preview saved route",{{key="settings",label="Route preferences",value=preference=="ask" and "choose" or preference,
+                options={{label="Choose saved or current preferences",value="choose"},{label="Keep saved settings",value="saved"},{label="Apply current settings",value="current"}}}},
+                {{label="Load preview",run=function(v)
+                    if v.settings=="choose" then self.status=label("Choose saved or current preferences.");return false end
+                    self:replaceDraft(function()
+                        if self:send({type="openSavedResult",id=item.id,savedId=p.savedId,scopeId=p.savedScopeId,settings=v.settings,discardDraft=true}) then self:previewActions() end
+                        return false
+                    end)
+                    return false
+                end},{label="Cancel",run=function() end}},clean(p.notes))
+        end)
+        return
+    end
     local rows={{id="details",name=label("Full evidence and memory details"),subtitle=label("Source, applicability, age, uncertainty, and changes")},
         {id="route",name=label("Route to this result"),subtitle=label("Choose origin and objective")},
         {id="select",name=label("Select this result"),subtitle=label("Keep it in the selection tray")},

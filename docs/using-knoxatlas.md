@@ -8,6 +8,8 @@ The current package is a development build. It has not been published to the Ste
 
 Choose **Explore**, enter a name or canonical ID, and submit the search. Open **Filters** for typed conditions, Boolean combinations, evidence, and scope. The query editor also accepts nested expressions. Open its query help for the supported grammar and regular-expression subset.
 
+Saved routes and collections also appear in Explore by their private names; saved route notes and tags are searchable too. Their inspector offers **Preview saved route** or **Restore collection**, not a location pin. Preview uses the normal saved/current preferences and unsaved-draft choices; restoring a collection selects its still-available identities without starting guidance.
+
 Read a result's evidence before using its location. A game definition describes what the game defines. A possible source describes a conditional association. A remembered item describes a past inspection. None establishes the current contents of an unloaded container. Unknown applicability, incomplete indexing, and unavailable locations remain visible.
 
 Choose a row to inspect it. Use its checkbox to select it. Inspection and selection are separate. **Select page** selects the displayed page, while **Select all matching** captures the complete available result snapshot. Filtering afterward preserves the selected identities. The selection tray reports selected records that the current filter hides.
