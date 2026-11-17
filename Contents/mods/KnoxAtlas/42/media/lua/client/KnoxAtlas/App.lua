@@ -2643,6 +2643,9 @@ function App:dispatch(action)
             query=copy(self.results.queryAst or self.queryAst),matchedCount=self.results.total}
         local original=selectionRefs(self)
         local rows=self.resultRowsById
+        local result=self.results
+        local directCatalog=kind=="select" and Catalog.project(self.catalog) or nil
+        local policy=self.catalogLanes and self.catalogLanes.policy
         self.scheduler:submit(Scheduler.job("selection",1,catalog.signature,function(pulse)
             local refs=SelectionRefs.clone(original,pulse)
             local builder=RecordIds.builder(catalog.idSource,pulse)
@@ -2655,9 +2658,18 @@ function App:dispatch(action)
             for index=1,ids.count do
                 local id=RecordIds.at(ids,index)
                 if action.selected==false then SelectionRefs.remove(refs,id)
-                elseif not SelectionRefs.contains(refs,id) and Catalog.has(catalog,id)
-                    and not staleWaypoints[id] then
-                    builder.add(Catalog.indexOf(catalog,id),id)
+                elseif not SelectionRefs.contains(refs,id) then
+                    if directCatalog and not Query.contains(result,id) then
+                        local entity=Catalog.resolve(directCatalog,id,pulse)
+                        if liveSelectionEntity(self,entity) then
+                            SelectionRefs.append(refs,builder.finish(),context)
+                            builder=RecordIds.builder(catalog.idSource,pulse)
+                            SelectionRefs.append(refs,RecordIds.array({id}),{_catalog=directCatalog,_direct=true,
+                                _directRow=directLocationRow(entity),_policy=policy})
+                        end
+                    elseif Catalog.has(catalog,id) and not staleWaypoints[id] then
+                        builder.add(Catalog.indexOf(catalog,id),id)
+                    end
                 end
                 pulse()
             end

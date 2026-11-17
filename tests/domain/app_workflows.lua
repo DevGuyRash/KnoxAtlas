@@ -3753,6 +3753,58 @@ test("select-all cannot capture a deleted authored identity through its old snap
  action(state.app,{type="showSelection"});equal(markerFor(state.app,id),nil);assert(markerFor(state.app,"place:depot"))
 end)
 
+test("saved collection restores off-filter location preparation across the bulk threshold",function()
+    for _,count in ipairs({100,101}) do
+        local records,ids={},{}
+        for i=1,count do ids[i]="place:restore:"..i;records[i]=entity(ids[i],"Restore destination "..i,i/2) end
+        local state=withRoads(world({records=records}))
+        action(state.app,{type="select",ids=ids});settle(state.app)
+        action(state.app,{type="saveCollection",name="Retained destinations"});settle(state.app)
+        local saved=copy(state.app.collections[1].entityIds)
+        action(state.app,{type="clearSelection"});action(state.app,{type="query",text="not-a-destination"});settle(state.app)
+        action(state.app,{type="select",ids=saved});settle(state.app)
+        equal(state.app:view().selection.count,count)
+        preparedRow(state.app,ids[count])
+        local token=state.app:view().selection.details.contextToken
+        action(state.app,{type="showSelection",ids={ids[count]},selectionContextToken=token})
+        local shown=false
+        for _,marker in ipairs(state.app:view().map.markers) do if marker.id==ids[count] then shown=true;equal(marker.point.x,count/2) end end
+        assert(shown)
+        action(state.app,{type="createPlan",ids={ids[count]},selectionContextToken=token,origin={mode="current"}});settle(state.app)
+        equal(state.app.plan.stops[1].target.x,count/2)
+        state.app:shutdown()
+    end
+end)
+
+test("bulk off-filter restore keeps matched context and survives interruption and per-ID overrides",function()
+    local records,ids={},{}
+    for i=1,101 do ids[i]="place:mixed:"..i;records[i]=entity(ids[i],i%2==0 and "Matched location" or "Other location",i/2) end
+    local state=world({records=records})
+    action(state.app,{type="query",text="Matched"});settle(state.app)
+    local matchingContext=state.app.results._context
+    action(state.app,{type="select",ids=ids});action(state.app,{type="clearSelection"});settle(state.app)
+    equal(state.app:view().selection.count,0)
+    action(state.app,{type="select",ids=ids})
+    action(state.app,{type="select",ids={ids[1]},selected=false});settle(state.app)
+    equal(state.app:view().selection.count,100);equal(state.app:selectionContains(ids[1]),false)
+    equal(state.app:_selectedContext(ids[2]),matchingContext)
+    assert(state.app:_selectedContext(ids[3])._direct)
+    preparedRow(state.app,ids[2]);preparedRow(state.app,ids[101])
+    action(state.app,{type="select",ids=ids});action(state.app,{type="select",ids=ids});settle(state.app)
+    equal(state.app:view().selection.count,101)
+    local seen={}
+    for _,offset in ipairs({0,100}) do
+        local restored=assert(state.app:selectionIds(offset,100))
+        for index,id in ipairs(restored.ids) do
+            assert(not seen[id]);seen[id]=true
+            equal(id,ids[(offset+index)%101+1],"Existing selection order stays stable; restored first ID appends last")
+        end
+    end
+    for _,id in ipairs(ids) do assert(seen[id]) end
+    preparedRow(state.app,ids[1]);preparedRow(state.app,ids[2])
+    state.app:shutdown()
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
