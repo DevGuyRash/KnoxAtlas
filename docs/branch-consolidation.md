@@ -12,13 +12,13 @@ All 53 original secondary worktree locations were cleared after independent reco
 
 ## Verification
 
-The baseline and final consolidated portable suites each passed all 74 checks. Final verification used source `1e8dff1d7a0ee952fda7d24dee1faf0cda907b57`, with source stability, 155 application-workflow cases, 152 UI-dataflow cases, and 123,120 independent regex comparisons. The overlay guard suite passed 38 tests after a test-only bounded-wait repair. The failed earlier run is retained, not described as passing. Subsequent changes only record completion and recovery instructions.
+The baseline and final consolidated portable suites each passed all 74 checks. Final verification used source `1e8dff1d7a0ee952fda7d24dee1faf0cda907b57`, with source stability, 155 application-workflow cases, 152 UI-dataflow cases, and 123,120 independent regex comparisons. The overlay guard suite passed 38 tests after a test-only bounded-wait repair. The failed earlier run is retained, not described as passing. A later preserved cache regression was added without production changes; its targeted checks passed. Follow-up CI and remaining qualifications are recorded in the [residual review](development-archive/2026-11-16/residual-review.md).
 
 Independent review verified all 479 archived path/content entries (478 unique blobs), and all 22,457 entries in 53 full worktree recovery archives, including ignored files. All original ref objects remain reachable from `dev`; ancestry preservation does not itself prove semantic equivalence.
 
 ## Work still open
 
-The [90-item review/port register](development-archive/2026-11-16/open-tasks.json) covers unresolved historical variants with exact hashes, origins, actual code excerpts and acceptance criteria. Useful regression-test ports, native diagnostics, phase-probe experiments and partial older implementations are not silently discarded or claimed implemented. Additional historical controller-snapshot review is documented in [unfinished investigations](development-archive/2026-11-16/unfinished-investigations.md).
+The [90-record review/port register](development-archive/2026-11-16/open-tasks.json) tracks historical file variants with exact hashes, origins, actual code excerpts and acceptance criteria. Follow-up review has marked eight superseded with evidence and integrated one regression test; 81 remain open. These are variant reviews, not 90 missing features. Useful regression-test ports, native diagnostics, phase-probe experiments and partial older implementations are not silently discarded or claimed implemented. Additional historical controller-snapshot review is documented in [unfinished investigations](development-archive/2026-11-16/unfinished-investigations.md).
 
 The retained multiplayer evidence checker describes one historical journey, including a server-console god-mode safety fixture. Its artifact schema, native APIs and current harness integration must be reviewed before another live execution; it is not current ordinary-play qualification.
 
