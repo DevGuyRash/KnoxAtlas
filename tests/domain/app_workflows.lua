@@ -603,6 +603,37 @@ test("Library metadata and duplication leave current draft intent intact", funct
     equal(duplicate.name,"Weekly run copy")
 end)
 
+test("Long duplicated route names remain valid across export and reopen",function()
+    local Text=require "KnoxAtlas/Text"
+    local names={string.rep("A",251),string.rep("B",256),string.rep(Text.fromCodepoint(128296),64)}
+    for _,name in ipairs(names) do
+        local state=withRoads(world())
+        local plan=createPlan(state)
+        action(state.app,{type="savePlan",name=name});settle(state.app)
+        action(state.app,{type="startTrip"});settle(state.app)
+        action(state.app,{type="pauseTrip"})
+        local draft=assert(Json.encode(state.app.plan))
+        local trip=assert(Json.encode(state.app.execution))
+        action(state.app,{type="duplicatePlan",planId=plan.id})
+        local duplicate=state.app:view().library[2]
+        assert(duplicate.id~=plan.id and duplicate.name:sub(-5)==" copy")
+        assert(Text.toBytes(duplicate.name,256),"The copy suffix must not exceed the encoded route-name limit")
+        equal(duplicate.name,name==names[3] and string.rep(Text.fromCodepoint(128296),62).." copy" or name:sub(1,251).." copy")
+        equal(state.app:view().library[1].name,name)
+        equal(assert(Json.encode(state.app.plan)),draft)
+        equal(assert(Json.encode(state.app.execution)),trip)
+        action(state.app,{type="export",kind="plan",id=duplicate.id,target="saved",redaction={profile=false,privateNames=false}})
+        equal(assert(Json.decode(state.app:view().exportText)).plan.name,duplicate.name)
+        flush(state)
+        local restored=withRoads(world({io=state.io}))
+        equal(findPlan(restored.app:view(),duplicate.id).name,duplicate.name)
+        action(restored.app,{type="loadPlan",planId=duplicate.id});settle(restored.app)
+        equal(restored.app:view().preview.plan.id,duplicate.id)
+        action(restored.app,{type="applyPreview",previewId=restored.app.preview.id})
+        equal(restored.app:view().plan.id,duplicate.id)
+    end
+end)
+
 test("A plan import validates stages and cancels without replacing the draft", function()
     local state=withRoads(world())
     local plan=createPlan(state)

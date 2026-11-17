@@ -3112,6 +3112,45 @@ test("public saved-search controls stage context changes cancel and explicitly r
     app:shutdown()
 end)
 
+test("saved search execution supersedes stale text and submission while review cancellation preserves drafts",function()
+    local app=uiAppFixture();settleUIApp(app)
+    assert(app:dispatch({type="query",text='kind = item'}));settleUIApp(app)
+    assert(app:dispatch({type="saveQuery",name="Saved items"}))
+    local saved=app.searches[1];local expected=require("KnoxAtlas/Query").format(saved.ast)
+    local work=renderableWorkspace(app:view());work.app=app;work.active=true
+    work.map.width=work.width;work.map.height=work.height
+    work.search=ISTextEntryBox:new("stale draft",0,0,200,28)
+    work.lastObservedText="stale draft";work.pendingText="stale draft";work.pendingAt=0
+    work.querySubmission={text="previous submitted search",revision=0}
+    work.closeSheet=function() end
+    work.browser=function(self,title,rows,pick) self.browserRows=rows;self.pick=pick end
+    local function load()
+        work:selectionActions();work.pick({id="searches"});work.pick(work.browserRows[1])
+    end
+    load()
+    assert(work.search:getText()==expected and work.pendingText==nil,"Executing a saved search must replace the stale debounced draft immediately")
+    assert(work.querySubmission and work.querySubmission.text==expected,"Saved execution must supersede the earlier query acknowledgement")
+    settleUIApp(app);now=1000;work:prerender();now=2000;work:prerender()
+    assert(app.queryText==expected and work.search:getText()==expected and work.querySubmission==nil)
+    work.search:setText("new draft");work.lastObservedText="new draft";work.pendingText="new draft"
+    app.scope.rules="changed-rules";load()
+    assert(app.savedQueryPreview and work.search:getText()=="new draft" and work.pendingText=="new draft")
+    assert(activate(work,"Cancel"));assert(work.search:getText()=="new draft" and work.pendingText=="new draft")
+    load();app.scope.mods="changed-again"
+    assert(activate(work,"Confirm and run")==false)
+    assert(app.savedQueryPreview and work.search:getText()=="new draft" and work.pendingText=="new draft","A rejected stale confirmation must preserve the typed draft")
+    assert(activate(work,"Confirm and run"))
+    assert(work.search:getText()==expected and work.pendingText==nil and work.querySubmission.text==expected)
+    work.search:setText("keep rejected draft");work.pendingText="keep rejected draft"
+    assert(work:send({type="loadSavedQuery",id="missing"})==false)
+    assert(work.search:getText()=="keep rejected draft" and work.pendingText=="keep rejected draft")
+    settleUIApp(app);app:flush();settleUIApp(app)
+    local restored=require("KnoxAtlas/App").new(app.bridge,app.storage,{})
+    settleUIApp(restored)
+    assert(restored.queryText==expected and restored.searches[1].id==saved.id,"Reopen must retain the executed saved search, not the superseded draft")
+    restored:shutdown();app:shutdown()
+end)
+
 local function publicSource(app,id)
     for _,source in ipairs(app:view().sources or {}) do if source.id==id then return source end end
     error("Public source unavailable "..id)

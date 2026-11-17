@@ -3040,7 +3040,13 @@ function App:dispatch(action)
             if candidate.scope and candidate.scope.id~=self.scope.id then warnings[#warnings+1]="This is a template from another profile. Trip progress and observations are not imported." end
             return self:_stagePlanPreview(candidate,"load",warnings,candidate.scope,false,not samePlanValue(candidate.settings,saved.settings))
         elseif kind=="duplicatePlan" then
-            local duplicate=copy(saved); duplicate.id=self:_id("plan"); duplicate.name=saved.name.." copy"; duplicate.modified=self.bridge:clock().wallMs
+            local name,bytes={},0
+            for character in Text.characters(saved.name) do
+                local width=#Text.toBytes(character)
+                if bytes+width>251 then break end
+                name[#name+1]=character; bytes=bytes+width
+            end
+            local duplicate=copy(saved); duplicate.id=self:_id("plan"); duplicate.name=table.concat(name).." copy"; duplicate.modified=self.bridge:clock().wallMs
             self.library[#self.library+1]=duplicate; self.dirtyKinds.library=true
         elseif kind=="renamePlan" then
             if type(action.name)~="string" or action.name=="" or #action.name>256 then return false,"Enter a route name" end

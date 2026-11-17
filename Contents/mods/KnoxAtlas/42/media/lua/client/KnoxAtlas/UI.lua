@@ -571,12 +571,19 @@ end
 
 function Workspace:send(action)
     local queryAction=action.type=="query" or action.type=="setQueryAst"
-    local inputRevision=queryAction and (self.app:view().revision or 0)
+    local savedQueryAction=action.type=="loadSavedQuery" or action.type=="confirmSavedQuery"
+    local inputRevision=(queryAction or savedQueryAction) and (self.app:view().revision or 0)
     local ok,err=self.app:dispatch(action)
     if ok==false then self.status=clean(err or "Action could not be applied."); return false,self.status end
     if action.type=="export" then self.exportText=nil end
+    local loadedText
+    if savedQueryAction then
+        local view=self.app:view()
+        if not view.savedQueryPreview then loadedText=view.results and (view.results.text or view.results.query) end
+        if type(loadedText)=="string" then queryAction=true else loadedText=nil end
+    end
     if queryAction then
-        local text=action.type=="query" and (action.text or "") or Query.format(action.ast)
+        local text=loadedText or (action.type=="query" and (action.text or "") or Query.format(action.ast))
         if self.search and self.search:getText()~=text then self.search:setText(text) end
         self.lastObservedText=text; self.pendingText=nil; self.searchChanged=false
         self.querySubmission={text=text,revision=inputRevision}; self.status=label("Searching...")
