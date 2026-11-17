@@ -1,0 +1,30 @@
+package.path='./Contents/mods/KnoxAtlas/42/media/lua/client/?.lua;'..package.path
+local Memory=require 'KnoxAtlas/Memory'
+local Json=require 'KnoxAtlas/Json'
+local Fixture=dofile('tests/support/learning_fixture.lua')
+local function sample(visit,hours,count)
+ return Fixture.fullSample({visible=true,scopeId='private-fixture-world',locator={id='aggregate',x=100,y=200,z=0,objectIndex=1,containerIndex=0,objectType='crate',sprite='fixture-crate',generation='one'},identityQuality='verified',origin='natural',containerKind='fixture',containerClass='crate',buildingId='B',gameHours=hours,sessionMs=hours*3600000,sessionId='fixture-session',inspectionId=visit,sync='verified',settled=true,counts={A=count},countSemanticsVerified=true})
+end
+local m=Memory.new(nil,{retentionDays=10,aggregateDays=1})
+local first=Fixture.accept(m,sample('first',0,1))
+assert(m:annotate(first.containerId,{note='Keep observation after expiry'}))
+Fixture.accept(m,sample('second',12,2))
+local before=m:serialize()
+assert(before.learning and before.learningCreatedGameHours==0)
+local ledger=Json.encode(before.revisitLineages)
+local baseline=Json.encode(before.containers[first.containerId].baseline)
+local generation=before.forecastGeneration
+local change=m:updateRules({scopeId='private-fixture-world',gameHours=18},{signature='new-rules',inspectionPolicy='ordinary_gameplay'})
+local after=m:serialize()
+assert(change.recordsChanged and after.forecastGeneration>generation)
+assert(after.learningCreatedGameHours==0,'rules changes must not rejuvenate retained aggregate age')
+assert(Json.encode(after.revisitLineages)==ledger,'physical identity ledger remains unchanged')
+assert(Json.encode(after.containers[first.containerId].baseline)==baseline,'observation baseline remains unchanged')
+assert(after.containers[first.containerId].note=='Keep observation after expiry')
+m:maintain({gameHours=24},1)
+local expired=m:serialize()
+assert(expired.learning==nil,'original aggregate deadline still applies after rules change')
+assert(m:summary().retention.aggregateExpiryReason=='aggregate_game_day_lifetime')
+assert(expired.containers[first.containerId].note=='Keep observation after expiry')
+assert(Json.encode(expired.revisitLineages)==ledger,'expiry cannot erase the physical identity ledger')
+print('PASS rules transition retires generation without extending aggregate age; original deadline expires model while preserving observations, note and physical ledger')

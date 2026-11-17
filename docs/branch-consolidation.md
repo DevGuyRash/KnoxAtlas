@@ -18,7 +18,7 @@ Independent review verified all 479 archived path/content entries (478 unique bl
 
 ## Work still open
 
-The [90-record review/port register](development-archive/2026-11-16/open-tasks.json) tracks historical file variants with exact hashes, origins, actual code excerpts and acceptance criteria. Follow-up review has marked eight superseded with evidence and integrated one regression test; 81 remain open. These are variant reviews, not 90 missing features. Useful regression-test ports, native diagnostics, phase-probe experiments and partial older implementations are not silently discarded or claimed implemented. Additional historical controller-snapshot review is documented in [unfinished investigations](development-archive/2026-11-16/unfinished-investigations.md).
+The [90-record review/port register](development-archive/2026-11-16/open-tasks.json) tracks historical file variants with exact hashes, origins, actual code excerpts and acceptance criteria. Follow-up review has marked twelve superseded with evidence and integrated one regression test; 77 remain open. These are variant reviews, not 90 missing features. Useful regression-test ports, native diagnostics, phase-probe experiments and partial older implementations are not silently discarded or claimed implemented. Additional historical controller-snapshot review is documented in [unfinished investigations](development-archive/2026-11-16/unfinished-investigations.md).
 
 The retained multiplayer evidence checker describes one historical journey, including a server-console god-mode safety fixture. Its artifact schema, native APIs and current harness integration must be reviewed before another live execution; it is not current ordinary-play qualification.
 

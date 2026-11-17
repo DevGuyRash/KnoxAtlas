@@ -1590,7 +1590,7 @@
   },
   {
     "id": "CONSOL-049",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Memory.lua",
     "variant_sha256": "0a8efa6784a9f65703e08021fc558aff006286890413a7acaada9a97ddf7e6eb",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1642,11 +1642,22 @@
         "head": "17ec29dfa2569bab1443cef14ea5c36bd5f24d44",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Rules transitions now run through transitionRules and retire active forecast/detection attempts before changing the effective generation while preserving observation history and physical lineage. The archived reset of learningCreatedGameHours would rejuvenate retained aggregate data on each rules change; current code correctly retains the original aggregate expiry deadline. This is a stronger retention/lifecycle contract, not missing implementation.",
+      "evidence": [
+        "Memory.lua:transitionRules around1198-1216; expireModel around264-275",
+        "tests/domain/forecast_coherence.lua:pending rules transition immediately retires other-record forecasts, preserves baseline/note/history, and remains inactive after restore",
+        "tests/domain/revisit_lineage.lua:125-140 rules/policy generations retain physical ledger capacity, high-water mark and suspension",
+        "Temporary /tmp/knox-rules-retention-check.lua passed: build model at0h/12h, transition at18h retains age0, physical ledger/baseline/note exact, model expires at original24h deadline without clearing ledger",
+        "tests/domain/memory_preferences.lua:26 passed,0 failed, including aggregate-lifetime and ordinary observation retention"
+      ]
+    }
   },
   {
     "id": "CONSOL-051",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Memory.lua",
     "variant_sha256": "4a29d745526fc8d40ac8378a13172d9bc2c12e71f9e3705e204990db29a37c29",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1707,7 +1718,18 @@
         "head": "17ec29dfa2569bab1443cef14ea5c36bd5f24d44",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "All five novel exclusion/coalescing behaviors are retained with stronger reconciliation and generation checks. Own-storage exclusions obey current excludeOwnStorage; empirical fixture evidence remains required except for the explicitly pending confirmed-own-action state; same-inspection baselines retain exclusions; coalescing additionally verifies the current forecast generation. Reapplying the older helper would lose validated own-action reconciliation and completeness safeguards.",
+      "evidence": [
+        "Memory.lua:appendSnapshotExclusions around1084-1105 retains own-storage conditional and empirical fixture restriction, adds reconciledOwnAction exception only for the waiting-for-direct-counts reason",
+        "Memory.lua:coalescing guard around1349 adds forecastGeneration compatibility to all old guards",
+        "Memory.lua:1364-1372 reconciles baseline only with matching fingerprint/session/rules/policy/replacement token and valid empirical fixture; then appends baseline exclusions",
+        "tests/domain/memory_preferences.lua:own-storage annotation exclusion toggle and retained stock/notes; suite26 passed,0 failed",
+        "tests/domain/forecast_coherence.lua:rejected own-action reconciliation preserves learned state/forecast references, repeated rejection adds no evidence, and current-generation/pending transitions avoid stale coalescing; previously executed successfully in this review session"
+      ]
+    }
   },
   {
     "id": "CONSOL-053",
@@ -1858,7 +1880,7 @@
   },
   {
     "id": "CONSOL-056",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/NativeRoadData.lua",
     "variant_sha256": "b618e87f5b4208b5934da246e844c5ba33ceea8fc8e4e6a552f7f5f153a779d0",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1900,11 +1922,20 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "untracked_candidate"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Independent exact-variant diff review confirms retained scalar decoding and cache clearing, extracted into Data.scalars with unchanged default memo sizes. Current reader.clear calls scalar.clear and retains other memo resets; bounds and scoped ownership checks are stronger, not omitted features. Registered-zone metadata remains updateable without mutating caller scope.",
+      "evidence": [
+        "NativeRoadData.lua Data.scalars and Data.open; default caches 2048/1024/1024, optional numberCache override",
+        "Independent pure-data review passed metadata update/isolation, decoded value equality across clear, refreshed point/road memo objects, scoped owner tokens and forged-owner refusal",
+        "review-checks/road-scalars.lua reproduces the focused check from repository root. This is not exhaustive native-game equivalence and does not resolve CONSOL-053."
+      ]
+    }
   },
   {
     "id": "CONSOL-057",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/NativeRoadData.lua",
     "variant_sha256": "cd849cbd3243b50495b75f69b7b0191720c44e162d29d907d42a296a30f93c3c",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1947,7 +1978,16 @@
         "head": "ref: refs/heads/integrate-native-catalog",
         "status": "untracked_candidate"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Independent exact-variant diff review confirms retained scalar decoding and cache clearing, extracted into Data.scalars with unchanged default memo sizes. Current reader.clear calls scalar.clear and retains other memo resets; bounds and scoped ownership checks are stronger, not omitted features. Registered-zone metadata remains updateable without mutating caller scope.",
+      "evidence": [
+        "NativeRoadData.lua Data.scalars and Data.open; default caches 2048/1024/1024, optional numberCache override",
+        "Independent pure-data review passed metadata update/isolation, decoded value equality across clear, refreshed point/road memo objects, scoped owner tokens and forged-owner refusal",
+        "review-checks/road-scalars.lua reproduces the focused check from repository root. This is not exhaustive native-game equivalence and does not resolve CONSOL-053."
+      ]
+    }
   },
   {
     "id": "CONSOL-060",
