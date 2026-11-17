@@ -20,6 +20,8 @@ To move the map to a result, open its inspector actions and choose **View locati
 
 For a local search, choose **Nearby** and review the center, radius, map, and floor. An entity search inside an area returns entities. An area group query tests the area's members. A saved query retains its expression and scope. Changed world, map, rules, or source policy opens a review before the saved query runs.
 
+Type part of a saved search name in the main search box, then open **Suggestions**. Entries labeled **Saved search** restore the saved expression and scope, even when the current search has no results or selection. Entity-name suggestions remain separate. If the saved context has changed, review it before running; Cancel keeps your typed draft. Suggestions show up to 30 matching saved searches from the current private profile.
+
 ## Plan and revise a trip
 
 Select located results and choose **Create route**. Review the ordered destinations and each approach. Interior and upper-floor destinations require a suitable reviewed approach. Coordinates alone do not establish a drivable entrance.

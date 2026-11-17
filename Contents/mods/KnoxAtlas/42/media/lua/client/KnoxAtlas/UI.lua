@@ -595,6 +595,7 @@ function Workspace:send(action)
     self.lastRevision=-1; return true
 end
 function Workspace:closeSheet()
+    self.suggestionChoice=nil
     if self.reminderSheet==self.sheet then self.reminderRequest=nil;self.reminderSheet=nil;self.reminderChoice=nil end
     if self.locationViewSheet==self.sheet then self.locationViewRequest=nil;self.locationViewSheet=nil end
     if self.selectionPreparation and self.selectionPreparation.sheet==self.sheet then self.selectionPreparation=nil end
@@ -965,19 +966,48 @@ function Workspace:queryScope(v,previous)
 end
 
 function Workspace:showSuggestions()
-    local results=self.app:view().results or {}; local rows={}; local seen={}
-    for _,suggestion in ipairs(results.suggestions or {}) do
-        local text=type(suggestion)=="table" and (suggestion.text or suggestion.name or suggestion.value) or suggestion
-        if text and not seen[text] then rows[#rows+1]={id=text,name=text,subtitle=type(suggestion)=="table" and suggestion.kind or "",text=text}; seen[text]=true end
-        if #rows>=30 then break end
-    end
-    if #rows==0 then
-        for i=1,math.min(30,#(results.rows or {})) do
-            local row=results.rows[i]
-            if row.name and not seen[row.name] then rows[#rows+1]={id=row.id,name=row.name,subtitle=row.kind,text=row.name}; seen[row.name]=true end
+    local view=self.app:view(); local results=view.results or {}; local rows={}; local seen={}
+    local scopeId=view.diagnostics and view.diagnostics.scope and view.diagnostics.scope.id
+    local draft=lower(self.search:getText()):match("^%s*(.-)%s*$")
+    local savedRows={}
+    for _,saved in ipairs(view.searches or {}) do
+        if lower(saved.name):find(draft,1,true) then
+            savedRows[#savedRows+1]={id="saved:"..saved.id,name=saved.name,subtitle=label("Saved search").." | "..clean(saved.text),saved=saved}
         end
     end
-    self:browser("Search suggestions",rows,function(row) self:closeSheet(); self.search:setText(row.text); self.search:focus(); self.pendingText=row.text; self.pendingAt=getTimestampMs() end)
+    table.sort(savedRows,function(a,b) if lower(a.name)==lower(b.name) then return a.id<b.id end;return lower(a.name)<lower(b.name) end)
+    for i=1,math.min(30,#savedRows) do rows[#rows+1]=savedRows[i] end
+    local entityRows={}
+    for _,suggestion in ipairs(results.suggestions or {}) do
+        local text=type(suggestion)=="table" and (suggestion.text or suggestion.name or suggestion.value) or suggestion
+        if text and not seen[text] then entityRows[#entityRows+1]={id=text,name=text,subtitle=type(suggestion)=="table" and suggestion.kind or "",text=text}; seen[text]=true end
+        if #entityRows>=30 then break end
+    end
+    if #entityRows==0 then
+        for i=1,math.min(30,#(results.rows or {})) do
+            local row=results.rows[i]
+            if row.name and not seen[row.name] then entityRows[#entityRows+1]={id=row.id,name=row.name,subtitle=row.kind,text=row.name}; seen[row.name]=true end
+        end
+    end
+    for _,row in ipairs(entityRows) do rows[#rows+1]=row end
+    local choice={}; local sheet
+    sheet=self:browser("Search suggestions",rows,function(row)
+        if self.suggestionChoice~=choice or self.sheet~=sheet then return end
+        local current=self.app:view()
+        local currentScope=current.diagnostics and current.diagnostics.scope and current.diagnostics.scope.id
+        if currentScope~=scopeId then self.status=label("Search suggestions changed. Open Suggestions again.");return end
+        if row.saved then
+            local present=false
+            for _,saved in ipairs(current.searches or {}) do if saved==row.saved then present=true;break end end
+            if not present then self.status=label("Saved search is unavailable. Open Suggestions again.");return end
+            if self:send({type="loadSavedQuery",id=row.saved.id}) then
+                if self.app:view().savedQueryPreview then self:reviewSavedQuery() else self:closeSheet() end
+            end
+        else
+            self:closeSheet(); self.search:setText(row.text); self.search:focus(); self.pendingText=row.text; self.pendingAt=getTimestampMs()
+        end
+    end)
+    self.suggestionChoice=choice
 end
 
 function Workspace:facetPicker(field)
@@ -2891,7 +2921,7 @@ function Workspace:prerender()
         self.diagnosticsHeight=height; self.diagnosticsWidth=width; self:layout()
     end
     if view.revision~=self.lastRevision then self:sync() end
-    if self.pendingText~=nil and getTimestampMs()-self.pendingAt>=(values(view)["search.debounceMs"] or 180) then self:runSearch() end
+    if not view.savedQueryPreview and self.pendingText~=nil and getTimestampMs()-self.pendingAt>=(values(view)["search.debounceMs"] or 180) then self:runSearch() end
 end
 function Workspace:render()
     if not self.active then return end

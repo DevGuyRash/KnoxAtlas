@@ -4053,4 +4053,56 @@ test("Due reminders disclose place note time and open only the explicitly chosen
  assert(work.dialog.actions[1].label=="Refresh" and work.dialog.actions[2].label=="Close")
 end)
 
+test("Saved search suggestions discover typed drafts without results and restore expression scope without debounce overwrite",function()
+ local app=uiAppFixture();settleUIApp(app)
+ local scope={kind="entity",area={radius=30,center={x=10,y=20,z=0,mapId="ui-map"}}}
+ assert(app:dispatch({type="saveQuery",name="Night supplies",text="kind = item",scope=scope}));settleUIApp(app)
+ assert(app:dispatch({type="query",text="NoSuchResultUnique"}));settleUIApp(app)
+ local work=renderableWorkspace(app:view());work.app=app;work.active=true;work.map.width=work.width;work.map.height=work.height
+ work.search=ISTextEntryBox:new("  NIGHT supp  ",0,0,200,28);work.lastObservedText=work.search:getText();work.pendingText=work.search:getText();work.pendingAt=0
+ work.browser=function(self,title,rows,pick) self.browserRows=rows;self.pick=pick;self.sheet={refit=function() end};return self.sheet end
+ work.closeSheet=function(self) self.suggestionChoice=nil;self.sheet=nil end
+ work:showSuggestions();assert(#work.browserRows==1 and work.browserRows[1].subtitle:find("Saved search",1,true))
+ assert(app:view().results.total==0 and app:view().selection.count==0)
+ work.pick(work.browserRows[1]);local expected=require("KnoxAtlas/Query").format(app.searches[1].ast)
+ assert(work.search:getText()==expected and work.pendingText==nil)
+ settleUIApp(app);now=1000;work:prerender();now=2000;work:prerender()
+ assert(app.queryText==expected and app.queryScope.area.radius==30 and app.queryScope.area.center.x==10)
+ app:flush();settleUIApp(app);local reopened=require("KnoxAtlas/App").new(app.bridge,app.storage,{});settleUIApp(reopened)
+ work.app=reopened;work.search:setText("night");work:showSuggestions();assert(work.browserRows[1].saved.id==app.searches[1].id)
+ reopened:shutdown();app:shutdown()
+end)
+
+test("Saved search suggestions review preserves draft and revoked deleted or foreign callbacks cannot load",function()
+ local app=uiAppFixture();settleUIApp(app)
+ assert(app:dispatch({type="saveQuery",name="Supply review",text="kind = item"}));settleUIApp(app)
+ local work=renderableWorkspace(app:view());work.app=app;work.active=true;work.map.width=work.width;work.map.height=work.height
+ work.search=ISTextEntryBox:new("supply",0,0,200,28);work.lastObservedText="supply";work.pendingText="supply";work.pendingAt=0
+ work.browser=function(self,title,rows,pick) self.browserRows=rows;self.pick=pick;self.sheet={refit=function() end};return self.sheet end
+ work.closeSheet=function(self) self.suggestionChoice=nil;self.sheet=nil end
+ app.scope.rules="changed";app:publish();work:showSuggestions();work.pick(work.browserRows[1])
+ assert(app.savedQueryPreview and work.dialog.title=="Saved search review")
+ local oldQuery=app.queryText;now=3000;work:prerender();assert(app.queryText==oldQuery and app.savedQueryPreview and work.pendingText=="supply")
+ assert(activate(work,"Cancel"));assert(work.search:getText()=="supply" and work.pendingText=="supply")
+ work:showSuggestions();local row,pick=work.browserRows[1],work.pick
+ work:closeSheet();pick(row);assert(not app.savedQueryPreview)
+ work:showSuggestions();row,pick=work.browserRows[1],work.pick
+ work:showSuggestions();pick(row);assert(not app.savedQueryPreview)
+ row,pick=work.browserRows[1],work.pick;local saved=app.searches[1];app.searches={};app:publish();pick(row);assert(not app.savedQueryPreview)
+ app.searches={saved};app:publish();work:showSuggestions();row,pick=work.browserRows[1],work.pick
+ app.scope.id="another-profile";app:publish();pick(row);assert(not app.savedQueryPreview)
+ app.searches={};app:publish();work:showSuggestions();assert(#work.browserRows==0)
+ app:shutdown()
+end)
+
+test("Saved search suggestions retain separately labeled same-name entity fallback",function()
+ local view={results={rows={{id="entity:1",name="Supplies",kind="place"}}},searches={{id="search:1",name="Supplies",text="kind = item"}},diagnostics={scope={id="p"}}}
+ local work=workspace(view);work.search=ISTextEntryBox:new("sup",0,0,200,28)
+ work.browser=function(self,title,rows,pick) self.browserRows=rows;self.pick=pick;self.sheet={refit=function() end};return self.sheet end
+ work.closeSheet=function(self) self.suggestionChoice=nil;self.sheet=nil end
+ work:showSuggestions();assert(#work.browserRows==2 and work.browserRows[1].saved and work.browserRows[2].text=="Supplies")
+ assert(work.browserRows[1].subtitle:find("Saved search",1,true) and work.browserRows[2].subtitle=="place")
+ work.pick(work.browserRows[2]);assert(work.search:getText()=="Supplies" and work.pendingText=="Supplies" and work.app.action==nil)
+end)
+
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")
