@@ -504,6 +504,15 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     if scope~=nil and type(scope)~="table" then boundaryError="Invalid search scope"; scope=nil end
     if suppliedLimits~=nil and type(suppliedLimits)~="table" then boundaryError="Invalid search limits"; suppliedLimits=nil end
     scope=scope or {}
+    -- A held query owns its area bounds, including later detail pages.
+    if type(scope.area)=="table" then
+        local held={};for key,value in pairs(scope) do held[key]=value end
+        held.area={};for key,value in pairs(scope.area) do held.area[key]=value end
+        if type(scope.area.center)=="table" then
+            held.area.center={};for key,value in pairs(scope.area.center) do held.area.center[key]=value end
+        end
+        scope=held
+    end
     suppliedLimits=suppliedLimits or {}
     if suppliedLimits.deferDetails~=nil and type(suppliedLimits.deferDetails)~="boolean" then boundaryError="Deferred details must be a boolean" end
     if suppliedLimits.basicRows~=nil and type(suppliedLimits.basicRows)~="boolean" then boundaryError="Basic result rows must be a boolean" end
@@ -554,6 +563,10 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         .. "|" .. tostring(scope.kind or "entity") .. "|" .. tostring(scope.floor or "") .. "|" .. tostring(scope.region or "")
         .. "|" .. tostring(scope.nowGameHours or "") .. "|" .. tostring(type(scope.route)=="table" and (scope.route.signature or scope.route.id) or "")
         .. "|" .. tostring(suppliedLimits.signature or "")
+    if type(scope.area)=="table" and type(scope.area.center)=="table" then
+        local center=scope.area.center
+        signature=signature.."|area:"..tostring(center.mapId)..":"..tostring(center.x)..":"..tostring(center.y)..":"..tostring(center.z)..":"..tostring(scope.area.radius)
+    end
     local job={key="query",priority=30,signature=signature}
     local canceled,done,failure,operations=false,false,boundaryError,0
     local phase,finalizationOperations="evaluating",0
@@ -689,18 +702,22 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     local locationState={cache={},count=0,visits=0,facts={},edges={},edgeCount=0,result=result,reason=reason}
     local locationParents={in_container=true,in_room=true,in_building=true,in_area=true,located_at=true,at=true,
         part_of=true,member_of=true,location=true,within=true}
-    local function pointsFor(entity,context,owner)
+    local function pointsFor(entity,context,owner,nearby)
         owner=owner or locationState
-        local cached=not context and owner.cache[entity.id]
-        if cached then return cached.points,cached.candidates,cached.complete end
+        if nearby then owner.areaCache=owner.areaCache or {} end
+        local cache=nearby and owner.areaCache or owner.cache
+        local cached=not context and cache[entity.id]
+        if cached then return cached.points,cached.candidates,cached.complete,cached.located end
         local points,seen={},{ }
         local candidates={}
-        local complete,full=true,false
+        local complete,full,located=true,false,false
         local function gap(message)
             complete=false;owner.result.locationsComplete=false;owner.reason(message)
         end
         local function add(point)
             if validPoint(point) then
+                located=true
+                if nearby and (not pointMatches(point,scope.area.center) or segmentDistanceSquared(point,scope.area.center,scope.area.center)>scope.area.radius^2) then return nil end
                 local key=tostring(point.mapId) .. "|" .. tostring(point.z) .. "|" .. point.x .. "|" .. point.y
                 if not seen[key] then
                     if #points>=limits.maxLocations then gap("Location candidates exceed the per-entity limit");full=true; return nil end
@@ -804,10 +821,11 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 level=following
             end
             candidates=candidateBuilder.finish()
-            if suppliedLimits.deferDetails and owner.count>=128 then owner.cache={};owner.count=0 end
-            owner.cache[entity.id]={points=points,candidates=candidates,complete=complete};owner.count=owner.count+1
+            if suppliedLimits.deferDetails and owner.count>=128 then owner.cache={};owner.areaCache={};owner.count=0 end
+            cache=nearby and owner.areaCache or owner.cache
+            cache[entity.id]={points=points,candidates=candidates,complete=complete,located=located};owner.count=owner.count+1
         end
-        return points,candidates,complete
+        return points,candidates,complete,located
     end
     local function valuesFor(entity,field,context)
         local values,properties={},entity.properties or {}
@@ -1166,8 +1184,11 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             end
         end
         if scope.area and not (not member and entity.kind=="area") then
-            local points,_,complete=pointsFor(entity,context)
-            if #points==0 then unknown=true
+            local nearby=outputKind=="entity" and not member
+            local points,_,complete,located=pointsFor(entity,context,nil,nearby)
+            if #points==0 then
+                if nearby and complete and located then return FALSE end
+                unknown=true
             else
                 local found=false
                 for i=1,#points do spend(); if pointMatches(points[i],scope.area.center) and segmentDistanceSquared(points[i],scope.area.center,scope.area.center)<=scope.area.radius^2 then found=true; break end end
@@ -1451,7 +1472,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
     local emptyQuery=ast and ast.type=="text" and ast.value==""
     local emptyTrace={}
     local function detailRow(entity,trace,owner)
-        local points,candidates,complete=pointsFor(entity,nil,owner)
+        local points,candidates,complete=pointsFor(entity,nil,owner,outputKind=="entity" and scope.area~=nil)
         if emptyQuery then trace={proof(entity,ast,nil,"all entities in the matching snapshot scope")} end
         return {id=entity.id,entity=entity,name=entity.name or entity.id,kind=entity.kind,
             point=complete and #points==1 and points[1] or nil,locationCount=#points,
@@ -1565,7 +1586,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             detailContext._pageFactory=Query.pageReader(detailContext)
             result._pageFactory=detailContext._pageFactory
             catalog=detailContext._catalog;searchIds=result.matchIds
-            locationState.cache={};locationState.count=0
+            locationState.cache={};locationState.areaCache={};locationState.count=0
             includeEntity=nil;suppliedLimits=options
         end
         visibilityFrozen=true

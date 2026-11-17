@@ -130,7 +130,8 @@ check("location caps preserve full item selection and unknown spatial membership
     equal(result.rows[1].point,nil); equal(result.rows[1].requiresLocationChoice,true)
     equal(result.rows[1].locationCount,1)
     local scoped=search(graph,"hammer",{maxLocations=1},{area={center=point(30,40,2),radius=0}})
-    equal(scoped.total,0); equal(scoped.unknown,1); equal(scoped.partial,true)
+    equal(scoped.total,1); equal(scoped.unknown,0)
+    equal(scoped.rows[1].locationCount,1); equal(Candidates.at(scoped.rows[1].locationCandidates,1).locationId,"room:Annex")
     local floor=search(graph,'id = "item:Hammer" AND floor = 2',{maxLocations=1})
     equal(floor.total,0); equal(floor.unknown,1)
 end)
@@ -278,6 +279,63 @@ check("native views retain their independent placement owners",function()
     end
     equal(owners["room:fixture:2"],"source_a");equal(owners["room:fixture:3"],"source_b")
     equal(coordinates["room:fixture:2"],10);equal(coordinates["room:fixture:3"],30)
+end)
+
+check("Nearby admission reaches mapped candidates beyond the global cap without changing global fields",function()
+    local records={entity("item:Nearby","item","Nearby tool")};local relations={}
+    for i=1,300 do
+        local id=string.format("room:%04d",i)
+        records[#records+1]=entity(id,"room",nil,point(i*10,0,i==1 and 1 or 0),"placement")
+        relations[#relations+1]=edge("near:"..id,"item:Nearby",id)
+    end
+    local catalog=snapshot(records,relations)
+    local scope={kind="entity",area={center=point(3000,0,0),radius=1}}
+    local global=search(catalog,'id = "item:Nearby"')
+    equal(global.rows[1].locationCount,256);equal(global.rows[1].locationsComplete,false)
+    local scoped=search(catalog,'id = "item:Nearby"',nil,scope)
+    equal(scoped.total,1);equal(scoped.unknown,0);equal(scoped.rows[1].locationCount,1)
+    local candidate=Candidates.at(scoped.rows[1].locationCandidates,1)
+    equal(candidate.locationId,"room:0300");equal(candidate.possible,true);equal(candidate.approachRequired,true)
+    equal(scoped.rows[1].locationsComplete,true)
+    -- An explicit global floor predicate retains its independent existential meaning.
+    equal(search(catalog,'id = "item:Nearby" AND floor = 1',nil,scope).total,1)
+    local bounded=search(catalog,'id = "item:Nearby"',{maxJoinVisits=100},scope)
+    equal(bounded.total,0);equal(bounded.unknown,1);equal(bounded.partial,true)
+    local held=Query.searchJob(catalog,assert(Query.parse('id = "item:Nearby"')),scope)
+    local signature=held.signature;scope.area.center.x=10;scope.area.center.z=1
+    local changed=Query.searchJob(catalog,assert(Query.parse('id = "item:Nearby"')),scope)
+    assert(signature~=changed.signature)
+    equal(Candidates.at(finish(held).rows[1].locationCandidates,1).locationId,"room:0300")
+    equal(Candidates.at(finish(changed).rows[1].locationCandidates,1).locationId,"room:0001")
+    local canceled=Query.searchJob(catalog,assert(Query.parse('id = "item:Nearby"')),scope)
+    equal(canceled.step(1).done,false);canceled.cancel();equal(canceled.step(1).result.canceled,true)
+end)
+
+check("Nearby projection keeps exact boundaries map floors and unknown placement",function()
+    local outsideMap=point(3,4,0);outsideMap.mapId="other-map"
+    local catalog=snapshot({entity("place:boundary","place",nil,point(3,4,0),"placement"),
+        entity("place:outside","place",nil,point(3,4.01,0),"placement"),entity("place:floor","place",nil,point(3,4,1),"placement"),
+        entity("place:map","place",nil,outsideMap,"placement"),entity("item:unknown","item","Unmapped")},{})
+    local scope={kind="entity",area={center=point(0,0,0),radius=5}}
+    local result=search(catalog,'',nil,scope)
+    equal(result.total,1);equal(result.rows[1].id,"place:boundary");equal(result.unknown,1)
+    equal(result.rows[1].point.x,3);equal(result.rows[1].locationCount,1)
+    equal(search(catalog,'id = "place:boundary"',nil,{kind="room",area=scope.area}).total,0)
+end)
+
+check("Nearby projection traverses compact room groups without expanding a world array",function()
+    local Native=require "KnoxAtlas/NativeLocations"
+    local geometry=Native.builder("fixture-map","native",nil,301)
+    geometry.beginBuilding("building:fixture-map:1",0,0,3000,20)
+    for i=1,300 do geometry.addRoom("room:fixture-map:"..i,"kitchen",i*20,0,0,1) end
+    geometry.endBuilding({"kitchen"})
+    local source=Catalog.recordSource(geometry.finish("compact-nearby"))
+    local groups=Catalog.relationGroups({version=1,count=300,byFrom={["item:Compact"]={1}},nativeSourceId="native",nativeSignature="compact-nearby",groups={{from="item:Compact",roomType="kitchen",count=300,prefix="compact-link:",conditions={containerPresence="unverified"}}}})
+    local catalog=finish(Catalog.buildJob({{sourceId="native",signature="compact",manifest={sourceClass="local",lineageId="native"},recordSource=source,
+        records={entity("item:Compact","item","Compact")},relationGroups=groups}}))
+    local result=search(catalog,'id = "item:Compact"',nil,{kind="entity",area={center=point(3000,0,0),radius=1}})
+    equal(result.total,1);equal(result.rows[1].locationCount,1)
+    equal(Candidates.at(result.rows[1].locationCandidates,1).locationId,"room:fixture-map:300")
 end)
 
 print("Relation candidate checks "..passed.." passed")

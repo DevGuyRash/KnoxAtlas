@@ -3984,6 +3984,25 @@ test("Due reminder pagination is bounded and stale pages cannot open changed loc
  state.app:shutdown()
 end)
 
+test("Nearby item search prepares only local witnesses beyond the global candidate cap",function()
+ local records={entity("item:Hammer","Hammer")};local relations={}
+ for i=1,300 do local id=string.format("room:%04d",i);local row=entity(id,"Kitchen "..i,i*10,"placement");row.kind="room";records[#records+1]=row
+ relations[#relations+1]={id="possible:"..id,from="item:Hammer",to=id,kind="possible_source",claim={evidence="possible_source",applicability="unknown",conditions={containerPresence="unverified"}}} end
+ local bridge=bridgeFixture(records)
+ function bridge:catalogJob() return completedJob("nearby-source",{sourceId="local_game",signature="nearby-source",manifest={lineageId="fixture",sourceClass="local"},records=records,relations=relations,coverage={state="fixture"}}) end
+ local state=world({bridge=bridge})
+ action(state.app,{type="query",text='id = "item:Hammer"',scope={kind="entity",area={center=point(3000),radius=1}}});settle(state.app)
+ local result=state.app:view().results;equal(result.total,1);equal(result.unknown,0)
+ action(state.app,{type="select",ids={"item:Hammer"}});settle(state.app)
+ local prepared=preparedRow(state.app,"item:Hammer");equal(Candidates.count(prepared.locationCandidates),1);equal(Candidates.at(prepared.locationCandidates,1).locationId,"room:0300")
+ action(state.app,{type="query",text='id = "room:0300"',scope={kind="entity",area={center=point(3000),radius=1}}});settle(state.app)
+ equal(state.app:view().results.total,1)
+ action(state.app,{type="query",text='id = "item:Hammer"',scope={kind="entity",area={center=point(10),radius=1}}});settle(state.app)
+ local held=preparedRow(state.app,"item:Hammer");equal(Candidates.at(held.locationCandidates,1).locationId,"room:0300")
+ action(state.app,{type="clearSelection"});settle(state.app)
+ local current=preparedRow(state.app,"item:Hammer");equal(Candidates.at(current.locationCandidates,1).locationId,"room:0001")
+ state.app:shutdown()
+end)
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
