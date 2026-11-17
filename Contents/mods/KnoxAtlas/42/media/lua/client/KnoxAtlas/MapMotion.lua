@@ -10,4 +10,8 @@ function MapMotion.clusterZoom(api,point,x,y,reduced)
     api:centerOn(api:getCenterWorldX()+offsetX,api:getCenterWorldY()+offsetY)
 end
 
+function MapMotion.viewLocation(api,point)
+    api:centerOn(point.x,point.y)
+end
+
 return MapMotion

@@ -3988,4 +3988,34 @@ test("native text entry Tab leaves search once and respects modal fields and edi
     Keyboard,GameKeyboard,getCore,isShiftKeyDown,isCtrlKeyDown=oldKeyboard,oldGameKeyboard,oldCore,oldShift,oldCtrl
 end)
 
+test("View location uses prepared singleton and native center without zoom floor or trip changes",function()
+    local app,idAt=selectedPlaceApp(1);local work=workspace(app:view());work.app=app
+    local calls=0;local position
+    work.map={mapAPI={centerOn=function(_,x,y) calls=calls+1;position={x=x,y=y};assert(app.settings["navigation.follow"]=="browse") end}}
+    work.closeSheet=function(self) self.sheet=nil end
+    assert(work:prepareLocations("viewLocation",{idAt(1)}));settleUIApp(app);work:selectionDetails(app:view())
+    assert(calls==1 and position.x==0.5 and position.y==0 and app.execution==nil and app.plan==nil)
+    assert(#app:view().map.markers==1 and app.annotations[idAt(1)]==nil)
+    app:shutdown()
+end)
+
+test("View location cancellation and stale candidate callbacks cannot move the camera",function()
+    local view={selection={entityIds={"choice"},token="held"}};local work,app=workspace(view)
+    local calls=0;work.map={mapAPI={centerOn=function() calls=calls+1 end}}
+    work.browser=function(self,title,rows,pick) self.pick=pick;self.sheet={};self.choices=rows end
+    work.closeSheet=function(self) self.locationViewRequest=nil;self.locationViewSheet=nil;self.sheet=nil end
+    assert(work:prepareLocations("viewLocation",{"choice"}));local request=app.action.requestId
+    activate(work,"Cancel")
+    view.selection.details={requestId=request,status="ready",contextToken="prepared",rows={{id="choice",name="Choice",locationCandidates={{locationId="one",point={x=1,y=2,z=0,mapId="ui-map"}},{locationId="two",point={x=3,y=4,z=0,mapId="ui-map"}}}}}}
+    work:selectionDetails(view);assert(calls==0 and work.pick==nil)
+    assert(work:prepareLocations("viewLocation",{"choice"}));view.selection.details.requestId=app.action.requestId;work:selectionDetails(view)
+    assert(work.pick and calls==0);local oldPick=work.pick;local choice=work.choices[2]
+    work:closeSheet();oldPick(choice);assert(calls==0 and app.action.type=="prepareSelectionDetails")
+    assert(work:prepareLocations("viewLocation",{"choice"}));view.selection.details.requestId=app.action.requestId;work:selectionDetails(view)
+    app.dispatch=function(self,action) self.action=action;return false,"The prepared locations are stale" end
+    work.pick(work.choices[1]);assert(calls==0 and work.status:find("stale",1,true))
+    app.dispatch=function(self,action) self.action=action;return true end
+    work.pick(work.choices[2]);assert(calls==1 and app.action.point.x==3,"A retry must use the newly chosen candidate")
+end)
+
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")

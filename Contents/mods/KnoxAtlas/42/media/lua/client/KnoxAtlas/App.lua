@@ -2182,9 +2182,11 @@ function App:publish()
     if map.position then map.position.heading=self.telemetry.headingDegrees end
     local seen={}
     local cap=self.settings["search.markerCap"] or 500
+    local focused=self.shownSelection and self.shownSelection.locations and self.shownIds[1]
+    if focused and not self.shownSelection.locations[focused] then focused=nil end
     for _,waypoint in ipairs(self.waypoints) do
         local value=marker(waypoint,self:selectionContains(waypoint.id),self.bridge)
-        if value and #map.markers<cap then map.markers[#map.markers+1]=value; seen[value.id]=true end
+        if value and waypoint.id~=focused and #map.markers<cap-(focused and 1 or 0) then map.markers[#map.markers+1]=value; seen[value.id]=true end
     end
     local visibleIds={}
     for index=1,math.min(#self.shownIds,cap) do visibleIds[#visibleIds+1]=self.shownIds[index] end
@@ -2202,7 +2204,9 @@ function App:publish()
         if shownContext then entity=selectable(self,id,shownContext._catalog,self.shownSelection.rows or {})
         else entity=self:_selectedEntity(id) or selectable(self,id) end
         if not liveSelectionEntity(self,entity) then entity=nil end
-        local value=marker(entity,self:selectionContains(id),self.bridge)
+        local chosen=self.shownSelection and self.shownSelection.locations and self.shownSelection.locations[id]
+        local value=entity and chosen and copy(chosen) or marker(entity,self:selectionContains(id),self.bridge)
+        if value then value.selected=self:selectionContains(id) end
         if value and not seen[value.id] then map.markers[#map.markers+1]=value; seen[value.id]=true end
         if entity and not value then
             for _,candidate in Candidates.iter(entity.locationCandidates) do
@@ -2690,6 +2694,33 @@ function App:dispatch(action)
             self.pendingSelection=nil;self.selectionRefs=refs;self.selected={};self.selectedContexts={}
             self:_selectionPreview();self.selectionSnapshot=snapshot;self:publish()
         end)
+    elseif kind=="viewLocation" then
+        if not action.selectionContextToken then return false,"Prepare this location before viewing it on the map." end
+        local prepared=self._preparedRows and self._preparedRows[action.id]
+        local row=prepared and prepared.row
+        local point=action.point
+        if not row or type(point)~="table" then return false,"The prepared location is unavailable. Prepare it again." end
+        if point.mapId~=self.scope.maps then return false,"This location does not belong to the current map." end
+        local floor=self.settings["map.floor"]=="selected" and self.settings["map.selectedFloor"] or self.telemetry and self.telemetry.position and self.telemetry.position.z
+        if point.z==nil or floor==nil then return false,"The location or displayed floor is unknown. A safe map view is unavailable." end
+        if point.z~=floor then return false,"In Map settings, set Floor behavior to selected and choose the matching Atlas selected floor. The floor has not changed." end
+        local chosen
+        local function same(p) return p and p.x==point.x and p.y==point.y and p.z==point.z and p.mapId==point.mapId end
+        for _,candidate in Candidates.iter(row.locationCandidates or {}) do
+            if same(candidate.point) and candidate.locationId==action.locationId then chosen=candidate;break end
+        end
+        if not chosen and Candidates.count(row.locationCandidates or {})==0 and same(row.point)
+            and (not action.locationId or action.locationId==row.id or action.locationId==row.locationId) then chosen=row end
+        if not chosen or row.entity and row.entity.visible==false or not liveSelectionEntity(self,row.entity) then return false,"Choose a location from the retained prepared result." end
+        local value=marker(row.entity,false,self.bridge) or {id=row.id,label=row.name,evidence="possible_source"}
+        value.explored=same(value.point) and value.explored==true or self.bridge:isExplored(point)
+        value.point=copy(point);value.locationId=action.locationId
+        if chosen.possible then value.evidence="possible_source";value.label=(row.name or row.id).." (possible source)" end
+        if self.settings["map.reveal"]~="full" and not value.explored then return false,"This location is hidden by the current exploration policy." end
+        local ok,failure=self:dispatch({type="showSelection",ids={action.id},selectionContextToken=action.selectionContextToken})
+        if not ok then return false,failure end
+        self.shownSelection.locations={[action.id]=value}
+        self.prefs.session["navigation.follow"]="browse";self.settings["navigation.follow"]="browse"
     elseif kind=="showSelection" then
         self:_checkSelectionDetails()
         local shown=action.ids and SelectionRefs.new() or SelectionRefs.clone(selectionRefs(self))
@@ -2804,6 +2835,7 @@ function App:dispatch(action)
         if self.shownSelection then
             SelectionRefs.remove(self.shownSelection,action.id)
             if self.shownSelection.rows then self.shownSelection.rows[action.id]=nil end
+            if self.shownSelection.locations then self.shownSelection.locations[action.id]=nil end
         end
         for i=#self.shownIds,1,-1 do if self.shownIds[i]==action.id then table.remove(self.shownIds,i) end end
         self:_selectionPreview(); self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()

@@ -15,3 +15,10 @@ for _,isometric in ipairs({false,true}) do
     end
 end
 print("PASS production cluster zoom against native map renderer in north/isometric projections and native zoom clamp")
+for _,isometric in ipairs({false,true}) do
+    local api=resetNativeMap(isometric,18)
+    MapMotion.viewLocation(api,{x=4200,y=7300,z=2})
+    assert(api:getCenterWorldX()==4200 and api:getCenterWorldY()==7300,"Chosen location must become the native map center")
+    assert(api:getZoomF()==18 and nativeTargetZoom()==18,"Viewing a location must preserve native zoom")
+end
+print("PASS explicit location center against native renderer without zoom or floor mutation")

@@ -14,6 +14,8 @@ Choose a row to inspect it. Use its checkbox to select it. Inspection and select
 
 Use **Show** to display prepared locations without starting a trip. Large selections use explicit batches. Choose **Continue** to prepare the next batch. Unlocated definitions cannot become fabricated map pins. A located inspector can provide its own actions even when its record falls outside the current query.
 
+To move the map to a result, open its inspector actions and choose **View location on map**. If several locations exist, choose one explicitly. Atlas shows only that chosen location for the result and centers the map without changing zoom, floor, route, or trip progress. An active trip switches to Browse; **Recenter** restores follow. A location on another map or an unknown floor cannot be revealed. For a different known floor, set **Floor behavior** to **selected** and choose the matching **Atlas selected floor** in Map settings. Canceling preparation or the location chooser leaves the map unchanged.
+
 For a local search, choose **Nearby** and review the center, radius, map, and floor. An entity search inside an area returns entities. An area group query tests the area's members. A saved query retains its expression and scope. Changed world, map, rules, or source policy opens a review before the saved query runs.
 
 ## Plan and revise a trip

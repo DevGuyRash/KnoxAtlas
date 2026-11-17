@@ -595,6 +595,7 @@ function Workspace:send(action)
     self.lastRevision=-1; return true
 end
 function Workspace:closeSheet()
+    if self.locationViewSheet==self.sheet then self.locationViewRequest=nil;self.locationViewSheet=nil end
     if self.selectionPreparation and self.selectionPreparation.sheet==self.sheet then self.selectionPreparation=nil end
     if self.savedQueryReviewSheet==self.sheet then self.savedQueryReviewSheet=nil end
     if not self.keepRoadEdit then self.roadEdit=nil end
@@ -1422,7 +1423,7 @@ function Workspace:resolveLocations(rows,completed,index,targets)
     local description=label("Choose a location explicitly for this result. Shared coordinates can belong to different rooms or buildings. The chosen location identity and approach review requirement are retained.").."\n"..tostring(index).." / "..tostring(#rows)
     if row.locationsComplete==false then description=description.."\n"..label("Location coverage is partial. More candidates may be unavailable.") end
     self:browser("Choose a location candidate",choices,function(choice)
-        targets[#targets+1]=locationTarget(row,choice.candidate); self:resolveLocations(rows,completed,index+1,targets)
+        targets[index]=locationTarget(row,choice.candidate); self:resolveLocations(rows,completed,index+1,targets)
     end,description)
 end
 
@@ -1454,6 +1455,8 @@ function Workspace:requestLocationBatch(preparation)
 end
 
 function Workspace:prepareLocations(kind,ids)
+    self.locationViewRequest=nil;self.locationViewSheet=nil
+    if kind=="viewLocation" and (not ids or #ids~=1) then self.status=label("Choose one result to view on the map.");return false end
     local view=self.app:view(); local selection=view.selection or {}
     local count=ids and #ids or selection.count or 0
     if count==0 then self.status=label("Select at least one result.");return false end
@@ -1464,7 +1467,7 @@ function Workspace:prepareLocations(kind,ids)
     local explicit
     if ids then explicit={};for index,id in ipairs(ids) do explicit[index]=id end end
     return self:requestLocationBatch({kind=kind,ids=explicit,count=count,selectionToken=not ids and selection.token or nil,
-        cursor=1,resolve=route or kind=="waypoint",rows={},preparedIds={}})
+        cursor=1,resolve=route or kind=="waypoint" or kind=="viewLocation",rows={},preparedIds={}})
 end
 
 function Workspace:selectionDetails(view)
@@ -1493,11 +1496,18 @@ function Workspace:selectionDetails(view)
         for _,row in ipairs(rows) do preparation.rows[#preparation.rows+1]=row; preparation.preparedIds[#preparation.preparedIds+1]=row.id end
         preparation.cursor=preparation.cursor+#preparation.batchIds
         if preparation.cursor<=preparation.count then return self:requestLocationBatch(preparation) end
-        return self:resolveLocations(preparation.rows,function(locations)
+        if preparation.kind=="viewLocation" then self.locationViewRequest=preparation end
+        local result=self:resolveLocations(preparation.rows,function(locations)
+            if preparation.kind=="viewLocation" then
+                if self.locationViewRequest~=preparation then return false end
+                return self:viewLocation(locations[1],preparation.contextToken)
+            end
             if preparation.kind=="createPlan" then self:routeForm(preparation.preparedIds,locations,preparation.contextToken,preparation.selectionToken)
             elseif preparation.kind=="waypoint" then self:waypoint(nil,locations[1].target)
             elseif self:send({type="addToPlan",ids=preparation.preparedIds,targets=locations,selectionContextToken=preparation.contextToken,selectionToken=preparation.selectionToken}) then self:closeSheet() end
         end)
+        if self.locationViewRequest==preparation then self.locationViewSheet=self.sheet end
+        return result
     end
     local description=label("This action uses only the prepared batch. Continue prepares the next selected identities. Marker limits can hide some candidate points; an entity count is not a marker count.").."\n"..tostring(preparation.cursor).." - "..tostring(preparation.cursor+#rows-1).." / "..tostring(preparation.count)
     local actions={{label=preparation.kind=="pinSelection" and "Pin this batch" or "Show this batch",run=function()
@@ -1521,6 +1531,16 @@ function Workspace:locationBatchComplete(preparation,message)
     local nextCursor=preparation.cursor+#preparation.batchIds
     if nextCursor<=preparation.count then table.insert(actions,1,{label="Continue",run=function() preparation.cursor=nextCursor;self:requestLocationBatch(preparation);return false end}) end
     self:form("Selection batch complete",{},actions,label(message).."\n"..tostring(preparation.cursor).." - "..tostring(nextCursor-1).." / "..tostring(preparation.count).."\n"..label("Marker limits can hide candidate points. Continue is an explicit action on the next selected batch."))
+end
+
+function Workspace:viewLocation(location,token)
+    local api=self.map and self.map.mapAPI
+    if not api or not api.centerOn then self.status=label("The native map is unavailable. No location was shown.");return false end
+    if not self:send({type="viewLocation",id=location.id,point=location.target,locationId=location.locationId,selectionContextToken=token}) then return false end
+    MapMotion.viewLocation(api,location.target)
+    self.locationViewRequest=nil;self.locationViewSheet=nil
+    self:closeSheet();self.status=label("Viewing the chosen location. Floor and zoom are unchanged. Recenter returns to follow.")
+    return true
 end
 
 function Workspace:createRoute(ids)
@@ -2333,6 +2353,7 @@ function Workspace:inspectorActions()
         {id="route",name=label("Route to this result"),subtitle=label("Choose origin and objective")},
         {id="select",name=label("Select this result"),subtitle=label("Keep it in the selection tray")},
         {id="show",name=label("Show on map"),subtitle=label("Keep guidance stopped")},
+        {id="viewLocation",name=label("View location on map"),subtitle=label("Choose a location and browse there without changing the trip")},
         {id="waypoint",name=label("Save waypoint here"),subtitle=label("Private annotation")}}
     if p.memoryId then
         rows[#rows+1]={id="complete",name=label(p.manualComplete and "Clear manual completion" or "Mark manually complete"),subtitle=label("Does not mean empty or restocked")}
@@ -2345,6 +2366,7 @@ function Workspace:inspectorActions()
         elseif row.id=="route" then self:createRoute({item.id})
         elseif row.id=="select" then self:send({type="select",ids={item.id},selected=true}); self:closeSheet()
         elseif row.id=="show" then self:prepareLocations("showSelection",{item.id})
+        elseif row.id=="viewLocation" then self:prepareLocations("viewLocation",{item.id})
         elseif row.id=="waypoint" then self:prepareLocations("waypoint",{item.id})
         elseif row.id=="complete" then self:send({type="manualMemoryComplete",memoryId=p.memoryId,complete=not p.manualComplete}); self:closeSheet()
         elseif row.id=="exclude" then self:send({type="excludeMemory",memoryId=p.memoryId,excluded=not p.excluded}); self:closeSheet()

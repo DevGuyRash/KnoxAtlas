@@ -3805,6 +3805,75 @@ test("bulk off-filter restore keeps matched context and survives interruption an
     state.app:shutdown()
 end)
 
+test("View location validates prepared targets and enters Browse without changing a trip",function()
+    local state=withRoads(world());createPlan(state);action(state.app,{type="startTrip"});settle(state.app)
+    local row=preparedRow(state.app,"place:depot");local token=state.app:view().selection.details.contextToken
+    local plan=assert(Json.encode(state.app.plan));local trip=assert(Json.encode(state.app.execution))
+    action(state.app,{type="viewLocation",id=row.id,point=row.point,selectionContextToken=token})
+    equal(state.app.settings["navigation.follow"],"browse")
+    equal(assert(Json.encode(state.app.plan)),plan);equal(assert(Json.encode(state.app.execution)),trip)
+    equal(#state.app:view().map.markers,1);equal(state.app:view().map.markers[1].point.x,20)
+    equal(state.app.annotations[row.id],nil)
+    action(state.app,{type="recenter"});equal(state.app.settings["navigation.follow"],"follow")
+    for _,point in ipairs({point(21),{x=20,y=0,z=0,mapId="other"},{x=20,y=0,z=1,mapId="fixture-map"},{x=20,y=0,mapId="fixture-map"}}) do
+        rejected(state.app,{type="viewLocation",id=row.id,point=point,selectionContextToken=token})
+        equal(state.app.settings["navigation.follow"],"follow");equal(state.app:view().map.markers[1].point.x,20)
+    end
+    action(state.app,{type="clearSelection"})
+    rejected(state.app,{type="viewLocation",id=row.id,point=row.point,selectionContextToken=token})
+    equal(assert(Json.encode(state.app.plan)),plan);equal(assert(Json.encode(state.app.execution)),trip)
+end)
+
+test("View location publishes only the chosen prepared candidate and releases it with Show",function()
+    local state=summaryWorld();local rows,details=summaryPrepare(state,{"item:summary:joined"},"view-choice")
+    local row=rows["item:summary:joined"];local candidate
+    for _,value in Candidates.iter(row.locationCandidates) do if value.point.z==0 then candidate=value;break end end
+    assert(candidate)
+    action(state.app,{type="viewLocation",id=row.id,point=candidate.point,locationId=candidate.locationId,selectionContextToken=details.contextToken})
+    local markers=state.app:view().map.markers;equal(#markers,1);equal(markers[1].locationId,candidate.locationId)
+    equal(markers[1].point.x,candidate.point.x);equal(markers[1].point.z,0)
+    action(state.app,{type="showSelection",ids={}});equal(#state.app:view().map.markers,0)
+    equal(state.app.shownSelection.locations,nil)
+end)
+
+test("View location markers obey deletion source policy and profile erasure",function()
+    local state=world()
+    action(state.app,{type="addWaypoint",id="custom:view",name="Viewed camp",point=point(35)});settle(state.app)
+    local function view(id)
+        local row=preparedRow(state.app,id)
+        action(state.app,{type="viewLocation",id=id,point=row.point,selectionContextToken=state.app:view().selection.details.contextToken})
+    end
+    view("custom:view");action(state.app,{type="deleteWaypoint",id="custom:view"})
+    equal(state.app.shownSelection.locations["custom:view"],nil)
+    for _,marker in ipairs(state.app:view().map.markers) do assert(marker.id~="custom:view") end
+    installPack(state,{entity("place:view-pack","Viewed provider",70,"annotation")})
+    action(state.app,{type="refreshSources"});settle(state.app)
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=true});settle(state.app)
+    view("place:view-pack")
+    action(state.app,{type="setSource",sourceId="fixture_pack",enabled=false})
+    equal(state.app.shownSelection,nil);settle(state.app)
+    view("place:depot");action(state.app,{type="forgetProfile",confirm=true});settle(state.app)
+    equal(state.app.shownSelection,nil)
+end)
+
+test("View location reserves one marker slot and retains the explicitly chosen waypoint snapshot",function()
+    local state=world()
+    action(state.app,{type="setSetting",key="search.markerCap",value=25,scope="session"})
+    for i=1,25 do action(state.app,{type="addWaypoint",id="custom:cap:"..i,name="Camp "..i,point=point(30+i)}) end
+    settle(state.app)
+    local row=preparedRow(state.app,"place:depot")
+    action(state.app,{type="viewLocation",id=row.id,point=row.point,selectionContextToken=state.app:view().selection.details.contextToken})
+    local found=false;local markers=state.app:view().map.markers;equal(#markers,25)
+    for _,marker in ipairs(markers) do if marker.id==row.id then found=true end end
+    assert(found,"The chosen point uses one existing marker slot, not a larger cap")
+    row=preparedRow(state.app,"custom:cap:1")
+    action(state.app,{type="viewLocation",id=row.id,point=row.point,selectionContextToken=state.app:view().selection.details.contextToken})
+    action(state.app,{type="editWaypoint",id=row.id,name="Moved camp",point=point(90)});settle(state.app)
+    local count=0
+    for _,marker in ipairs(state.app:view().map.markers) do if marker.id==row.id then count=count+1;equal(marker.point.x,31) end end
+    equal(count,1,"The held chosen point is not displaced by the current authored marker")
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
