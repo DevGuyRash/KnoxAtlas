@@ -1054,7 +1054,7 @@
   },
   {
     "id": "CONSOL-027",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Bridge.lua",
     "variant_sha256": "11031197940df589ff67d10d309327f6d36f313ecd330197be9c36a3489e8971",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1103,7 +1103,15 @@
         "head": "17ec29dfa2569bab1443cef14ea5c36bd5f24d44",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "The archived permissive loot.collapsed/visibility check is superseded by the native isCollapsed flag plus explicit page/pane real visibility and joypad focus checks. Reapplying it would weaken genuine-inspection lifetime constraints.",
+      "evidence": [
+        "Bridge.lua:visibleLootContainer, lines116-130",
+        "tests/native/inspection-lifecycle-contract.lua: loot collapse/hide/removal and real-visibility cases, lines373-402"
+      ]
+    }
   },
   {
     "id": "CONSOL-028",
@@ -1437,7 +1445,7 @@
   },
   {
     "id": "CONSOL-041",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Catalog.lua",
     "variant_sha256": "05af185f76d004ff002d256769cbaf6f9ccb511809905f20da8a94851872511a",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1507,11 +1515,19 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Its only novel line marks unsupported source coverage incomplete. Current Catalog already preserves that exact condition in the compact representation; no missing feature.",
+      "evidence": [
+        "Catalog.lua:1144-1145 checks partial/unavailable/unsupported and calls gap(source reports incomplete coverage)",
+        "Archived evidence has one unseen line; it is present in current condition with formatting change"
+      ]
+    }
   },
   {
     "id": "CONSOL-044",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/CatalogComposition.lua",
     "variant_sha256": "1af6105911c98fa3071eb99f09021bad4202ab8d46020b51ea7962c5fa9f27da",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1562,7 +1578,15 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Old unresolved relation traversal was replaced by missingEndpoints-aware composition and Catalog.relationCoverage; private endpoints still resolve public relations and unresolved results still emit a coverage gap.",
+      "evidence": [
+        "CatalogComposition.lua: resolved flag from public.missingEndpoints, relationCoverage recalculation, unresolved relation gap",
+        "tests/domain/catalog_composition.lua:84 asserts private records resolve public relation endpoints without partial coverage"
+      ]
+    }
   },
   {
     "id": "CONSOL-049",
@@ -1782,7 +1806,7 @@
   },
   {
     "id": "CONSOL-055",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/NativeRoadCache.lua",
     "variant_sha256": "e9064035470e82eb5f2d3b8c38bfaf0bc8e03bc9bf8fff81a09b0622d654e0a6",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -1821,7 +1845,16 @@
         "head": "ref: refs/heads/integrate-native-catalog",
         "status": "untracked_candidate"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "The early return for an existing verified bootstrap cache is retained and strengthened to preserve bootstrap ownership. Old code would omit that ownership update.",
+      "evidence": [
+        "NativeRoadCache.lua:240 if existing then bridge.nativeRoadCacheLease.bootstrapOwner=bridge.nativeRoadCacheOwner;return true end",
+        "tests/native/native-cache-lifecycle-consumer.lua:211 repeated bootstrap reuses verified geometry",
+        "tests/domain/native_road_bootstrap.lua: repeated bind/refresh scenarios"
+      ]
+    }
   },
   {
     "id": "CONSOL-056",
@@ -2417,7 +2450,7 @@
   },
   {
     "id": "CONSOL-073",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Settings.lua",
     "variant_sha256": "461c2a5754c9b473b953bebbda902efe085e3eb739c219630b2574616451f549",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -2467,7 +2500,16 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "The old modifier-sensitive native collision exemption is intentionally superseded: native actions may consume a keycode regardless of Atlas modifiers. Current validation reserves conflicting native keys and supports disabled shortcuts and scoped fallback resolution.",
+      "evidence": [
+        "Settings.lua:nativeConflict and Settings.resolve",
+        "tests/domain/ui_dataflow.lua:1937-1949 explicitly rejects Alt+F12 when native F12 is configured",
+        "tests/domain/ui_dataflow.lua:2083 native custom bindings disable only conflicting Atlas defaults with visible reasons"
+      ]
+    }
   },
   {
     "id": "CONSOL-080",
@@ -2819,7 +2861,7 @@
   },
   {
     "id": "CONSOL-084",
-    "status": "open",
+    "status": "superseded",
     "path": "Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/UI.lua",
     "variant_sha256": "e9b55aeeae3c294a693421f67b07c65f9de709f60d2aacbdd2414897acfa38e9",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -2870,7 +2912,15 @@
         "head": "ref: refs/heads/prd-ui-workspace",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "The obsolete atlasTextEntry marker has no consumer. Native global text-entry state and focused sheet/options fields now suppress shortcuts directly; entry wiring additionally preserves Tab behavior. No marker-dependent behavior is missing.",
+      "evidence": [
+        "UI.lua:entry and global shortcut guard around3500",
+        "tests/domain/ui_dataflow.lua:1952-1967 global shortcuts pause for native text entry and focused sheet fields"
+      ]
+    }
   },
   {
     "id": "CONSOL-085",
@@ -3195,7 +3245,7 @@
   },
   {
     "id": "CONSOL-102",
-    "status": "open",
+    "status": "integrated",
     "path": "tests/domain/native_road_cache.lua",
     "variant_sha256": "e08849e4a9da1c4b2965b0120a07f345a8ac6f2eae52af866a28bb8f8cf417d4",
     "category": "candidate regression tests; port and validate against current APIs",
@@ -3245,7 +3295,17 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "untracked_candidate"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "commit": "f4ba124fe8ac1fafd19b5f98ab26e38a5eb91c6a",
+      "reason": "Preserved mock-only regression added to tests/domain/native_road_cache.lua and automatically discovered by tools/verify.py. Existing production already passes these assertions; no missing runtime feature or production change is claimed. Coverage overlaps existing native codec-boundary tests and adds portable storage/ownership/schema checks.",
+      "validation": [
+        "Lua 5.1 preserved regression: NATIVE_ROAD_CACHE_BOUNDARY_OK",
+        "Current private_storage.lua passed",
+        "Full CI for the new dev commit remains to be checked."
+      ]
+    }
   },
   {
     "id": "CONSOL-106",
@@ -3308,7 +3368,7 @@
   },
   {
     "id": "CONSOL-107",
-    "status": "open",
+    "status": "superseded",
     "path": "tests/domain/ui_dataflow.lua",
     "variant_sha256": "6546f1d18cd9c40b6bf0e9046b5a5963fdccab4b5031c6d5a1ef33c30fa34287",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -3364,11 +3424,19 @@
         "head": "ref: refs/heads/prd-road-throughput",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "The archived assertion allowing Alt+F12 conflicts with the current deliberate native keycode safety policy; the current opposite assertion is the correct regression contract, not a dropped feature.",
+      "evidence": [
+        "tests/domain/ui_dataflow.lua:1946 native actions can consume key code regardless of Atlas modifiers",
+        "Settings.lua:nativeConflict rejects any matching native key/altCode"
+      ]
+    }
   },
   {
     "id": "CONSOL-108",
-    "status": "open",
+    "status": "superseded",
     "path": "tests/domain/ui_dataflow.lua",
     "variant_sha256": "73606b9c339e9704f591a8bc1b77ec4e3416cbca87635d13885ce0fb0d17a0d5",
     "category": "older partial implementation/test; retain evidence and review only targeted behavior",
@@ -3426,7 +3494,15 @@
         "head": "17ec29dfa2569bab1443cef14ea5c36bd5f24d44",
         "status": "tracked_differs_from_index"
       }
-    ]
+    ],
+    "resolution": {
+      "reviewedUtc": "2026-11-17",
+      "reason": "Source UI tests migrated from raw sourceConfig observations to published configuredPolicy metadata. All/selected/no regions and field overrides remain tested, including pending validation state; old assertions are obsolete API usage.",
+      "evidence": [
+        "tests/domain/ui_dataflow.lua:3093-3117 public source controls distinguish all selected/no regions and replace named field overrides",
+        "tests/domain/ui_dataflow.lua:3130-3145 pending configuredPolicy metadata and immediate UI controls"
+      ]
+    }
   },
   {
     "id": "CONSOL-109",
