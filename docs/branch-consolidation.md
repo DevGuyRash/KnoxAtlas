@@ -1,24 +1,25 @@
-# Branch consolidation status
+# Branch consolidation
 
-This consolidation is in progress. No full-PRD or release qualification is claimed.
+Branch consolidation and original-worktree cleanup completed on 2026-11-17 UTC (November 16 locally). Only `main` and `dev` remain locally and on origin. The primary checkout remains on `main`.
 
-## Preserved development work
+## What was consolidated
 
-The `dev` branch starts from the current main runtime plus the existing private Workshop identity record. It retains the formerly local-only multiplayer QA tools from `qa-multiplayer-two-client`:
+`main` includes the existing private Workshop identity record (PR 22). `dev` retains every original branch tip and worktree commit, including previously local-only and detached work. Exact squash equivalence and later API evolution were reviewed before retaining current source instead of replaying obsolete snapshots. Production `Contents` is byte-identical between `main` and `dev`.
 
-- `tests/live/fixtures/AtlasVerify/42/media/lua/client/SessionFacts.lua`
-- `tests/live/multiplayer_evidence.py`
+`dev` also preserves two historical multiplayer QA files, a reviewed test-only fix for an exec-transition sampling race, and the [development archive](development-archive/2026-11-16/README.md). The archive contains exact file variants, immutable original ref/worktree provenance, detailed reconciliation evidence and actionable unfinished work.
 
-These are historical developer evidence tools, not new production runtime behavior. The checker expects one specific recorded journey, including a server-console god-mode safety fixture. It must not be used as current ordinary-play qualification. Its expected artifact schema, native APIs, and compatibility with the current live harness still need review before another live execution.
+All 53 original secondary worktree locations were cleared after independent recovery verification. Complete archives and original Git metadata remain in local recovery storage. Read-only evidence packets were preserved by atomic moves, without changing permissions; those recovery copies are inert, not registered working checkouts.
 
-## Integration checks still in progress
+## Verification
 
-- Reconcile all local and remote branch tips against squash-merged main history, preserving genuinely unique work without restoring obsolete source copies.
-- Reconcile dirty and untracked content across existing worktrees. Exact-content preservation is complete in a separately checksummed local recovery set; semantic integration is not complete.
-- Review historical native-source phase probes and other unfinished diagnostics separately from production code.
-- Complete portable validation of the resulting branch and retain the exact evidence identity.
-- Only then remove obsolete branches and worktrees. Backup availability alone does not establish semantic integration.
+The baseline and final consolidated portable suites each passed all 74 checks. Final verification used source `1e8dff1d7a0ee952fda7d24dee1faf0cda907b57`, with source stability, 155 application-workflow cases, 152 UI-dataflow cases, and 123,120 independent regex comparisons. The overlay guard suite passed 38 tests after a test-only bounded-wait repair. The failed earlier run is retained, not described as passing. Subsequent changes only record completion and recovery instructions.
 
-## Product work remains open
+Independent review verified all 479 archived path/content entries (478 unique blobs), and all 22,457 entries in 53 full worktree recovery archives, including ignored files. All original ref objects remain reachable from `dev`; ancestry preservation does not itself prove semantic equivalence.
 
-The authoritative detailed task status remains [PRD completion work](prd-completion-work.md) and [qualification](qualification.md). In particular, full-world memory/performance acceptance, complete controller and lifecycle coverage, source-policy matrices, and authenticated Workshop delivery/fresh subscription are not established by branch consolidation.
+## Work still open
+
+The [90-item review/port register](development-archive/2026-11-16/open-tasks.json) covers unresolved historical variants with exact hashes, origins, actual code excerpts and acceptance criteria. Useful regression-test ports, native diagnostics, phase-probe experiments and partial older implementations are not silently discarded or claimed implemented. Additional historical controller-snapshot review is documented in [unfinished investigations](development-archive/2026-11-16/unfinished-investigations.md).
+
+The retained multiplayer evidence checker describes one historical journey, including a server-console god-mode safety fixture. Its artifact schema, native APIs and current harness integration must be reviewed before another live execution; it is not current ordinary-play qualification.
+
+The authoritative product status remains [PRD completion work](prd-completion-work.md) and [qualification](qualification.md). Full-world memory/performance acceptance, complete controller and lifecycle coverage, source-policy matrices, and authenticated Workshop delivery/fresh subscription remain open. No new live-game or full-release qualification is claimed by this consolidation.
