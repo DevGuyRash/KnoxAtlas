@@ -1532,9 +1532,11 @@ function Workspace:routeForm(ids,targets,selectionContextToken,selectionToken)
             if v.vehicle=="manual" and clean(values(view)["vehicle.manualProfile"]):match("^%s*$") then
                 self.status=label("Choose a manual vehicle script in Vehicle settings before creating this plan."); return false
             end
-            return self:send({type="createPlan",ids=ids,targets=targets,selectionContextToken=selectionContextToken,selectionToken=selectionToken,
-                origin={mode=v.origin,point=v.origin=="fixed" and {x=v.x,y=v.y,z=v.z} or nil},
-                returnToOrigin=v.returnToOrigin,objective=v.objective,vehicle=v.vehicle})
+            return self:replaceDraft(function()
+                return self:send({type="createPlan",ids=ids,targets=targets,selectionContextToken=selectionContextToken,selectionToken=selectionToken,discardDraft=true,
+                    origin={mode=v.origin,point=v.origin=="fixed" and {x=v.x,y=v.y,z=v.z} or nil},
+                    returnToOrigin=v.returnToOrigin,objective=v.objective,vehicle=v.vehicle})
+            end)
         end},{label="Cancel",run=function() end}},label("Selection order is retained. Locations without usable coordinates require a location candidate before routing."))
 end
 
@@ -1615,7 +1617,8 @@ function Workspace:replaceDraft(action)
         self:form("Unsaved route changes",{{key="name",label="Save current route as",value=current.name or ""}},
             {{label="Save and continue",run=function(v) if not self:send({type="savePlan",name=v.name}) then return false end; return action() end},
             {label="Discard and continue",run=function() return action() end},{label="Cancel",run=function() end}},label("The named saved route changes only when you save it."))
-    else action() end
+        return false
+    else return action() end
 end
 
 local routeAliases={

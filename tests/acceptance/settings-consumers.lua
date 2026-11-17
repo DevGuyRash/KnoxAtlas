@@ -864,7 +864,8 @@ do
     set(app,"vehicle.learnFuel",true)
     for _,reserve in ipairs({10,50}) do
         set(app,"vehicle.fuelReserve",reserve)
-        dispatch(app,{type="createPlan",targets={{id="waypoint:end",point={x=100,y=0,z=0,mapId="settings-map"}}},origin={mode="fixed",point={x=0,y=0,z=0,mapId="settings-map"}}});settle(app)
+        -- Each reserve sample deliberately replaces the previous synthetic draft.
+        dispatch(app,{type="createPlan",discardDraft=true,targets={{id="waypoint:end",point={x=100,y=0,z=0,mapId="settings-map"}}},origin={mode="fixed",point={x=0,y=0,z=0,mapId="settings-map"}}});settle(app)
         effect("vehicle.fuelReserve","the actual route publishes fuel remaining after the chosen reserve",app:view().plan.calculation.usableFuel,reserve==10 and 30 or 0)
     end
     app.execution=nil

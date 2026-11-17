@@ -80,6 +80,33 @@ local function activate(work,title,changes)
     error("dialog action unavailable "..title)
 end
 
+test("creating a route reviews unsaved changes and honors save discard cancel and disabled confirmation",function()
+    local view={plan={id="original",name="Original",dirty=true}}
+    local work,app=workspace(view)
+    local sent={}
+    app.dispatch=function(self,action)
+        sent[#sent+1]=action;self.action=action
+        if action.type=="savePlan" and action.name=="" then return false,"Enter a route name" end
+        return true
+    end
+    local function review()
+        work:routeForm({"new-target"})
+        assert(activate(work,"Create plan")==false)
+        assert(work.dialog.title=="Unsaved route changes")
+    end
+    review();activate(work,"Cancel");assert(#sent==0)
+    review();assert(activate(work,"Save and continue",{name=""})==false)
+    assert(#sent==1 and sent[1].type=="savePlan")
+    assert(activate(work,"Save and continue",{name="Keep original"})==true)
+    assert(sent[2].type=="savePlan" and sent[2].name=="Keep original")
+    assert(sent[3].type=="createPlan" and sent[3].discardDraft==true and sent[3].ids[1]=="new-target")
+    review();assert(activate(work,"Discard and continue")==true)
+    assert(#sent==4 and sent[4].type=="createPlan" and sent[4].discardDraft==true)
+    view.settings.values["library.confirmReplace"]=false
+    work:routeForm({"new-target"});assert(activate(work,"Create plan")==true)
+    assert(#sent==5 and sent[5].discardDraft==true)
+end)
+
 test("a name-only inspector edit preserves the authored hidden waypoint",function()
     local authored={id="waypoint:camp",kind="waypoint",name="Night camp",note="Native GUI creation before native extraction finishes",
         point={x=10614.5,y=9813.25,z=2},tags={"fuel","overnight"},collection="Supply runs",visible=false,

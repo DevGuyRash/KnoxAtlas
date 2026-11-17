@@ -219,6 +219,32 @@ local function visibleInspection(state, id, item)
         inspectionId=id,sync="verified",settled=true,counts={[item]=1}}
 end
 
+test("Creating another route preserves an unsaved draft and trip until an explicit replacement",function()
+    local state=withRoads(world())
+    local original=createPlan(state,{"place:depot"})
+    action(state.app,{type="startTrip",mode="new"});settle(state.app)
+    action(state.app,{type="pauseTrip"})
+    local trip=assert(state.app.execution).id
+    rejected(state.app,{type="createPlan",ids={"place:clinic"},origin={mode="current"}})
+    equal(state.app.plan.id,original.id);equal(state.app.execution.id,trip)
+    flush(state)
+    local restored=withRoads(world({io=state.io}))
+    equal(restored.app.plan.id,original.id);equal(restored.app.execution.id,trip)
+    rejected(restored.app,{type="createPlan",ids={"place:clinic"},origin={mode="current"}})
+    action(restored.app,{type="savePlan",name="Preserved supply run"})
+    action(restored.app,{type="createPlan",ids={"place:clinic"},origin={mode="current"}});settle(restored.app)
+    equal(restored.app.execution,nil);equal(restored.app.library[1].id,original.id)
+    equal(restored.app.library[1].stops[1].targetId,"place:depot")
+    action(restored.app,{type="addToPlan",ids={"place:depot"}});settle(restored.app)
+    equal(#restored.app.plan.stops,2)
+    action(restored.app,{type="createPlan",ids={"place:depot"},origin={mode="current"},discardDraft=true});settle(restored.app)
+    equal(#restored.app.plan.stops,1);equal(restored.app.plan.stops[1].targetId,"place:depot")
+    flush(restored)
+    local reopened=world({io=state.io})
+    equal(reopened.app.plan.id,restored.app.plan.id);equal(reopened.app.execution,nil)
+    equal(reopened.app.library[1].id,original.id)
+end)
+
 test("Hidden Atlas waits for search demand and closing always cancels requested work",function()
     local io=fixtureIO();local bridge=bridgeFixture()
     local app=App.new(bridge,store(io,bridge:scope()),{})
@@ -401,6 +427,91 @@ test("Tags and pins annotate the canonical entity without creating a waypoint", 
     local value=restored.app:view().inspector.entity
     equal(value.kind,"place"); equal(value.properties.tags[1],"supply"); equal(value.properties.pinned,true)
     equal(#restored.app:view().map.markers,1); equal(restored.app:view().map.markers[1].id,"place:depot")
+end)
+
+test("Save as retains current trip progress across active paused and restored copies",function()
+    local Tables=require "KnoxAtlas/Tables"
+    for _,paused in ipairs({false,true}) do
+        local state=withRoads(world());local plan=createPlan(state)
+        action(state.app,{type="savePlan",name="Original run"})
+        action(state.app,{type="startTrip",mode="new"});settle(state.app)
+        for x=1,20 do state.bridge.position=point(x);state.app:tick() end
+        for _=1,20 do state.app:tick() end
+        local stop=plan.stops[1].id
+        assert(state.app.execution.reached[stop],"The first stop was reached before copying")
+        action(state.app,{type="completeObjective",stopId=stop})
+        if paused then action(state.app,{type="pauseTrip"}) end
+        local trip=state.app.execution.id;local status=state.app.execution.status
+        local progress=assert(Json.encode(require("KnoxAtlas/Navigation").serialize(state.app.execution)))
+        action(state.app,{type="savePlanAs",name="Copied run"})
+        local copied=state.app.plan.id;assert(copied~=plan.id)
+        equal(state.app.execution.planId,copied);equal(state.app.execution.id,trip);equal(state.app.execution.status,status)
+        local expected=assert(Json.decode(progress));expected.planId=copied
+        equal(assert(Json.encode(require("KnoxAtlas/Navigation").serialize(state.app.execution))),assert(Json.encode(expected)))
+        equal(findPlan(state.app:view(),plan.id).name,"Original run")
+        equal(findPlan(state.app:view(),copied).execution,nil)
+        flush(state)
+        local restored=withRoads(world({io=state.io}))
+        equal(restored.app.execution.id,trip);equal(restored.app.execution.planId,copied)
+        assert(restored.app.execution.reached[stop]);assert(restored.app.execution.objectives[stop].confirmed)
+        action(restored.app,{type="resumeTrip"});settle(restored.app)
+        equal(restored.app.execution.id,trip)
+        action(restored.app,{type="startTrip",mode="new"});settle(restored.app)
+        assert(restored.app.execution.id~=trip);equal(Tables.any(restored.app.execution.reached),false);equal(Tables.any(restored.app.execution.objectives),false)
+        state.app:shutdown();restored.app:shutdown()
+    end
+end)
+
+test("Save as rebinds only the copied draft history and does not adopt unrelated trips",function()
+    local state=withRoads(world());local original=createPlan(state)
+    action(state.app,{type="savePlan",name="Original run"})
+    action(state.app,{type="editPlan",edit={type="updateStop",stopId=original.stops[1].id,changes={label="Draft label"}}});settle(state.app)
+    action(state.app,{type="undo"});settle(state.app)
+    assert(#state.app.redoStack>0)
+    action(state.app,{type="startTrip",mode="new"});settle(state.app);action(state.app,{type="pauseTrip"})
+    local trip=state.app.execution.id
+    action(state.app,{type="savePlanAs",name="Copied run"});settle(state.app)
+    local copied=state.app.plan.id
+    action(state.app,{type="redo"});settle(state.app)
+    equal(state.app.plan.id,copied);equal(state.app.plan.stops[1].label,"Draft label")
+    action(state.app,{type="undo"});settle(state.app)
+    equal(state.app.plan.id,copied);equal(state.app.plan.name,"Copied run")
+    equal(state.app.execution.id,trip);equal(state.app.execution.planId,copied)
+    action(state.app,{type="resumeTrip"});settle(state.app)
+    equal(findPlan(state.app:view(),original.id).name,"Original run")
+    equal(findPlan(state.app:view(),original.id).stops[1].label,"Depot")
+    for _,mismatch in ipairs({"plan","world"}) do
+        if mismatch=="plan" then state.app.execution.planId="unrelated-plan" else state.app.execution.planId=state.app.plan.id;state.app.execution.scopeId="unrelated-world" end
+        local before=assert(Json.encode(state.app.execution))
+        action(state.app,{type="savePlanAs",name="Another copy"})
+        equal(assert(Json.encode(state.app.execution)),before)
+    end
+    state.app:shutdown()
+end)
+
+test("Save as restarts an owned pending route and visibly invalidates an old preview",function()
+    local state=withRoads(world());createPlan(state)
+    state.app.calculation=nil
+    action(state.app,{type="startTrip",mode="new"})
+    local previous=assert(state.app.routeRequests["route-calculate"])
+    assert(previous.startTrip,"First Start is waiting for its route")
+    action(state.app,{type="savePlanAs",name="Pending copy"})
+    local copied=state.app.plan.id
+    local request=assert(state.app.routeRequests["route-calculate"])
+    assert(request~=previous and request.startTrip)
+    equal(request.planId,copied)
+    settle(state.app)
+    equal(state.app.execution.planId,copied);equal(state.app.execution.status,"active")
+    action(state.app,{type="pauseTrip"})
+    action(state.app,{type="previewEdit",edit={type="updateStop",stopId=state.app.plan.stops[1].id,changes={label="Preview label"}}})
+    assert(state.app.preview.status=="running")
+    action(state.app,{type="savePlanAs",name="Copy while previewing"})
+    equal(state.app.preview.status,"stale")
+    equal(state.app.routeRequests["route-preview"],nil)
+    settle(state.app)
+    rejected(state.app,{type="applyPreview",previewId=state.app.preview.id})
+    equal(state.app.plan.stops[1].label,"Depot")
+    state.app:shutdown()
 end)
 
 test("Save and Save as keep independent named intent while autosave recovers a draft", function()
@@ -2410,12 +2521,12 @@ test("Walking suppresses actual vehicles and manual planning requires a real scr
     action(state.app,{type="createPlan",ids={"place:depot"},vehicle="walking"}); settle(state.app)
     equal(state.app.plan.vehicleProfile.preference,"walking"); equal(state.app:context().vehicle,nil); equal(state.app.calculation.feasible,true)
     local id=state.app.plan.id
-    rejected(state.app,{type="createPlan",ids={"place:depot"},vehicle="manual"}); equal(state.app.plan.id,id)
+    rejected(state.app,{type="createPlan",discardDraft=true,ids={"place:depot"},vehicle="manual"}); equal(state.app.plan.id,id)
     state.bridge.vehicleProfile=function(_,name) if name=="Base.SmallCar" then return {definition=name,provenance="manually_selected_script_definition"} end end
     action(state.app,{type="setSetting",key="vehicle.manualProfile",value="Base.SmallCar",scope="session"})
-    action(state.app,{type="createPlan",ids={"place:depot"},vehicle="manual"}); settle(state.app)
+    action(state.app,{type="createPlan",discardDraft=true,ids={"place:depot"},vehicle="manual"}); settle(state.app)
     equal(state.app:context().vehicle.definition,"Base.SmallCar"); equal(state.app:context().vehicle.maxSpeed,nil)
-    action(state.app,{type="createPlan",ids={"place:depot"},vehicle="current"}); settle(state.app)
+    action(state.app,{type="createPlan",discardDraft=true,ids={"place:depot"},vehicle="current"}); settle(state.app)
     equal(state.app:context().vehicle.definition,"Actual"); equal(state.app.calculation.feasible,false)
 end)
 
@@ -2927,11 +3038,11 @@ test("Explicit target DTOs inherit native interior requirements from retained id
     local view=settle(state.app)
     equal(view.plan.stops[1].approachRequired,true);equal(view.plan.calculation.feasible,false)
     equal(view.plan.calculation.conflicts[1].code,"approach_required")
-    action(state.app,{type="createPlan",targets={{id=record.id,target=point(60,12),approach=point(55)}}})
+    action(state.app,{type="createPlan",discardDraft=true,targets={{id=record.id,target=point(60,12),approach=point(55)}}})
     view=settle(state.app)
     equal(view.plan.stops[1].approachReviewed,true);equal(view.plan.calculation.feasible,true)
     equal(view.plan.stops[1].target.y,12)
-    action(state.app,{type="createPlan",targets={{id="waypoint:authored-outdoors",target=point(60)}}})
+    action(state.app,{type="createPlan",discardDraft=true,targets={{id="waypoint:authored-outdoors",target=point(60)}}})
     equal(settle(state.app).plan.calculation.feasible,true)
     state.app:shutdown()
 end)

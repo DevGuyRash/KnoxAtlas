@@ -2732,6 +2732,7 @@ function App:dispatch(action)
         else self.selectionEpoch=(self.selectionEpoch or 0)+1 end
         SelectionRefs.remove(selectionRefs(self),action.id);self.selectedRows[action.id]=nil;self:_selectionPreview(); self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
     elseif kind=="createPlan" or kind=="addToPlan" then
+        if kind=="createPlan" and self.planDirty and not action.discardDraft then return false,"Save, discard or cancel the unsaved draft before creating a new route" end
         local targets={}
         for _,explicit in ipairs(action.targets or {}) do
             local p=copy(explicit.target or explicit.point)
@@ -2944,7 +2945,27 @@ function App:dispatch(action)
         if not self.plan then return false,"Create a route first" end
         local name=action.name or self.plan.name
         if type(name)~="string" or name=="" or #name>256 then return false,"Enter a route name" end
-        if kind=="savePlanAs" then self.plan=copy(self.plan); self.plan.id=self:_id("plan") end
+        if kind=="savePlanAs" then
+            local previousId=self.plan.id
+            local request=self.routeRequests and self.routeRequests["route-calculate"]
+            if request and not self:_routeRequestCurrent(request) then request=nil end
+            local previewRequest=self.routeRequests and self.routeRequests["route-preview"]
+            if previewRequest then self.scheduler:cancel("route-preview"); self:_discardRouteRequest(previewRequest) end
+            self.plan=copy(self.plan); self.plan.id=self:_id("plan")
+            for _,history in ipairs({self.undoStack,self.redoStack}) do
+                for _,snapshot in ipairs(history) do
+                    if snapshot.plan.id==previousId then snapshot.plan.id=self.plan.id; snapshot.plan.name=name end
+                end
+            end
+            if self.execution and self.execution.planId==previousId and self.execution.scopeId==self.scope.id then
+                self.execution.planId=self.plan.id; self:_setExecution(self.execution)
+            end
+            if request then
+                local accepted,failure=self:calculate(request.scope,false,nil,nil,request.optimize,request.details)
+                if accepted then self.routeRequests["route-calculate"].startTrip=request.startTrip; self.routeRequests["route-calculate"].tripAction=request.tripAction
+                else self.scheduler:cancel("route-calculate"); self:_discardRouteRequest(request); self:_error("Route",failure) end
+            end
+        end
         self.plan.name=name; self.plan.modified=self.bridge:clock().wallMs
         local found=false
         for i,saved in ipairs(self.library) do if saved.id==self.plan.id then self.library[i]=copy(self.plan); found=true; break end end
