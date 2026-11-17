@@ -269,6 +269,31 @@ test("Hidden Atlas waits for search demand and closing always cancels requested 
     app.erasingProfile=false
 end)
 
+test("shown snapshots survive Clear selection and source replacement without moving or disappearing",function()
+    for _,explicit in ipairs({false,true}) do
+        local state=world()
+        action(state.app,{type="query",text="Depot"});settle(state.app)
+        action(state.app,{type="selectAll"});settle(state.app)
+        preparedRow(state.app,"place:depot")
+        action(state.app,{type="showSelection",ids=explicit and {"place:depot"} or nil,
+            selectionContextToken=explicit and state.app:view().selection.details.contextToken or nil})
+        action(state.app,{type="clearSelection"})
+        action(state.app,{type="query",text="Clinic"});settle(state.app)
+        state.bridge.records={entity("place:depot","Moved depot",60,"possible_source"),entity("place:clinic","Clinic",80,"placement")}
+        action(state.app,{type="rebuildLocal"});settle(state.app)
+        local markers=state.app:view().map.markers
+        equal(#markers,1);equal(markers[1].point.x,20,"Show retains its original location after selection is cleared")
+        equal(markers[1].label,"Depot");equal(markers[1].selected,false)
+        state.bridge.records={entity("place:clinic","Clinic",80,"placement")}
+        action(state.app,{type="rebuildLocal"});settle(state.app)
+        equal(#state.app:view().map.markers,1,"A shown historical location survives source disappearance")
+        equal(state.app:view().map.markers[1].point.x,20)
+        action(state.app,{type="showSelection",ids={}})
+        equal(#state.app:view().map.markers,0,"Replacing Show with an empty set releases its snapshot")
+        state.app:shutdown()
+    end
+end)
+
 test("Show on map displays only requested IDs without selecting or starting a trip", function()
     local state=world()
     action(state.app,{type="showSelection",ids={"place:clinic"}})
@@ -410,6 +435,37 @@ test("Waypoint create edit restart and delete preserve one private identity", fu
     local deleted=world({io=state.io})
     action(deleted.app,{type="query",text="Camp"}); settle(deleted.app)
     equal(deleted.app:view().results.total,0)
+end)
+
+test("Deleting a shown waypoint removes only its marker while saved route intent survives",function()
+    local function markerFor(app,id)
+        for _,marker in ipairs(app:view().map.markers) do if marker.id==id then return marker end end
+    end
+    for _,explicit in ipairs({true,false}) do
+        local state=withRoads(world())
+        action(state.app,{type="addWaypoint",name="Temporary camp",point=point(35)});settle(state.app)
+        local id=state.app.waypoints[1].id
+        action(state.app,{type="query",text="Temporary camp"});settle(state.app)
+        action(state.app,{type="select",ids={id,"place:depot"}})
+        action(state.app,{type="showSelection",ids=explicit and {id,"place:depot"} or nil})
+        createPlan(state,{id});action(state.app,{type="savePlan",name="Retained camp route"})
+        action(state.app,{type="startTrip"});settle(state.app);action(state.app,{type="pauseTrip"});settle(state.app)
+        local route=assert(Json.encode(state.app.plan));local library=assert(Json.encode(state.app.library))
+        local trip=assert(Json.encode(state.app.execution))
+        assert(markerFor(state.app,id) and markerFor(state.app,"place:depot"))
+        action(state.app,{type="searchVisibility",visible=false})
+        action(state.app,{type="deleteWaypoint",id=id})
+        equal(markerFor(state.app,id),nil,"Delete removes shown markers before an old hidden query is refreshed")
+        settle(state.app)
+        equal(markerFor(state.app,id),nil);assert(markerFor(state.app,"place:depot"))
+        equal(assert(Json.encode(state.app.plan)),route);equal(assert(Json.encode(state.app.library)),library)
+        equal(assert(Json.encode(state.app.execution)),trip)
+        flush(state)
+        local restored=withRoads(world({io=state.io}))
+        equal(#restored.app.waypoints,0);equal(markerFor(restored.app,id),nil)
+        equal(restored.app.plan.stops[1].targetId,id);equal(restored.app.plan.stops[1].target.x,35)
+        equal(assert(Json.encode(restored.app.library)),library);equal(restored.app.execution.id,state.app.execution.id)
+    end
 end)
 
 test("Tags and pins annotate the canonical entity without creating a waypoint", function()
@@ -3594,6 +3650,107 @@ test("Location count incomplete empty preparation is uncached and cancellation c
     equal(#state.app:view().selection.details.rows,0);equal(#state.app._preparedOrder,0);equal(state.app._preparedRows["item:summary:joined"],nil)
     equal(state.app:view().selection.count,0)
     state.app:shutdown()
+end)
+
+test("prepared Show candidates survive cleared selection and profile erasure releases them",function()
+    for _,explicit in ipairs({false,true}) do
+        local state=summaryWorld()
+        local rows,details=summaryPrepare(state,{"item:summary:joined"},"shown-candidates")
+        action(state.app,{type="showSelection",ids=explicit and {"item:summary:joined"} or nil,
+            selectionContextToken=explicit and details.contextToken or nil})
+        local before=copy(state.app:view().map.markers)
+        assert(#before>1)
+        action(state.app,{type="clearSelection"})
+        action(state.app,{type="query",text="not-present-anywhere"});settle(state.app)
+        local markers=state.app:view().map.markers
+        equal(#markers,#before,"Show retains its prepared native location choices independently of live selection")
+        for i,marker in ipairs(markers) do
+            equal(marker.point.x,before[i].point.x);equal(marker.point.y,before[i].point.y)
+            equal(marker.point.z,before[i].point.z);equal(marker.locationId,before[i].locationId)
+        end
+        action(state.app,{type="forgetProfile",confirm=true});settle(state.app)
+        equal(#state.app:view().map.markers,0,"Erasure cannot retain shown private/source snapshots")
+        equal(state.app.shownSelection,nil)
+        equal(state.app._waypointIds,nil);equal(state.app._waypointIdsOwner,nil)
+        state.app:shutdown()
+    end
+end)
+
+test("deleted authored identities stay deleted while annotated external waypoints remain selectable",function()
+    local external=entity("external:waypoint","External camp",55,"placement");external.kind="waypoint"
+    external.claims[#external.claims+1]={id="annotation:"..external.id,sourceId="knoxatlas:private",
+        evidence="annotation",certainty="user_annotation",point=point(55)}
+    local state=world({records={external}})
+    action(state.app,{type="addWaypoint",id="custom:camp",name="Private camp",point=point(35)});settle(state.app)
+    action(state.app,{type="query",text=""});settle(state.app)
+    action(state.app,{type="select",ids={"custom:camp",external.id}})
+    action(state.app,{type="showSelection"})
+    action(state.app,{type="searchVisibility",visible=false});action(state.app,{type="deleteWaypoint",id="custom:camp"})
+    for _,settled in ipairs({false,true}) do
+        if settled then settle(state.app) end
+        action(state.app,{type="select",ids={"custom:camp",external.id}})
+        equal(state.app:selectionContains("custom:camp"),false);equal(state.app:selectionContains(external.id),true)
+        action(state.app,{type="showSelection",ids={"custom:camp",external.id}})
+        equal(#state.app.shownIds,1);equal(state.app.shownIds[1],external.id)
+        local found=false
+        for _,marker in ipairs(state.app:view().map.markers) do
+            assert(marker.id~="custom:camp");if marker.id==external.id then found=true end
+        end
+        assert(found,"External waypoint annotation must not imply authored ownership")
+    end
+end)
+
+local function markerFor(app,id)
+ for _,marker in ipairs(app:view().map.markers) do if marker.id==id then return marker end end
+end
+local function authored(state)
+ action(state.app,{type="addWaypoint",name="Temporary camp",point=point(35)});settle(state.app)
+ local id=state.app.waypoints[1].id
+ action(state.app,{type="query",text=""});settle(state.app)
+ return id
+end
+test("deleted waypoint cannot reappear from immediate or settled small select/Show",function()
+ local state=withRoads(world());local id=authored(state)
+ action(state.app,{type="select",ids={id,"place:depot"}});action(state.app,{type="showSelection"})
+ createPlan(state,{id});action(state.app,{type="savePlan",name="Frozen camp route"})
+ action(state.app,{type="startTrip"});settle(state.app);action(state.app,{type="pauseTrip"});settle(state.app)
+ local route=assert(Json.encode(state.app.plan));local trip=assert(Json.encode(state.app.execution));local library=assert(Json.encode(state.app.library))
+ action(state.app,{type="searchVisibility",visible=false});action(state.app,{type="deleteWaypoint",id=id})
+ for _,settled in ipairs({false,true}) do
+  if settled then settle(state.app) end
+  action(state.app,{type="select",ids={id}})
+  equal(state.app:selectionContains(id),false,"Stale authored result cannot be reselected")
+  action(state.app,{type="showSelection"});equal(markerFor(state.app,id),nil);assert(markerFor(state.app,"place:depot"))
+  action(state.app,{type="showSelection",ids={id,"place:depot"}});equal(markerFor(state.app,id),nil);assert(markerFor(state.app,"place:depot"))
+ end
+ equal(assert(Json.encode(state.app.plan)),route);equal(assert(Json.encode(state.app.execution)),trip);equal(assert(Json.encode(state.app.library)),library)
+ flush(state);local restored=withRoads(world({io=state.io}));equal(#restored.app.waypoints,0);equal(restored.app.plan.stops[1].target.x,35)
+end)
+test("large saved collection restores surviving items without deleted waypoint",function()
+ local records={};for i=1,101 do records[i]=entity("place:bulk-"..i,"Bulk destination "..i,10+i) end
+ local state=world({records=records});local id=authored(state)
+ action(state.app,{type="selectAll"});settle(state.app);equal(state.app:view().selection.count,103)
+ action(state.app,{type="saveCollection",name="All nearby supplies"});settle(state.app)
+ local ids=copy(state.app.collections[1].entityIds);equal(#ids,103)
+ local expected={};for i=1,101 do expected["place:bulk-"..i]=true end;expected[id]=true
+ local visits=0;for _,selectedId in ipairs(ids) do
+  if selectedId:match("^memory%-visit:") then visits=visits+1
+  else assert(expected[selectedId],"Unexpected fixture ID: "..selectedId);expected[selectedId]=nil end
+ end
+ equal(visits,1,"Telemetry adds exactly one visited-cell memory");for missing in pairs(expected) do error("Fixture record was not selected: "..missing) end
+ action(state.app,{type="searchVisibility",visible=false});action(state.app,{type="deleteWaypoint",id=id});action(state.app,{type="clearSelection"})
+ action(state.app,{type="select",ids=ids});settle(state.app)
+ equal(state.app:selectionContains(id),false);equal(state.app:view().selection.count,102)
+ action(state.app,{type="showSelection"});equal(markerFor(state.app,id),nil);equal(#state.app:view().map.markers,102)
+end)
+test("select-all cannot capture a deleted authored identity through its old snapshot",function()
+ local state=world();local id=authored(state)
+ action(state.app,{type="searchVisibility",visible=false})
+ action(state.app,{type="selectAll"});action(state.app,{type="deleteWaypoint",id=id});settle(state.app)
+ equal(state.app:selectionContains(id),false)
+ action(state.app,{type="clearSelection"});action(state.app,{type="selectAll"});settle(state.app)
+ equal(state.app:selectionContains(id),false)
+ action(state.app,{type="showSelection"});equal(markerFor(state.app,id),nil);assert(markerFor(state.app,"place:depot"))
 end)
 
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")

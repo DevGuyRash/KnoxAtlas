@@ -311,6 +311,22 @@ local function selectable(app,id,catalog,rows)
     return value
 end
 
+local function liveSelectionEntity(app,entity)
+    if not entity then return false end
+    if entity.kind~="waypoint" then return true end
+    for _,claim in ipairs(entity.claims or {}) do
+        if claim.id==entity.id..":annotation" and claim.sourceId=="knoxatlas:private"
+            and claim.evidence=="annotation" and claim.certainty=="user_annotation" then
+            if app._waypointIdsOwner~=app.waypoints or app._waypointIdsRevision~=app.waypointRevision then
+                local ids={};for _,waypoint in ipairs(app.waypoints) do ids[waypoint.id]=true end
+                app._waypointIds=ids;app._waypointIdsOwner=app.waypoints;app._waypointIdsRevision=app.waypointRevision
+            end
+            return app._waypointIds[entity.id]==true
+        end
+    end
+    return true
+end
+
 local function requiresApproach(entity)
     return entity~=nil and (entity.kind=="building" or entity.kind=="room" or entity.properties and entity.properties.approachRequired==true)
 end
@@ -676,6 +692,7 @@ function App:_queueIndex(validatedSources)
         self.scheduler:cancel("search");self.scheduler:cancel("query-page");self.scheduler:cancel("selection-details");self.scheduler:cancel("selection-prepare")
         self.queryEpoch=(self.queryEpoch or 0)+1;self.searchPending=false
         self.selectedContexts={};self.selectedRows={}
+        self.shownIds={};self.shownSelection=nil
         self.lastValidResults=nil; self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
         local safe=lanes.private.ready or {signature="policy-pending:"..policy,idSource=RecordIds.array({}),entitiesById={},postings={},coverage={partial=true},sources={}}
         if safe==self.catalog then
@@ -2171,7 +2188,7 @@ function App:publish()
     end
     local visibleIds={}
     for index=1,math.min(#self.shownIds,cap) do visibleIds[#visibleIds+1]=self.shownIds[index] end
-    if self.shownSelection then
+    if self.shownSelection and #self.shownIds==0 then
         local read=SelectionRefs.each(self.shownSelection,0,cap)
         while true do local id=read();if not id then break end;visibleIds[#visibleIds+1]=id end
     end
@@ -2180,7 +2197,11 @@ function App:publish()
     for id,annotation in pairs(self.annotations) do if annotation.pinned then visibleIds[#visibleIds+1]=id end end
     for _,id in ipairs(visibleIds) do
         if #map.markers>=cap then break end
-        local entity=self:_selectedEntity(id) or selectable(self,id)
+        local shownContext=self.shownSelection and SelectionRefs.context(self.shownSelection,id)
+        local entity
+        if shownContext then entity=selectable(self,id,shownContext._catalog,self.shownSelection.rows or {})
+        else entity=self:_selectedEntity(id) or selectable(self,id) end
+        if not liveSelectionEntity(self,entity) then entity=nil end
         local value=marker(entity,self:selectionContains(id),self.bridge)
         if value and not seen[value.id] then map.markers[#map.markers+1]=value; seen[value.id]=true end
         if entity and not value then
@@ -2327,10 +2348,11 @@ function App:_finishProfileErasure()
     self.memory=Memory.new(nil,self:_memoryOptions()); self.revisitModel=nil; self.travelModel=nil; self.execution=nil
     if self.travel then self.travel:reset() end
     if self.risk then self.risk:reset() end
+    self._waypointIds=nil;self._waypointIdsOwner=nil;self._waypointIdsRevision=nil
     self.waypoints={}; self.waypointRevision=self.waypointRevision+1; self.annotations={}; self.library={}; self.plan=nil; self.collections={}; self.searches={}
     self.savedQueryPreview=nil;self._savedQueryStaging=nil
     for id,record in pairs(self.recovery) do if record.store==self.storage or id:sub(1,7)=="import:" then self.recovery[id]=nil end end
-    self.sourceConfig={}; self.prefs.world={}; self.prefs.session={}; self.selected={};self.selectedContexts={};self.selectedRows={}; self.selectionOrder={};self.selectionRefs=SelectionRefs.new(); self.shownIds={}
+    self.sourceConfig={}; self.prefs.world={}; self.prefs.session={}; self.selected={};self.selectedContexts={};self.selectedRows={}; self.selectionOrder={};self.selectionRefs=SelectionRefs.new(); self.shownIds={};self.shownSelection=nil
     self.inspector=nil; self.inspectorLocation=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.reminders=nil; self.resultRowsById={}
     self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
     self.diagnosticMessages={}; self.travelDiagnostics=nil; self.motionScale=nil
@@ -2585,6 +2607,7 @@ function App:dispatch(action)
                     if entity then context={_catalog=Catalog.project(catalog),_direct=true,_directRow=row,_policy=self.catalogLanes and self.catalogLanes.policy} end
                 end
             end
+            if context and not liveSelectionEntity(self,row and row.entity or Catalog.resolve(context._catalog,id)) then context=nil;row=nil end
             if self.pendingSelection then self.pendingSelection.overrides[id]={selected=action.selected~=false,context=context,row=row} end
             if action.selected==false then
                 SelectionRefs.remove(refs,id);self.selectedRows[id]=nil
@@ -2623,10 +2646,19 @@ function App:dispatch(action)
         self.scheduler:submit(Scheduler.job("selection",1,catalog.signature,function(pulse)
             local refs=SelectionRefs.clone(original,pulse)
             local builder=RecordIds.builder(catalog.idSource,pulse)
+            local staleWaypoints={}
+            local private=catalog._partitions and catalog._partitions["knoxatlas:private"]
+            for _,record in ipairs(private and private.records or {}) do
+                if not liveSelectionEntity(self,record) then staleWaypoints[record.id]=true end
+                pulse()
+            end
             for index=1,ids.count do
                 local id=RecordIds.at(ids,index)
                 if action.selected==false then SelectionRefs.remove(refs,id)
-                elseif not SelectionRefs.contains(refs,id) and Catalog.has(catalog,id) then builder.add(Catalog.indexOf(catalog,id),id) end
+                elseif not SelectionRefs.contains(refs,id) and Catalog.has(catalog,id)
+                    and not staleWaypoints[id] then
+                    builder.add(Catalog.indexOf(catalog,id),id)
+                end
                 pulse()
             end
             SelectionRefs.append(refs,builder.finish(),context)
@@ -2647,9 +2679,35 @@ function App:dispatch(action)
             self:_selectionPreview();self.selectionSnapshot=snapshot;self:publish()
         end)
     elseif kind=="showSelection" then
+        self:_checkSelectionDetails()
+        local shown=action.ids and SelectionRefs.new() or SelectionRefs.clone(selectionRefs(self))
+        local shownIds={}
+        shown.rows={}
         if action.ids then
-            self.shownIds=copy(action.ids);self.shownSelection=nil
-        else self.shownSelection=SelectionRefs.clone(selectionRefs(self));self.shownIds={} end
+            local fallback={_catalog=Catalog.project(self.catalog),_policy=self.catalogLanes and self.catalogLanes.policy}
+            for _,id in ipairs(action.ids) do
+                local prepared=self._preparedRows and self._preparedRows[id]
+                local context=self:_selectedContext(id) or prepared and prepared.context
+                    or Query.contains(self.results,id) and Query.context(self.results) or fallback
+                if context._policy and context._policy~=(self.catalogLanes and self.catalogLanes.policy) then return false,"The selected source policy changed. Prepare the selected locations again." end
+                if not SelectionRefs.contains(shown,id) and liveSelectionEntity(self,Catalog.resolve(context._catalog,id)) then
+                    shownIds[#shownIds+1]=id
+                    SelectionRefs.append(shown,RecordIds.array({id}),context)
+                    shown.rows[id]=self.selectedRows[id] or prepared and prepared.context==context and prepared.row
+                        or context==Query.context(self.results) and self.resultRowsById[id] or context._directRow
+                end
+            end
+        else
+            for _,part in ipairs(shown.parts) do
+                if part.context._policy and part.context._policy~=(self.catalogLanes and self.catalogLanes.policy) then return false,"The selected source policy changed. Prepare the selected locations again." end
+            end
+            for id,row in pairs(self.selectedRows) do if SelectionRefs.contains(shown,id) then shown.rows[id]=row end end
+            for _,part in ipairs(shown.parts) do
+                local row=part.context._directRow
+                if row then shown.rows[row.id]=row end
+            end
+        end
+        self.shownIds=shownIds;self.shownSelection=shown
     elseif kind=="saveCollection" then
         if type(action.name)~="string" or action.name=="" or #action.name>256 then return false,"Enter a collection name" end
         local refs=selectionRefs(self)
@@ -2730,7 +2788,13 @@ function App:dispatch(action)
         self.annotations[action.id]=nil; self.dirtyKinds.annotations=true
         if self.pendingSelection then self.pendingSelection.overrides[action.id]={selected=false}
         else self.selectionEpoch=(self.selectionEpoch or 0)+1 end
-        SelectionRefs.remove(selectionRefs(self),action.id);self.selectedRows[action.id]=nil;self:_selectionPreview(); self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
+        SelectionRefs.remove(selectionRefs(self),action.id);self.selectedRows[action.id]=nil
+        if self.shownSelection then
+            SelectionRefs.remove(self.shownSelection,action.id)
+            if self.shownSelection.rows then self.shownSelection.rows[action.id]=nil end
+        end
+        for i=#self.shownIds,1,-1 do if self.shownIds[i]==action.id then table.remove(self.shownIds,i) end end
+        self:_selectionPreview(); self.dirtyKinds.waypoints=true; self:_privatePartitions(true); self:_queueIndex()
     elseif kind=="createPlan" or kind=="addToPlan" then
         if kind=="createPlan" and self.planDirty and not action.discardDraft then return false,"Save, discard or cancel the unsaved draft before creating a new route" end
         local targets={}
