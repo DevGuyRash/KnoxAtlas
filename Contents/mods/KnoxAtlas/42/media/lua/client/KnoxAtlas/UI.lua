@@ -301,6 +301,15 @@ local function guidanceContent(owner,view,width)
         for _,line in ipairs(lines(value,width,rowFont)) do rows[#rows+1]={text=line,font=rowFont,color=color,y=y}; y=y+height end
         y=y+gap
     end
+    if view.bearing then
+        local b=view.bearing
+        append(label("Bearing only").." | "..clean(b.name),font,C.text,6)
+        append(b.distanceTiles and string.format("%.1f",b.distanceTiles).." "..label("straight-line tiles") or label("Distance unavailable"),UIFont.Large,C.accent,8)
+        append((b.direction and b.direction.." "..string.format("%.0f",b.degrees).." "..label("degrees") or label(b.distanceTiles==0 and "Same horizontal position" or "Direction unavailable")).." | "..label("Target floor").." "..tostring(b.floor),UIFont.Small,C.text,4)
+        append(label(b.warning),UIFont.Small,C.muted,4)
+        append(values(view)["navigation.follow"]=="browse" and label("Browse. Recenter to follow.") or label("Follow"),UIFont.Small,C.muted,2)
+        return rows,y,label("Bearing only")
+    end
     append(text,font,C.text,6)
     append(distance(view,maneuver.distanceTiles or g.finalGuidance and g.finalGuidance.distanceTiles),UIFont.Large,C.accent,8)
     append((values(view)["navigation.follow"]=="browse" and label("Browse. Recenter to follow.") or label("Follow")).." | "..tostring(owner.tripArrived or 0).."/"..tostring(owner.tripTotal or 0).." "..label("arrived"),UIFont.Small,C.muted,4)
@@ -615,6 +624,7 @@ function Workspace:closeSheet()
     end
 end
 function Workspace:setActive(active)
+    if not active and self.app:view().bearing then self.app:dispatch({type="stopBearing"}) end
     self.active=active; self:setVisible(active)
     local state=attached[self.map]
     if state then
@@ -899,7 +909,7 @@ function Workspace:createChildren()
     self.guidance.prerender=function(panel) self:drawGuidance(panel) end
     self.guidanceButtons={
         button(self.guidance,"Recenter",10,76,98,function() self:send({type="recenter"}); self:recenter() end),
-        button(self.guidance,"Pause",114,76,84,function() self:send({type="pauseTrip"}) end),
+        button(self.guidance,"Pause",114,76,84,function() self:send({type=self.app:view().bearing and "stopBearing" or "pauseTrip"}) end),
         button(self.guidance,"Mute",204,76,84,function() local v=values(self.app:view()); self:send({type="setSetting",key="navigation.sound",value=not v["navigation.sound"],scope="session"}) end),
         button(self.guidance,"View",294,76,110,function() self:showNavigation() end)
     }
@@ -1489,7 +1499,7 @@ end
 
 function Workspace:prepareLocations(kind,ids)
     self.locationViewRequest=nil;self.locationViewSheet=nil
-    if kind=="viewLocation" and (not ids or #ids~=1) then self.status=label("Choose one result to view on the map.");return false end
+    if (kind=="viewLocation" or kind=="startBearing") and (not ids or #ids~=1) then self.status=label("Choose one result to view on the map.");return false end
     local view=self.app:view(); local selection=view.selection or {}
     local count=ids and #ids or selection.count or 0
     if count==0 then self.status=label("Select at least one result.");return false end
@@ -1500,7 +1510,7 @@ function Workspace:prepareLocations(kind,ids)
     local explicit
     if ids then explicit={};for index,id in ipairs(ids) do explicit[index]=id end end
     return self:requestLocationBatch({kind=kind,ids=explicit,count=count,selectionToken=not ids and selection.token or nil,
-        cursor=1,resolve=route or kind=="waypoint" or kind=="viewLocation",rows={},preparedIds={}})
+        cursor=1,resolve=route or kind=="waypoint" or kind=="viewLocation" or kind=="startBearing",rows={},preparedIds={}})
 end
 
 function Workspace:selectionDetails(view)
@@ -1529,10 +1539,15 @@ function Workspace:selectionDetails(view)
         for _,row in ipairs(rows) do preparation.rows[#preparation.rows+1]=row; preparation.preparedIds[#preparation.preparedIds+1]=row.id end
         preparation.cursor=preparation.cursor+#preparation.batchIds
         if preparation.cursor<=preparation.count then return self:requestLocationBatch(preparation) end
-        if preparation.kind=="viewLocation" then self.locationViewRequest=preparation end
+        if preparation.kind=="viewLocation" or preparation.kind=="startBearing" then self.locationViewRequest=preparation end
         local result=self:resolveLocations(preparation.rows,function(locations)
-            if preparation.kind=="viewLocation" then
+            if preparation.kind=="viewLocation" or preparation.kind=="startBearing" then
                 if self.locationViewRequest~=preparation then return false end
+                if preparation.kind=="startBearing" then
+                    local location=locations[1]
+                    if not self:send({type="startBearing",id=location.id,point=location.target,locationId=location.locationId,selectionContextToken=preparation.contextToken}) then return false end
+                    self.locationViewRequest=nil;self.locationViewSheet=nil;self:closeSheet();return true
+                end
                 return self:viewLocation(locations[1],preparation.contextToken)
             end
             if preparation.kind=="createPlan" then self:routeForm(preparation.preparedIds,locations,preparation.contextToken,preparation.selectionToken)
@@ -2408,6 +2423,7 @@ function Workspace:inspectorActions()
         {id="route",name=label("Route to this result"),subtitle=label("Choose origin and objective")},
         {id="select",name=label("Select this result"),subtitle=label("Keep it in the selection tray")},
         {id="show",name=label("Show on map"),subtitle=label("Keep guidance stopped")},
+        {id="startBearing",name=label("Follow bearing (not a route)"),subtitle=label("Straight-line direction to a chosen location; access unknown")},
         {id="viewLocation",name=label("View location on map"),subtitle=label("Choose a location and browse there without changing the trip")},
         {id="waypoint",name=label("Save waypoint here"),subtitle=label("Private annotation")}}
     if p.memoryId then
@@ -2421,6 +2437,7 @@ function Workspace:inspectorActions()
         elseif row.id=="route" then self:createRoute({item.id})
         elseif row.id=="select" then self:send({type="select",ids={item.id},selected=true}); self:closeSheet()
         elseif row.id=="show" then self:prepareLocations("showSelection",{item.id})
+        elseif row.id=="startBearing" then self:prepareLocations("startBearing",{item.id})
         elseif row.id=="viewLocation" then self:prepareLocations("viewLocation",{item.id})
         elseif row.id=="waypoint" then self:prepareLocations("waypoint",{item.id})
         elseif row.id=="complete" then self:send({type="manualMemoryComplete",memoryId=p.memoryId,complete=not p.manualComplete}); self:closeSheet()
@@ -2504,6 +2521,8 @@ function Workspace:showTravelProposals()
 end
 
 function Workspace:showNavigation()
+    local bearing=self.app:view().bearing
+    if bearing then return self:form("Bearing only",{},{{label="Stop bearing",run=function() return self:send({type="stopBearing"}) end},{label="Close",run=function() end}},clean(bearing.name).."\n"..label(bearing.warning).."\n"..label("Target floor").." "..tostring(bearing.floor).."\n"..label("Stopping does not resume a paused trip.")) end
     local view=self.app:view(); local g=view.guidance or {}; local e=view.execution or {}
     local linesText=label("Trip status").." "..clean(e.status or g.status or "No active trip").."\n"..label("Remaining distance").." "..distance(view,g.remainingDistanceTiles).."\n"..
         clean(g.warning).."\n"..label("Arrival does not confirm that an inspection or acquisition objective is complete.")
@@ -2561,7 +2580,7 @@ function Workspace:drawGuidance(panel)
         target:drawText(row.text,body and 6 or 14,row.y+(body and 0 or 4),color[1],color[2],color[3],1,row.font)
     end
     if body then body:clearStencilRect() end
-    local bearing=g.relativeBearingDegrees
+    local bearing=not view.bearing and g.relativeBearingDegrees
     if bearing then
         local orientation=values(view)["map.orientation"]
         local angle=math.rad(bearing+((orientation=="north" or orientation=="isometric") and (g.headingDegrees or 0)+90 or 0))
@@ -2780,7 +2799,7 @@ function Workspace:sync()
             local approachConflict=false
             for _,conflict in ipairs(calculation.conflicts or {}) do if conflict.code=="approach_required" and conflict.stopId==stop.id then approachConflict=true end end
             if approachConflict or stop.approachRequired and stop.approachReviewed~=true then row.subtitle=row.subtitle.." | "..label("Approach needs review") end
-            if (execution.reached or {})[stop.id] then row.subtitle=row.subtitle.." | "..label("Arrived") end
+            if (execution and execution.reached or {})[stop.id] then row.subtitle=row.subtitle.." | "..label("Arrived") end
             if (execution.skipped or {})[stop.id] then row.subtitle=row.subtitle.." | "..label("Skipped") end
             if (execution.objectives or {})[stop.id] then row.subtitle=row.subtitle.." | "..label("Objective confirmed") end
         end
@@ -2872,7 +2891,7 @@ function Workspace:sync()
             self.rightLines=lines(summary.."\n"..label("Actions opens full evidence and memory details."),self.right.width-28)
         else self.rightLines=lines(label("Choose a result to inspect its evidence. A definition can be searched even when no location is known."),self.right.width-28) end
     end
-    local showGuidance=currentMode=="navigate" or view.execution and view.execution.status=="active" and values(view)["navigation.compact"]~=false
+    local showGuidance=view.bearing~=nil or currentMode=="navigate" or view.execution and view.execution.status=="active" and values(view)["navigation.compact"]~=false
     local toolActive=self.map.symbolsUI and self.map.symbolsUI.currentTool
     self.guidance:setVisible(not toolActive and showGuidance==true)
     self.left:setVisible(not toolActive and currentMode~="navigate" and not self.resultsCollapsed)
@@ -2880,7 +2899,8 @@ function Workspace:sync()
     self.tray:setVisible(not toolActive and (currentMode~="navigate" or (selecting.count or 0)>0))
     layoutGuidance(self,self.guidance,self.guidanceButtons,view,math.max(1,self.height-140-self.header.y-self.header.height-8))
     self.guidance:setY(self.height-140-self.guidance.height)
-    self.muteButton:setEnable((view.capabilities or {}).guidanceSound==true)
+    self.guidanceButtons[2]:setTitle(label(view.bearing and "Stop bearing" or "Pause"))
+    self.muteButton:setEnable(not view.bearing and (view.capabilities or {}).guidanceSound==true)
     self.muteButton:setTitle(label(values(view)["navigation.sound"] and "Mute" or "Unmute"))
     if not (view.capabilities or {}).guidanceSound then self.muteButton.tooltip=label("No verified native guidance sound is available.") end
     if view.preview then
@@ -3040,7 +3060,7 @@ local function updateNavigation(state,view)
     if not work or not work.active or not map:isReallyVisible() or not map.mapAPI then return end
     local navigation=navigationState(state)
     local prefs=values(view); local now=getTimestampMs()
-    local active=view.execution and view.execution.status=="active"
+    local active=view.bearing or view.execution and view.execution.status=="active"
     local nativeTool=map.symbolsUI and map.symbolsUI.currentTool
     if not active then
         if navigation.zoomApplied and navigation.zoomBase then map.mapAPI:setZoom(navigation.zoomBase) end
@@ -3060,7 +3080,7 @@ local function updateNavigation(state,view)
     if position and (not navigation.centerAt or now-navigation.centerAt>=100) then
         map.mapAPI:centerOn(position.x,position.y); navigation.centerAt=now
     end
-    if prefs["navigation.autoZoom"]==false then
+    if view.bearing or prefs["navigation.autoZoom"]==false then
         if navigation.zoomApplied and navigation.zoomBase then map.mapAPI:setZoom(navigation.zoomBase) end
         navigation.zoomApplied=false; navigation.zoomPhase=nil; return
     end
@@ -3304,7 +3324,7 @@ function UI.attach(map,app)
         if not state.enabled then return end
         state.enabled=false; restorePresentation(state)
         state.shaping=nil
-        if state.workspace then state.workspace.active=false end
+        if state.workspace then state.workspace.active=false;if state.app:view().bearing then state.app:dispatch({type="stopBearing"}) end end
         for _,binding in ipairs(state.controlWrappers or {}) do if binding.control.onclick==binding.wrapper then binding.control.onclick=binding.original end end
         for name,wrapper in pairs(state.wrappers) do if map[name]==wrapper then map[name]=state.originals[name] end end
         if state.workspace then state.workspace:releaseFocus(); map:removeChild(state.workspace) end
@@ -3552,7 +3572,7 @@ function UI.update(app)
     if compact then
         local execution=view.execution
         local fullMap=ISWorldMap_instance
-        local visible=values(view)["navigation.compact"]~=false and execution and (execution.status=="active" or execution.status=="paused")
+        local visible=values(view)["navigation.compact"]~=false and (view.bearing~=nil or execution and (execution.status=="active" or execution.status=="paused"))
             and not (fullMap and fullMap.playerNum==player and fullMap:isReallyVisible())
         compact.panel:setVisible(visible==true)
         if visible then
@@ -3563,7 +3583,8 @@ function UI.update(app)
             compact.panel:setWidth(width); layoutGuidance(compact,compact.panel,compact.buttons,view,getPlayerScreenHeight(player)-24)
             compact.panel:setX(getPlayerScreenLeft(player)+(getPlayerScreenWidth(player)-width)/2)
             compact.panel:setY(getPlayerScreenTop(player)+12)
-            local sound=(view.capabilities or {}).guidanceSound==true
+            compact.buttons[2]:setTitle(label(view.bearing and "Stop bearing" or "Pause"))
+            local sound=not view.bearing and (view.capabilities or {}).guidanceSound==true
             compact.mute:setEnable(sound)
             compact.mute:setTitle(label(values(view)["navigation.sound"] and "Mute" or "Unmute"))
             if not sound then compact.mute.tooltip=label("No verified native guidance sound is available.") end
@@ -3617,7 +3638,7 @@ function UI.install(app)
     end
     compact.buttons={
         button(compact.panel,"Recenter",10,154,98,recenter),
-        button(compact.panel,"Pause",114,154,84,function() app:dispatch({type="pauseTrip"}) end),
+        button(compact.panel,"Pause",114,154,84,function() app:dispatch({type=app:view().bearing and "stopBearing" or "pauseTrip"}) end),
         button(compact.panel,"Mute",204,154,84,function() app:dispatch({type="setSetting",key="navigation.sound",value=not values(app:view())["navigation.sound"],scope="session"}) end),
         button(compact.panel,"Atlas",294,154,110,function() if UI.open(app) then app:dispatch({type="setMode",mode="Navigate"}) end end)
     }
@@ -3635,14 +3656,14 @@ function UI.install(app)
             else UI.open(app) end
             return
         end
-        if app:view().execution then
+        if app:view().bearing or app:view().execution then
             if matches("controls.recenter") then recenter(); return
-            elseif matches("controls.stop") then app:dispatch({type="pauseTrip"}); return end
+            elseif matches("controls.stop") then app:dispatch({type=app:view().bearing and "stopBearing" or "pauseTrip"}); return end
         end
         if not work or not work.active or not map:isVisible() then return end
         if matches("controls.search") then work.search:focus()
         elseif matches("controls.recenter") then work:send({type="recenter"}); work:recenter()
-        elseif matches("controls.stop") then work:send({type="pauseTrip"})
+        elseif matches("controls.stop") then work:send({type=app:view().bearing and "stopBearing" or "pauseTrip"})
         elseif matches("controls.mark") then work:waypoint() end
     end
     Events.OnKeyPressed.Add(state.key)
@@ -3656,6 +3677,7 @@ function UI.install(app)
     end
     state.detach=function()
         if installs[app]~=state then return end
+        if app:view().bearing then app:dispatch({type="stopBearing"}) end
         Events.OnKeyPressed.Remove(state.key)
         compact.panel:removeFromUIManager()
         if compact.panel.onKeyRelease==keyRelease then compact.panel.onKeyRelease=ownKeyRelease end

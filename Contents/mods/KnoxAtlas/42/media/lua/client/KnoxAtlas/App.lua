@@ -7,6 +7,7 @@ local Query=require "KnoxAtlas/Query"
 local Candidates=require "KnoxAtlas/LocationCandidates"
 local Routing=require "KnoxAtlas/Routing"
 local Navigation=require "KnoxAtlas/Navigation"
+local Bearing=require "KnoxAtlas/Bearing"
 local Memory=require "KnoxAtlas/Memory"
 local Learning=require "KnoxAtlas/Learning"
 local TravelTracker=require "KnoxAtlas/TravelTracker"
@@ -322,6 +323,19 @@ local function liveSelectionEntity(app,entity)
                 app._waypointIds=ids;app._waypointIdsOwner=app.waypoints;app._waypointIdsRevision=app.waypointRevision
             end
             return app._waypointIds[entity.id]==true
+        end
+    end
+    return true
+end
+
+local function liveBearingEntity(app,entity)
+    if not liveSelectionEntity(app,entity) then return false end
+    for _,claim in ipairs(entity.claims or {}) do
+        if claim.sourceId=="knoxatlas:private-memory" then
+            local id=entity.properties and entity.properties.memoryId
+            local state=app.memory and app.memory.state
+            local record=state and (state.containers[id] or state.tombstones[id] or state.visits[id])
+            return record~=nil and not record.excluded and not record.quarantined
         end
     end
     return true
@@ -2010,6 +2024,7 @@ function App:tick()
         local previous=self.telemetry
         self.telemetry=self.bridge:telemetry()
         if self.telemetry and self.telemetry.position then
+            self.bearingPositionMap=self.telemetry.position.mapId or self.scope.maps
             self.telemetry.position.mapId=self.scope.maps
             self.telemetry.inVehicle=self.telemetry.vehicle~=nil
             self.telemetry.vehicleId=self.telemetry.vehicle and self.telemetry.vehicle.id
@@ -2062,7 +2077,7 @@ function App:tick()
             end
             if reason and not self.reroutePending then self.reroutePending=true; self:calculate({kind="remaining"},false); self.reroutePending=false end
         end
-        if not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed and self.travel and self.telemetry and self.settings["privacy.learning"] then
+        if not self.bearing and not self.profileNeedsReview and not self.erasingProfile and not self.purgeFailed and self.travel and self.telemetry and self.settings["privacy.learning"] then
             local match=self.execution and self.execution.match
             local road=match and self.graph and self.graph.roadsById[match.roadId]
             local properties=road and road.properties or {}
@@ -2186,6 +2201,11 @@ function App:_visibleRoads(rect,cap)
 end
 
 function App:publish()
+    local bearing=self.bearing
+    if bearing and (bearing.scopeId~=self.scope.id or bearing.point.mapId~=self.scope.maps or bearing.policy~=(self.catalogLanes and self.catalogLanes.policy)
+        or self.profileNeedsReview or self.erasingProfile or self.purgeFailed
+        or self.execution and self.execution.status=="active" or not liveBearingEntity(self,bearing.entity)
+        or self.settings["map.reveal"]~="full" and not bearing.marker.explored and not self.bridge:isExplored(bearing.point)) then self.bearing=nil end
     for _,key in ipairs({"route-calculate","route-preview"}) do
         local request=self.routeRequests and self.routeRequests[key]
         if request and request.phase=="departure" and not self:_departureCurrent(request) then self:_discardRouteRequest(request) end
@@ -2233,6 +2253,10 @@ function App:publish()
         floor=self.telemetry and self.telemetry.position and self.telemetry.position.z or 0,restrictions={}}
     if map.position then map.position.heading=self.telemetry.headingDegrees end
     local seen={}
+    if self.bearing then
+        local value=copy(self.bearing.marker);value.id="knoxatlas:bearing";value.label=self.bearing.name.." (bearing, not a route)"
+        map.markers[#map.markers+1]=value;seen[value.id]=true
+    end
     local cap=self.settings["search.markerCap"] or 500
     local focused=self.shownSelection and self.shownSelection.locations and self.shownIds[1]
     if focused and not self.shownSelection.locations[focused] then focused=nil end
@@ -2356,7 +2380,7 @@ function App:publish()
         selection={entityIds=ids,entityIdsComplete=selectionCount<=#ids,count=selectionCount,token=self:_selectionToken(),hiddenCount=hidden,hiddenCountPending=self.hiddenSelectionPending,querySnapshot=self.selectionSnapshot,details=self.selectionDetails},
         inspector=self.inspector,plan=plan,departure=self:_departureView(self.routeRequests and self.routeRequests["route-calculate"]),
         previewDeparture=self:_departureView(self.routeRequests and self.routeRequests["route-preview"]),library=self.library,waypoints=self.waypoints,preview=self.preview,execution=self.execution,
-        guidance=guidance,memory={summary=self.memory:summary(),records=self.partitions.memory.records,rows=results.rows,
+        bearing=self.bearing and Bearing.describe(self.bearing,self.telemetry and self.telemetry.position,self.bearingPositionMap),guidance=guidance,memory={summary=self.memory:summary(),records=self.partitions.memory.records,rows=results.rows,
             page=results.page,pageSize=results.pageSize,pageCount=results.pageCount,pagePending=results.pagePending,reminders=self.reminders,reminderList=self.reminderList},
         settings={values=self.settings,origins=self.settingOrigins,errors=self.settingErrors,schema=Settings.schema},sources=sources,
         capabilities=self.bridge:capabilities(),diagnostics={messages=self.diagnosticMessages,jobs=self.scheduler:status(),
@@ -2410,7 +2434,7 @@ function App:_finishProfileErasure()
     for id,record in pairs(self.recovery) do if record.store==self.storage or id:sub(1,7)=="import:" then self.recovery[id]=nil end end
     self.sourceConfig={}; self.prefs.world={}; self.prefs.session={}; self.selected={};self.selectedContexts={};self.selectedRows={}; self.selectionOrder={};self.selectionRefs=SelectionRefs.new(); self.shownIds={};self.shownSelection=nil
     self.reminderList=nil;self.scheduler:cancel("reminder-list")
-    self.inspector=nil; self.inspectorLocation=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.reminders=nil; self.resultRowsById={}
+    self.inspector=nil; self.inspectorLocation=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.bearing=nil; self.reminders=nil; self.resultRowsById={}
     self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
     self.diagnosticMessages={}; self.travelDiagnostics=nil; self.motionScale=nil
     self.queryText=""; self.queryScope=nil; self.queryAst=nil; self.queryError=nil; self.searchPending=false; self.lastValidResults=nil
@@ -2810,16 +2834,23 @@ function App:dispatch(action)
             self.pendingSelection=nil;self.selectionRefs=refs;self.selected={};self.selectedContexts={}
             self:_selectionPreview();self.selectionSnapshot=snapshot;self:publish()
         end)
-    elseif kind=="viewLocation" then
+    elseif kind=="stopBearing" then
+        self.bearing=nil
+    elseif kind=="viewLocation" or kind=="startBearing" then
         if not action.selectionContextToken then return false,"Prepare this location before viewing it on the map." end
         local prepared=self._preparedRows and self._preparedRows[action.id]
         local row=prepared and prepared.row
         local point=action.point
         if not row or type(point)~="table" then return false,"The prepared location is unavailable. Prepare it again." end
+        if kind=="startBearing" then
+            local request=self.routeRequests and self.routeRequests["route-calculate"]
+            if self.pendingTrip or self.execution and self.execution.status=="active" or request and (request.startTrip or request.tripAction) then return false,"Pause the trip first, then choose Follow bearing again." end
+            if self.profileNeedsReview or not liveBearingEntity(self,row.entity) or not Bearing.valid(point,self.scope.maps) then return false,"A known location and floor in the current profile and map are required." end
+        end
         if point.mapId~=self.scope.maps then return false,"This location does not belong to the current map." end
         local floor=self.settings["map.floor"]=="selected" and self.settings["map.selectedFloor"] or self.telemetry and self.telemetry.position and self.telemetry.position.z
-        if point.z==nil or floor==nil then return false,"The location or displayed floor is unknown. A safe map view is unavailable." end
-        if point.z~=floor then return false,"In Map settings, set Floor behavior to selected and choose the matching Atlas selected floor. The floor has not changed." end
+        if kind=="viewLocation" and (point.z==nil or floor==nil) then return false,"The location or displayed floor is unknown. A safe map view is unavailable." end
+        if kind=="viewLocation" and point.z~=floor then return false,"In Map settings, set Floor behavior to selected and choose the matching Atlas selected floor. The floor has not changed." end
         local chosen
         local function same(p) return p and p.x==point.x and p.y==point.y and p.z==point.z and p.mapId==point.mapId end
         for _,candidate in Candidates.iter(row.locationCandidates or {}) do
@@ -2833,6 +2864,13 @@ function App:dispatch(action)
         value.point=copy(point);value.locationId=action.locationId
         if chosen.possible then value.evidence="possible_source";value.label=(row.name or row.id).." (possible source)" end
         if self.settings["map.reveal"]~="full" and not value.explored then return false,"This location is hidden by the current exploration policy." end
+        if kind=="startBearing" then
+            self.bearing={id=action.id,name=value.label,point=copy(point),marker=value,scopeId=self.scope.id,
+                policy=self.catalogLanes and self.catalogLanes.policy,entity=row.entity}
+            self.mode="Navigate"
+            self.prefs.session["navigation.follow"]="follow";self.settings["navigation.follow"]="follow"
+            self:publish();return true
+        end
         local ok,failure=self:dispatch({type="showSelection",ids={action.id},selectionContextToken=action.selectionContextToken})
         if not ok then return false,failure end
         self.shownSelection.locations={[action.id]=value}
@@ -3289,12 +3327,12 @@ function App:dispatch(action)
         if mode=="selected" then mode="fromStop" end
         local departureRequest=self.routeRequests and self.routeRequests["route-calculate"]
         if departureRequest and departureRequest.phase=="departure" and self:_departureCurrent(departureRequest) then
-            departureRequest.startTrip=copy(action); self.status="Choose a departure road to continue the requested trip."; self:publish(); return true
+            departureRequest.startTrip=copy(action); self.bearing=nil; self.status="Choose a departure road to continue the requested trip."; self:publish(); return true
         end
         if not self.calculation or not self.graph or self.graphBuild or self.roadLoadPending or self.roadInputs~=self.roadGeometrySignature then
             local queued,reason=self:calculate(nil,false)
             if not queued then return false,reason end
-            self.routeRequests["route-calculate"].startTrip=copy(action)
+            self.routeRequests["route-calculate"].startTrip=copy(action);self.bearing=nil
             self.status="Trip requested; waiting for the route calculation"
             self:publish(); return true
         end
@@ -3309,6 +3347,7 @@ function App:dispatch(action)
         if not queued then self.pendingTrip=nil; return false,reason end
         local request=self.routeRequests and self.routeRequests["route-calculate"]
         if request then request.tripAction=copy(action) end
+        self.bearing=nil
     elseif kind=="pauseTrip" then
         self.pendingTrip=nil
         local request=self.routeRequests and self.routeRequests["route-calculate"]
@@ -3458,6 +3497,7 @@ function App:dispatch(action)
         if accepted then self.dirtyKinds.memory=true; self:_privatePartitions(); self:_queueIndex() end
     elseif kind=="excludeMemory" then
         accepted,error=self.memory:exclude(action.memoryId,action.excluded~=false)
+        if accepted and self.bearing and self.bearing.entity and (self.bearing.entity.properties or {}).memoryId==action.memoryId then self.bearing=nil end
         if accepted then self.dirtyKinds.memory=true; self:_privatePartitions(); self:_queueIndex() end
     elseif kind=="navigateBrowse" or kind=="recenter" then
         self.prefs.session["navigation.follow"]=kind=="recenter" and "follow" or "browse"
@@ -3703,11 +3743,15 @@ function App:dispatch(action)
             self.comparison[#self.comparison+1]={id=entity.id,name=entity.name,kind=entity.kind,properties=copy(entity.properties),claims=copy(entity.claims)}
         end
     else return false,"Unknown Atlas action "..kind end
-    if accepted then self:publish() end
+    if accepted then
+        if kind=="setSource" or kind=="purgePublic" then self.bearing=nil end
+        self:publish()
+    end
     return accepted,error
 end
 
 function App:shutdown()
+    self.bearing=nil
     if not self.running then return end
     for _,entry in ipairs(self.scheduler:status().queued) do
         if entry.key:sub(1,8)~="persist:" and entry.key~="private-purge" then self.scheduler:cancel(entry.key) end

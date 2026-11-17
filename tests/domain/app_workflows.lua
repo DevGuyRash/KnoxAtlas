@@ -4003,6 +4003,77 @@ test("Nearby item search prepares only local witnesses beyond the global candida
  local current=preparedRow(state.app,"item:Hammer");equal(Candidates.at(current.locationCandidates,1).locationId,"room:0001")
  state.app:shutdown()
 end)
+local function bearingAction(app,id)
+ local row=preparedRow(app,id)
+ local candidate=Candidates.at(row.locationCandidates,1)
+ return {type="startBearing",id=id,point=copy(candidate and candidate.point or row.point),locationId=candidate and candidate.locationId or id,selectionContextToken=app:view().selection.details.contextToken}
+end
+
+test("standalone bearing needs no graph and never fabricates route progress",function()
+ local bridge=bridgeFixture();function bridge:mapJob() return completedJob("no-roads",{roads={},roadsById={},coverage={state="empty"}}) end
+ local state=world({bridge=bridge})
+ action(state.app,{type="query",text='id = "place:clinic"'});settle(state.app)
+ equal(state.app:view().results.total,1)
+ local request=bearingAction(state.app,"place:clinic")
+ action(state.app,request)
+ local samples=0;state.app.travel.sample=function() samples=samples+1;error("bearing must not feed travel learning") end
+ local b=state.app:view().bearing;equal(b.distanceTiles,80);equal(b.direction,"E");equal(b.floor,0)
+ equal(state.app.execution,nil);equal(state.app.plan,nil);equal(b.expectedDrivingSeconds,nil);equal(b.arrived,nil)
+ state.bridge.position=point(80);settle(state.app)
+ equal(samples,0)
+ b=state.app:view().bearing;equal(b.distanceTiles,0);equal(b.direction,nil);equal(state.app.execution,nil)
+ action(state.app,{type="navigateBrowse"});assert(state.app:view().bearing)
+ action(state.app,{type="recenter"});assert(state.app:view().bearing)
+ action(state.app,{type="stopBearing"});equal(state.app:view().bearing,nil)
+ state.app:shutdown()
+end)
+
+test("bearing refuses active or pending trips and preserves paused intent",function()
+ local state=withRoads(world());createPlan(state,{"place:clinic"})
+ action(state.app,{type="startTrip"});settle(state.app)
+ local request=bearingAction(state.app,"place:clinic")
+ assert(rejected(state.app,request):find("Pause",1,true));equal(state.app:view().bearing,nil)
+ action(state.app,{type="pauseTrip"});settle(state.app)
+ local before=Json.encode({plan=state.app.plan,execution=state.app.execution,library=state.app.library})
+ action(state.app,request);state.bridge.position=point(4);settle(state.app)
+ equal(Json.encode({plan=state.app.plan,execution=state.app.execution,library=state.app.library}),before)
+ action(state.app,{type="stopBearing"});equal(state.app.execution.status,"paused")
+ state.app.pendingTrip="pending";assert(rejected(state.app,request):find("Pause",1,true));state.app.pendingTrip=nil
+ action(state.app,request);action(state.app,{type="resumeTrip"});equal(state.app:view().bearing,nil)
+ state.app:shutdown()
+end)
+
+test("bearing honors prepared authority and known target floors",function()
+ local records=defaultRecords();records[2].claims[1].point.z=2
+ local state=world({records=records});local request=bearingAction(state.app,"place:clinic")
+ action(state.app,request);equal(state.app:view().bearing.floor,2);equal(state.app:view().bearing.floorDelta,2)
+ local bad=copy(request);bad.point.mapId="other";rejected(state.app,bad)
+ bad=copy(request);bad.selectionContextToken="stale";rejected(state.app,bad)
+ local before=state.app.bearing;bad=copy(request);bad.point.z=nil;rejected(state.app,bad);equal(state.app.bearing,before)
+ state.app.profileNeedsReview=true;state.app:publish();equal(state.app:view().bearing,nil)
+ state.app.profileNeedsReview=nil;request=bearingAction(state.app,"place:clinic");action(state.app,request)
+ action(state.app,{type="clearSelection"});assert(state.app:view().bearing,"selection does not own bearing")
+ state.app.catalogLanes.policy={};state.app:publish();equal(state.app:view().bearing,nil)
+ state.app:shutdown()
+end)
+
+test("bearing compass refuses missing or foreign position without inventing arrival",function()
+ local Bearing=require "KnoxAtlas/Bearing"
+ local target={name="Destination",point=point(10,0)}
+ local east=Bearing.describe(target,point(0,0));equal(east.direction,"E");equal(east.degrees,90)
+ local north=Bearing.describe(target,point(10,10));equal(north.direction,"N");equal(north.degrees,0)
+ local same=Bearing.describe(target,point(10,0));equal(same.distanceTiles,0);equal(same.direction,nil);equal(same.arrived,nil)
+ equal(Bearing.describe(target,nil).distanceTiles,nil)
+ local foreign=point(0,0);foreign.mapId="other";equal(Bearing.describe(target,foreign).direction,nil)
+ equal(Bearing.describe(target,point(0,0),"other").distanceTiles,nil)
+end)
+
+test("bearing is session only across saved profile reopening",function()
+ local state=world();action(state.app,bearingAction(state.app,"place:clinic"));assert(state.app:view().bearing)
+ flush(state);state.app:shutdown();equal(state.app.bearing,nil)
+ local restored=world({io=state.io});equal(restored.app:view().bearing,nil);restored.app:shutdown()
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"

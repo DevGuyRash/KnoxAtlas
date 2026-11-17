@@ -1258,6 +1258,37 @@ test("compact guidance remains available without creating a world map and detach
 end)
 
 
+test("standalone bearing compact guidance remains available without creating a world map and detaches cleanly",function()
+    local managed={}
+    Element.addToUIManager=function(self) managed[self]=true end
+    Element.removeFromUIManager=function(self) managed[self]=nil end
+    local keyHandler
+    Events={OnKeyPressed={Add=function(handler) keyHandler=handler end,Remove=function(handler) if keyHandler==handler then keyHandler=nil end end}}
+    getPlayerScreenWidth=function() return 1280 end
+    getPlayerScreenHeight=function() return 720 end
+    getPlayerScreenLeft=function() return 0 end
+    getPlayerScreenTop=function() return 0 end
+    ISWorldMap.IsAllowed=function() return false end
+    ISWorldMap.ShowWorldMap=function() error("compact guidance must not create a map") end
+    local view={bearing={name="Depot",distanceTiles=10,direction="E",degrees=90,floor=2,warning="Not a route; access unknown"},guidance={},settings={values=Settings.defaults()},capabilities={guidanceSound=true}}
+    local app={playerNum=0,view=function() return view end,dispatch=function(self,action) self.action=action; return true end}
+    local detach=UI.install(app)
+    local panel; for candidate in pairs(managed) do panel=candidate; break end
+    assert(panel and panel.visible and keyHandler,"an active trip must retain a compact native panel outside the map")
+    panel.children[1]:forceClick(); assert(app.action.type=="recenter")
+    panel.children[2]:forceClick(); assert(app.action.type=="stopBearing")
+    local text=""; for _,row in ipairs(panel.atlasGuidanceRows or {}) do text=text..row.text.."\n" end
+    assert(text:find("straight-line tiles",1,true) and text:find("Target floor",1,true) and not text:find("arrived",1,true) and not text:find("Driving time",1,true))
+    view.bearing.distanceTiles=nil;view.bearing.direction=nil;view.bearing.degrees=nil;UI.update(app)
+    text="";for _,row in ipairs(panel.atlasGuidanceRows or {}) do text=text..row.text.."\n" end
+    assert(text:find("Direction unavailable",1,true) and not text:find("Same horizontal position",1,true))
+    app.action=nil; panel.children[4]:forceClick(); assert(app.action==nil,"the Atlas button must honor native map permissions")
+    view.settings.values["navigation.compact"]=false; UI.update(app); assert(panel.visible==false)
+    detach(); local remaining=0; for _ in pairs(managed) do remaining=remaining+1 end
+    assert(remaining==0 and keyHandler==nil,"detaching must remove the compact panel and key handler")
+end)
+
+
 test("guidance measures every native text row above its fixed actions and scrolls overflow locally",function()
     local originalManager,originalText,originalPre=getTextManager,getTextOrNull,ISPanelJoypad.prerender
     local originalOpen=UI.open
@@ -4016,6 +4047,36 @@ test("View location cancellation and stale candidate callbacks cannot move the c
     work.pick(work.choices[1]);assert(calls==0 and work.status:find("stale",1,true))
     app.dispatch=function(self,action) self.action=action;return true end
     work.pick(work.choices[2]);assert(calls==1 and app.action.point.x==3,"A retry must use the newly chosen candidate")
+end)
+
+test("Standalone bearing uses prepared singleton and native center without zoom floor or trip changes",function()
+    local app,idAt=selectedPlaceApp(1);local work=workspace(app:view());work.app=app
+    local calls=0;local position
+    work.map={mapAPI={centerOn=function(_,x,y) calls=calls+1;position={x=x,y=y};assert(app.settings["navigation.follow"]=="browse") end}}
+    work.closeSheet=function(self) self.sheet=nil end
+    assert(work:prepareLocations("startBearing",{idAt(1)}));settleUIApp(app);work:selectionDetails(app:view())
+    assert(calls==0 and app:view().bearing and app.execution==nil and app.plan==nil)
+    assert(#app:view().map.markers==1 and app.annotations[idAt(1)]==nil)
+    app:shutdown()
+end)
+
+test("Standalone bearing cancellation and stale candidate callbacks cannot move the camera",function()
+    local view={selection={entityIds={"choice"},token="held"}};local work,app=workspace(view)
+    local calls=0;work.map={mapAPI={centerOn=function() calls=calls+1 end}}
+    work.browser=function(self,title,rows,pick) self.pick=pick;self.sheet={};self.choices=rows end
+    work.closeSheet=function(self) self.locationViewRequest=nil;self.locationViewSheet=nil;self.sheet=nil end
+    assert(work:prepareLocations("startBearing",{"choice"}));local request=app.action.requestId
+    activate(work,"Cancel")
+    view.selection.details={requestId=request,status="ready",contextToken="prepared",rows={{id="choice",name="Choice",locationCandidates={{locationId="one",point={x=1,y=2,z=0,mapId="ui-map"}},{locationId="two",point={x=3,y=4,z=0,mapId="ui-map"}}}}}}
+    work:selectionDetails(view);assert(calls==0 and work.pick==nil)
+    assert(work:prepareLocations("startBearing",{"choice"}));view.selection.details.requestId=app.action.requestId;work:selectionDetails(view)
+    assert(work.pick and calls==0);local oldPick=work.pick;local choice=work.choices[2]
+    work:closeSheet();oldPick(choice);assert(calls==0 and app.action.type=="prepareSelectionDetails")
+    assert(work:prepareLocations("startBearing",{"choice"}));view.selection.details.requestId=app.action.requestId;work:selectionDetails(view)
+    app.dispatch=function(self,action) self.action=action;return false,"The prepared locations are stale" end
+    work.pick(work.choices[1]);assert(calls==0 and work.status:find("stale",1,true))
+    app.dispatch=function(self,action) self.action=action;return true end
+    work.pick(work.choices[2]);assert(calls==0 and app.action.type=="startBearing" and app.action.point.x==3,"A retry must use the newly chosen candidate")
 end)
 
 test("Saved search inspectors use explicit guarded preview and collection restore actions",function()
