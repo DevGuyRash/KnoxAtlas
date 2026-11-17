@@ -595,6 +595,7 @@ function Workspace:send(action)
     self.lastRevision=-1; return true
 end
 function Workspace:closeSheet()
+    if self.reminderSheet==self.sheet then self.reminderRequest=nil;self.reminderSheet=nil;self.reminderChoice=nil end
     if self.locationViewSheet==self.sheet then self.locationViewRequest=nil;self.locationViewSheet=nil end
     if self.selectionPreparation and self.selectionPreparation.sheet==self.sheet then self.selectionPreparation=nil end
     if self.savedQueryReviewSheet==self.sheet then self.savedQueryReviewSheet=nil end
@@ -866,6 +867,8 @@ function Workspace:createChildren()
         panel:clearStencilRect()
     end
     self.inspectButton=button(self.right,"Actions",10,self.right.height-40,110,function() self:inspectorActions() end)
+    self.reminderButton=button(self.right,"Due reminders",130,self.right.height-40,170,function() self:showReminders() end)
+    self.reminderButton:setVisible(false)
     self.routeList=List:new(8,75,self.right.width-16,self.right.height-170,self,"route"); self.routeList:initialise(); self.right:addChild(self.routeList); self.routeList:setVisible(false)
     self.routeTools={
         button(self.right,"Save",8,36,70,function() self:savePlan(false) end),
@@ -2713,6 +2716,7 @@ function Workspace:sync()
     end
     self.rightLines={}
     local planning=currentMode=="plan"
+    if self.reminderButton then self.reminderButton:setVisible(currentMode=="memory") end
     self.routeList:setVisible(planning)
     for _,tool in ipairs(self.routeTools) do tool:setVisible(planning) end
     self.inspectButton:setTitle(label(planning and "Review preview" or "Actions"))
@@ -2937,6 +2941,7 @@ function Workspace:layout()
     self.guidance:setWidth(math.min(420,math.max(1,self.guidanceRight-12)))
     self.guidance:setX(math.min((w-self.guidance.width)/2,self.guidanceRight-self.guidance.width)); self.guidance:setY(h-252)
     self.inspectButton:setY(self.right.height-40)
+    if self.reminderButton then self.reminderButton:setY(self.right.height-40) end
     if self.sheet then self.sheet:refit() end
     self:autoGenerateJoypadButtonsLists()
     self.lastRevision=-1
@@ -3374,7 +3379,49 @@ function UI.open(app)
     return true
 end
 
+local reminderRequestId=0
+function Workspace:showReminders(offset)
+    self.reminderChoice=nil
+    reminderRequestId=reminderRequestId+1
+    local request="due-reminders-"..reminderRequestId
+    if not self:send({type="listReminders",requestId=request,offset=offset or 0}) then return false end
+    self:form("Due reminders",{},{{label="Cancel",run=function() end}},label("Reading current private reminders. No inspection or guidance is started."))
+    self.reminderRequest=request;self.reminderSheet=self.sheet
+    return true
+end
+
+function Workspace:reminderResults(view)
+    local page=view.memory and view.memory.reminderList
+    if not page or page.requestId~=self.reminderRequest or page.status=="pending" then return end
+    self.reminderRequest=nil;self.reminderSheet=nil;self.reminderChoice=nil
+    local description=label("A due reminder suggests a revisit, not verified current contents. Times are game hours. Opening a record does not inspect the world or start guidance.")
+    if page.status~="ready" or not page.enabled or #page.rows==0 then
+        local reason=page.error or (not page.enabled and "Memory reminders are disabled. Enable reminders in Memory settings." or "No reminders are due on this page. Schedule a reminder from a memory record's Actions; only enabled, retained, non-excluded records appear.")
+        self:form("Due reminders",{},{{label="Refresh",run=function() self:showReminders();return false end},{label="Close",run=function() end}},label(reason).."\n"..description)
+        return
+    end
+    local rows={}
+    for _,reminder in ipairs(page.rows) do
+        local p=reminder.point
+        rows[#rows+1]={id=reminder.memoryId,name=clean(reminder.name),reminder=reminder,
+            subtitle=clean(reminder.note).." | "..label("Due at game hour").." "..clean(reminder.dueGameHours)..(p and " | "..clean(p.x)..", "..clean(p.y).." | "..label("Floor").." "..clean(p.z) or "")}
+    end
+    if page.hasMore then rows[#rows+1]={id="next",name=label("Next page"),nextPage=true} end
+    rows[#rows+1]={id="refresh",name=label("Refresh"),refresh=true}
+    local choice={}
+    self:browser("Due reminders",rows,function(row)
+        if self.reminderChoice~=choice then return end
+        if row.nextPage then self:showReminders(page.offset+#page.rows)
+        elseif row.refresh then self:showReminders()
+        elseif self:send({type="inspectReminder",scopeId=page.scopeId,memoryId=row.reminder.memoryId,scheduledGameHours=row.reminder.scheduledGameHours}) then
+            self:closeSheet();self:inspectorActions()
+        end
+    end,description)
+    self.reminderChoice=choice;self.reminderSheet=self.sheet
+end
+
 function Workspace:updateDialogs(view,requested)
+    if self.reminderRequest then self:reminderResults(view) end
     if self.departureSheet and self.sheet==self.departureSheet then
         local main,preview=view.departure,view.previewDeparture
         if (not main or main.id~=self.departureNotice) and (not preview or preview.id~=self.departureNotice) then

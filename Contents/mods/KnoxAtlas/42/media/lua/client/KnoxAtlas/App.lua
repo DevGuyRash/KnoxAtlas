@@ -2357,7 +2357,7 @@ function App:publish()
         inspector=self.inspector,plan=plan,departure=self:_departureView(self.routeRequests and self.routeRequests["route-calculate"]),
         previewDeparture=self:_departureView(self.routeRequests and self.routeRequests["route-preview"]),library=self.library,waypoints=self.waypoints,preview=self.preview,execution=self.execution,
         guidance=guidance,memory={summary=self.memory:summary(),records=self.partitions.memory.records,rows=results.rows,
-            page=results.page,pageSize=results.pageSize,pageCount=results.pageCount,pagePending=results.pagePending,reminders=self.reminders},
+            page=results.page,pageSize=results.pageSize,pageCount=results.pageCount,pagePending=results.pagePending,reminders=self.reminders,reminderList=self.reminderList},
         settings={values=self.settings,origins=self.settingOrigins,errors=self.settingErrors,schema=Settings.schema},sources=sources,
         capabilities=self.bridge:capabilities(),diagnostics={messages=self.diagnosticMessages,jobs=self.scheduler:status(),
             coverage=self.catalog.coverage,scope=self.scope,roadCoverage=self.roadCoverage,storageRecovery=storageRecovery},map=map,
@@ -2409,6 +2409,7 @@ function App:_finishProfileErasure()
     self.savedQueryPreview=nil;self._savedQueryStaging=nil
     for id,record in pairs(self.recovery) do if record.store==self.storage or id:sub(1,7)=="import:" then self.recovery[id]=nil end end
     self.sourceConfig={}; self.prefs.world={}; self.prefs.session={}; self.selected={};self.selectedContexts={};self.selectedRows={}; self.selectionOrder={};self.selectionRefs=SelectionRefs.new(); self.shownIds={};self.shownSelection=nil
+    self.reminderList=nil;self.scheduler:cancel("reminder-list")
     self.inspector=nil; self.inspectorLocation=nil; self.exportText=nil; self.comparison=nil; self.guidance=nil; self.reminders=nil; self.resultRowsById={}
     self.results={rows={},entityIds={},total=0,unknown=0,facets={}}
     self.diagnosticMessages={}; self.travelDiagnostics=nil; self.motionScale=nil
@@ -2596,6 +2597,53 @@ function App:dispatch(action)
         self.scheduler:cancel("search");self.scheduler:cancel("query-page"); self.queryEpoch=(self.queryEpoch or 0)+1; self.searchPending=false
         self.results=self.lastValidResults or {rows={},entityIds={},total=0,unknown=0,facets={}}
         self:publish(); return true
+    end
+    if kind=="listReminders" then
+        if self.profileNeedsReview or self.erasingProfile or self.purgeFailed then return false,"Reminders are unavailable in this profile." end
+        local offset=action.offset or 0
+        if type(offset)~="number" or offset<0 or offset%1~=0 or type(action.requestId)~="string" then return false,"Invalid reminder page" end
+        local memory,scope,clock=self.memory,self.scope.id,self.bridge:clock()
+        local revision=memory.state.revision
+        local page={requestId=action.requestId,scopeId=scope,status="pending",rows={},offset=offset,enabled=self.settings["memory.reminders"]==true}
+        self.reminderList=page
+        self.scheduler:submit(Scheduler.job("reminder-list",1,action.requestId,function(pulse)
+            local rows,seen={},0
+            local groups={memory.state.order,memory.state.tombstoneOrder,memory.state.visitOrder}
+            for _,group in ipairs(groups) do for _,id in ipairs(group) do
+                local reminder=memory:reminder(id,{gameHours=clock.gameHours,scopeId=scope})
+                if reminder then
+                    seen=seen+1
+                    if seen>offset then
+                        if #rows==100 then return {rows=rows,hasMore=true} end
+                        rows[#rows+1]=reminder
+                    end
+                end
+                pulse()
+            end end
+            return {rows=rows,hasMore=false}
+        end),function(result,failure)
+            if self.reminderList~=page or self.memory~=memory or self.scope.id~=scope then return end
+            if failure or memory.state.revision~=revision or page.enabled~=(self.settings["memory.reminders"]==true) then
+                page.status="stale";page.error=failure or "Memory changed. Refresh the reminders."
+            else page.status="ready";page.rows=result.rows;page.hasMore=result.hasMore end
+            self:publish()
+        end)
+        self:publish();return true
+    elseif kind=="inspectReminder" then
+        if action.scopeId~=self.scope.id or not self.settings["memory.reminders"] or self.profileNeedsReview or self.erasingProfile or self.purgeFailed then return false,"Reminders are unavailable in this profile." end
+        local reminder=self.memory:reminder(action.memoryId,{gameHours=self.bridge:clock().gameHours,scopeId=self.scope.id})
+        if not reminder or reminder.scheduledGameHours~=action.scheduledGameHours then return false,"This reminder changed or is no longer due. Refresh the reminders." end
+        local entity=Catalog.resolve(self.catalog,reminder.entityId)
+        if not entity or not entity.properties or entity.properties.memoryId~=action.memoryId then return false,"Memory is still updating. Refresh the reminders." end
+        local oldPoint,currentPoint=entityPoint(entity),reminder.point
+        if (oldPoint==nil)~=(currentPoint==nil) or oldPoint and (oldPoint.x~=currentPoint.x or oldPoint.y~=currentPoint.y or oldPoint.z~=currentPoint.z or oldPoint.mapId~=currentPoint.mapId) then
+            return false,"Memory location is still updating. Refresh the reminders."
+        end
+        entity=copy(entity);entity.properties.note=reminder.note;entity.properties.reminderGameHours=reminder.scheduledGameHours
+        local row=directLocationRow(entity)
+        local context={_catalog=Catalog.project(self.catalog),_direct=true,_directRow=row,_policy=self.catalogLanes and self.catalogLanes.policy}
+        self.inspectEpoch=(self.inspectEpoch or 0)+1
+        self:_setEntityInspector(entity,row,context);self:publish();return true
     end
     if kind=="openSavedResult" then
         if action.scopeId~=self.scope.id then return false,"This saved result belongs to another profile. Search again." end

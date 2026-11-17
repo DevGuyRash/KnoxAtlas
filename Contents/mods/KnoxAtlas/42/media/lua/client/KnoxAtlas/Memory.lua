@@ -1749,6 +1749,28 @@ function Memory:maintain(clock, maxOps)
         timeBasis="game_days_24_game_hours", nextIndex=self.maintenanceIndex}
 end
 
+local function reminderDue(self,record,clock)
+    if not self.options.reminders or not record or record.excluded or record.quarantined
+        or not finite(record.reminderGameHours) or not finite(clock.gameHours)
+        or clock.scopeId and self.state.scopeId and clock.scopeId~=self.state.scopeId then return nil end
+    local due=record.reminderGameHours
+    local rules=currentRuleStatus(self,record)
+    if rules and finite(rules.firstPossibleGameHours) then due=math.max(due,rules.firstPossibleGameHours) end
+    if clock.gameHours>=due then return due end
+end
+
+function Memory:reminder(id,clock)
+    local state=self.state
+    local record=state.containers[id] or state.tombstones[id] or state.visits[id]
+    local due=reminderDue(self,record,clock)
+    if not due then return nil end
+    local prefix=state.containers[id] and "memory:" or state.tombstones[id] and "memory-not-retained:" or "memory-visit:"
+    local name=state.visits[id] and (record.buildingId and "Visited building" or "Visited area")
+        or state.tombstones[id] and "Container history not retained" or record.containerClass or "Remembered container"
+    return {memoryId=id,entityId=prefix..id,name=name,note=record.note,point=copy(record.point),
+        dueGameHours=due,scheduledGameHours=record.reminderGameHours,meaning="revisit_reminder_not_verified_contents"}
+end
+
 function Memory:dueReminders(clock, maxOps)
     local result = {changed=false, processed=0, notifications={}, timeBasis="game_hours"}
     if type(clock) ~= "table" or not finite(clock.gameHours) or not finite(maxOps) or maxOps < 1 then
@@ -1771,12 +1793,8 @@ function Memory:dueReminders(clock, maxOps)
         if index <= containers then record = state.containers[state.order[index]]
         elseif index <= containers + tombstones then record = state.tombstones[state.tombstoneOrder[index - containers]]
         else record = state.visits[state.visitOrder[index - containers - tombstones]] end
-        if record and finite(record.reminderGameHours) and not record.excluded and not record.quarantined then
-            local due = record.reminderGameHours
-            local ruleStatus = currentRuleStatus(self, record)
-            if ruleStatus and finite(ruleStatus.firstPossibleGameHours) then
-                due = math.max(due, ruleStatus.firstPossibleGameHours)
-            end
+        local due=reminderDue(self,record,clock)
+        if due then
             local last = record.reminderNotifiedFor == record.reminderGameHours and record.lastReminderGameHours or nil
             if clock.gameHours >= due and (not finite(last) or clock.gameHours - last >= self.options.notificationHours) then
                 record.lastReminderGameHours, record.reminderNotifiedFor = clock.gameHours, record.reminderGameHours

@@ -54,7 +54,7 @@ Choose **Memory** to search retained contents, visits, and inspections. Check th
 
 Vehicle, corpse, and dropped-bag observations require the corresponding settings and a currently valid native attachment. Their session identity can end when the object moves, disappears, or is reopened. Unknown origin stays unknown. Multiplayer inventory that appears stable remains distinct from verified synchronization.
 
-Use notes, exclusions, own-storage markers, bookmarks, and reminders for private organization. These actions do not change the world or server rules. Direct visible rules describe eligibility conditions. Estimates and timers do not confirm a refill or current stock. Weak, conflicting, contaminated, or incompatible histories can leave an estimate unavailable.
+Use notes, exclusions, own-storage markers, bookmarks, and reminders for private organization. In **Memory**, choose **Due reminders** for a read-only, paged list of currently due retained records, including after reopening. Each entry shows its note, game-hour due time, and known coordinates. Open an entry for the normal inspector actions; viewing a location or routing remains a separate choice. Disabled reminders and empty pages explain how to proceed. Refresh after changing a reminder. These actions do not change the world or server rules. Direct visible rules describe eligibility conditions. Estimates and timers do not confirm a refill or current stock. Weak, conflicting, contaminated, or incompatible histories can leave an estimate unavailable.
 
 ## Choose sources and settings
 

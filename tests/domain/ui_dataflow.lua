@@ -4033,4 +4033,24 @@ test("Saved search inspectors use explicit guarded preview and collection restor
  assert(app.action.type=="openSavedResult" and app.action.id=="owned-collection" and work.closed)
 end)
 
+test("Due reminders disclose place note time and open only the explicitly chosen inspector",function()
+ local view={memory={}};local work,app=workspace(view);local description
+ work.browser=function(self,title,rows,pick,text) self.rows=rows;self.pick=pick;description=text;self.sheet={setVisible=function() end} end
+ work.removeChild=function() end;work.autoGenerateJoypadButtonsLists=function() end;work.inspectorActions=function(self) self.inspectorOpened=true end
+ assert(work:showReminders())
+ assert(app.action.type=="listReminders")
+ view.memory.reminderList={requestId=app.action.requestId,status="ready",scopeId="private",enabled=true,offset=0,hasMore=true,
+  rows={{memoryId="clinic",name="Visited building",note="Clinic supplies",point={x=30,y=40,z=1},scheduledGameHours=9,dueGameHours=12}}}
+ work:reminderResults(view)
+ assert(work.rows[1].subtitle:find("Clinic supplies",1,true) and work.rows[1].subtitle:find("12",1,true) and work.rows[1].subtitle:find("30, 40",1,true))
+ assert(description:find("not verified current contents",1,true) and app.action.type=="listReminders")
+ work.pick(work.rows[1]);assert(app.action.type=="inspectReminder" and app.action.scopeId=="private" and app.action.memoryId=="clinic" and app.action.scheduledGameHours==9 and work.inspectorOpened)
+ local oldPick,oldRow=work.pick,work.rows[1];oldPick(oldRow);assert(app.action.type=="inspectReminder","Closed reminder callbacks do nothing")
+ assert(work:showReminders());view.memory.reminderList.requestId=app.action.requestId;work:reminderResults(view)
+ work.pick(work.rows[2]);assert(app.action.type=="listReminders" and app.action.offset==1)
+ view.memory.reminderList={requestId=app.action.requestId,status="ready",scopeId="private",enabled=false,rows={},offset=0}
+ work:reminderResults(view);assert(work.dialog.description:find("disabled",1,true))
+ assert(work.dialog.actions[1].label=="Refresh" and work.dialog.actions[2].label=="Close")
+end)
+
 print("PASS "..passed.." UI dataflow cases. Native rendering and controller routing require in-game verification.")

@@ -3937,6 +3937,53 @@ test("Saved search bounds valid long identities and disambiguates checksum colli
  Json.checksum=checksum;assert(ok,failure)
 end)
 
+test("Due reminder pages survive notification cooldown and reopen without changing private history",function()
+ local state=world({global={["memory.reminders"]=true}});local id=state.app.memory.state.visitOrder[1];assert(id)
+ action(state.app,{type="annotateMemory",memoryId=id,note="Clinic supplies",reminderGameHours=9})
+ for _=1,200 do state.app:tick() end
+ local last=state.app.memory.state.visits[id].lastReminderGameHours;assert(last)
+ local function list(app,request)
+  action(app,{type="listReminders",requestId=request});settle(app)
+  local page=app:view().memory.reminderList;equal(page.status,"ready");equal(#page.rows,1);equal(page.rows[1].note,"Clinic supplies");return page
+ end
+ local page=list(state.app,"due-one");equal(page.rows[1].dueGameHours,9)
+ equal(state.app.memory.state.visits[id].lastReminderGameHours,last)
+ local memory=assert(Json.encode(state.app.memory.state));local plan=assert(Json.encode(state.app.plan or {}));local execution=assert(Json.encode(state.app.execution or {}))
+ action(state.app,{type="inspectReminder",scopeId=page.scopeId,memoryId=id,scheduledGameHours=9})
+ equal(state.app:view().inspector.entity.properties.note,"Clinic supplies")
+ equal(assert(Json.encode(state.app.memory.state)),memory);equal(assert(Json.encode(state.app.plan or {})),plan);equal(assert(Json.encode(state.app.execution or {})),execution)
+ flush(state);local reopened=world({io=state.io,global={["memory.reminders"]=true}});list(reopened.app,"reopened")
+ equal(reopened.app.memory.state.visits[id].lastReminderGameHours,last)
+ action(state.app,{type="annotateMemory",memoryId=id,reminderGameHours=20})
+ rejected(state.app,{type="inspectReminder",scopeId=page.scopeId,memoryId=id,scheduledGameHours=9})
+ action(state.app,{type="annotateMemory",memoryId=id,reminderGameHours=9})
+ action(state.app,{type="excludeMemory",memoryId=id,excluded=true})
+ rejected(state.app,{type="inspectReminder",scopeId=page.scopeId,memoryId=id,scheduledGameHours=9})
+ action(state.app,{type="excludeMemory",memoryId=id,excluded=false})
+ rejected(state.app,{type="inspectReminder",scopeId="other-profile",memoryId=id,scheduledGameHours=9})
+ action(state.app,{type="setSetting",key="memory.reminders",value=false,scope="session"})
+ action(state.app,{type="listReminders",requestId="disabled"});settle(state.app);equal(#state.app:view().memory.reminderList.rows,0)
+ rejected(state.app,{type="inspectReminder",scopeId=page.scopeId,memoryId=id,scheduledGameHours=9})
+ state.app:shutdown();reopened.app:shutdown()
+end)
+
+test("Due reminder pagination is bounded and stale pages cannot open changed locations",function()
+ local state=world({global={["memory.reminders"]=true}});local memory=state.app.memory
+ for i=1,105 do local visit=memory:observeVisit(point(i*10),{scopeId=state.app.scope.id,gameHours=10});assert(visit.visitId);assert(memory:annotate(visit.visitId,{reminderGameHours=9})) end
+ action(state.app,{type="listReminders",requestId="first"});settle(state.app)
+ local first=state.app:view().memory.reminderList;equal(first.status,"ready");equal(#first.rows,100);equal(first.hasMore,true)
+ action(state.app,{type="listReminders",requestId="second",offset=100});settle(state.app)
+ local second=state.app:view().memory.reminderList;equal(second.status,"ready");equal(#second.rows,5);equal(second.hasMore,false)
+ local seen={};for _,row in ipairs(first.rows) do seen[row.memoryId]=true end
+ for _,row in ipairs(second.rows) do equal(seen[row.memoryId],nil) end
+ local id=memory.state.visitOrder[1];assert(memory:annotate(id,{reminderGameHours=9}))
+ memory.state.visits[id].point.x=999
+ rejected(state.app,{type="inspectReminder",scopeId=state.app.scope.id,memoryId=id,scheduledGameHours=9})
+ action(state.app,{type="forgetProfile",confirm=true});settle(state.app);equal(state.app:view().memory.reminderList,nil)
+ rejected(state.app,{type="inspectReminder",scopeId=state.app.scope.id,memoryId=id,scheduledGameHours=9})
+ state.app:shutdown()
+end)
+
 print("App workflows: " .. passed .. " passed, " .. failed .. " failed")
 assert(failed==0, tostring(failed) .. " public App workflow checks failed")
 return "PASS public App workflows"
