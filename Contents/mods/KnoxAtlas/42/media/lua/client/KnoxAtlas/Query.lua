@@ -906,10 +906,10 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         end
         return (previous[#b] or distance+1)<=distance
     end
-    local function textValues(entity)
+    local function textValues(entity,report)
         local values=Catalog.textValues(entity,limits.maxTextValues,spend,suppliedLimits.aliases)
-        if values.rememberedTruncated then reason("Remembered text values exceed the per-entity limit") end
-        if values.truncated then reason("Search text exceeds the per-entity value limit") end
+        if values.rememberedTruncated then report("Remembered text values exceed the per-entity limit") end
+        if values.truncated then report("Search text exceeds the per-entity value limit") end
         return values
     end
     local function proof(entity,node,context,details)
@@ -961,11 +961,12 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         if uncertain then return UNKNOWN end
         return negative and TRUE or FALSE
     end
-    local function textPredicate(node,entity)
+    local function textPredicate(node,entity,report)
+        report=report or reason
         if node.value=="" then return TRUE,"all" end
         local terms={}
         if node.phrase then terms[1]=fold(node.value) else for term in tokens(fold(node.value),"%S+") do terms[#terms+1]=term end end
-        local values=textValues(entity)
+        local values=textValues(entity,report)
         local uncertain,usedFuzzy=values.unknown or false,false
         for i=1,#terms do
             local found=false
@@ -973,7 +974,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 spend()
                 local value=values[j].value
                 if type(value)=="string" then
-                    if not Catalog.textFits(value,limits.maxFieldBytes,spend) then uncertain=true; reason("An input field exceeds the byte limit")
+                    if not Catalog.textFits(value,limits.maxFieldBytes,spend) then uncertain=true; report("An input field exceeds the byte limit")
                     else
                         value=fold(value)
                         if value:find(terms[i],1,true) then found=true; break end
@@ -1131,9 +1132,20 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         if requiredKinds.route and routePoints and #routePoints>=2 then virtual("route",scope.route,routePoints[1]) end
         if requiredKinds.area and scope.area then virtual("area",scope.area,scope.area.center) end
     end
-    scopeMatch=function(entity,member,context)
+    local nearbyText=scope.area~=nil and outputKind=="entity" and type(ast)=="table" and ast.type=="text" and ast.value~=""
+    local textState,textDetail,textIssues
+    local function pendingTextIssue(message)
+        textIssues=textIssues or {}
+        if not textIssues[message] then textIssues[message]=true;textIssues[#textIssues+1]=message end
+    end
+    scopeMatch=function(entity,member,context,probeText)
         if not visible(entity) then return FALSE end
         if not member and outputKind~="entity" and groupingKind(entity)~=outputKind then return FALSE end
+        if probeText then
+            spend();textIssues=nil
+            textState,textDetail=textPredicate(ast,entity,pendingTextIssue)
+            if textState==FALSE then return FALSE end
+        end
         local unknown=false
         if scope.floor~=nil then
             local values=valuesFor(entity,"floor",context)
@@ -1366,6 +1378,8 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                     end
                 end
             end
+            -- A broad interactive query can stream rows directly instead of building a catalog-sized candidate list first.
+            if suppliedLimits.basicRows and suppliedLimits.deferDetails and index.gramBlocks and estimated>=searchSize() then return end
             local lists,cost={},0
             local tracker,distinct
             if bestCost then
@@ -1531,10 +1545,15 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 local entity=resolve(id)
                 if entity then
                     local visibilityStart=visibilityTouches
-                    local scoped=scopeMatch(entity)
+                    local scoped=scopeMatch(entity,nil,nil,nearbyText)
                     if scoped~=FALSE then
                         local trace=emptyQuery and emptyTrace or {}
-                        local state=emptyQuery and TRUE or evaluate(ast,entity,nil,trace)
+                        local state
+                        if nearbyText then
+                            for j=1,#(textIssues or emptyTrace) do reason(textIssues[j]) end
+                            state=textState
+                            if state==TRUE then trace[1]=proof(entity,ast,nil,textDetail) end
+                        else state=emptyQuery and TRUE or evaluate(ast,entity,nil,trace) end
                         if scoped==UNKNOWN and state~=FALSE then state=UNKNOWN end
                         if state==TRUE then
                             local matchBasis=visibilityTouches>visibilityStart and "preparation_time" or "matching_snapshot"

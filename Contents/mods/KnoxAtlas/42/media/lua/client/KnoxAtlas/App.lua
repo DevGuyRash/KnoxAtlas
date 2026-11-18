@@ -940,28 +940,39 @@ function App:loadSavedQuery(id)
     self:publish();return true
 end
 
+function App:_restoreQueryResults(allowPrevious)
+    local result=self.lastValidResults
+    if result and not allowPrevious then
+        local input=result._searchInput
+        if not input or input.text~=self.queryText or input.mode~=self.mode or not samePlanValue(input.scope,self.queryScope) then result=nil end
+    end
+    if result and self.results==result then return end
+    self.results=result or {rows={},entityIds={},total=0,unknown=0,facets={}}
+    self.resultRowsById={}
+    for _,row in ipairs(self.results.rows or {}) do self.resultRowsById[row.id]=row end
+end
+
 function App:runQuery(text,scope,preservedAst)
     self.queryEpoch=(self.queryEpoch or 0)+1
     local epoch=self.queryEpoch
     self.scheduler:cancel("search");self.scheduler:cancel("query-page")
     self.searchPending=false
-    if self.lastValidResults then self.results=self.lastValidResults
-    elseif self.results.pending then self.results={rows={},entityIds={},total=0,unknown=0,facets={}} end
     if text~=nil then self.queryText=text;self.searchRequested=true end
     local ast,error
     if preservedAst then
         local formatted;formatted,error=Query.format(preservedAst)
         if formatted then ast=copy(preservedAst);self.queryText=formatted end
     else ast,error=Query.parse(self.queryText) end
-    if not ast then self.queryError=error; self.results=self.lastValidResults or self.results; self:publish(); return false,error end
+    if not ast then self.queryError=error;self:_restoreQueryResults(true); self:publish(); return false,error end
     if not self.settings["search.regex"] and queryUsesRegex(ast) then
-        self.queryError="Regular expression search is disabled in Atlas settings"; self:publish(); return false,self.queryError
+        self.queryError="Regular expression search is disabled in Atlas settings";self:_restoreQueryResults(true); self:publish(); return false,self.queryError
     end
     local requestedScope=scope
     if requestedScope==nil then requestedScope=self.queryScope end
     local normalized,scopeError=self:_queryScope(requestedScope,ast)
-    if not normalized then self.queryError=scopeError;self:publish();return false,scopeError end
+    if not normalized then self.queryError=scopeError;self:_restoreQueryResults(true);self:publish();return false,scopeError end
     self.queryScope=normalized
+    self:_restoreQueryResults(false)
     self.queryError=nil; self.queryAst=ast
     self.dirtyKinds.query_state=true
     local signature=self.catalog.signature
@@ -974,7 +985,7 @@ function App:runQuery(text,scope,preservedAst)
         end
         scopeValue.route={id=self.plan.id,name=self.plan.name,points=geometry,width=30,mode="spatial"}
     end
-    local queryMode=self.mode
+    local queryMode,submittedText=self.mode,self.queryText
     local limits={candidateKinds=queryMode=="Memory" and memoryKinds or nil,signature=tostring(self.revision)..":"..tostring(self.calculation and self.calculation.signature),
         maxResults=self.settings["search.pageSize"] or 100,deferDetails=true,basicRows=true,maxMatches=math.max(100000,Catalog.count(self.catalog)),regex={maxPattern=self.settings["search.maxRegexBytes"]},
         maxFieldBytes=self.settings["search.maxFieldBytes"],fuzzy=self.settings["search.fuzzy"],aliases=self.settings["search.aliases"],
@@ -994,7 +1005,8 @@ function App:runQuery(text,scope,preservedAst)
     self.scheduler:submit(job,function(result,failure)
         if epoch~=self.queryEpoch or signature~=self.catalog.signature then return end
         self.searchPending=false
-        if failure then self.queryError=failure; self.results=self.lastValidResults or self.results else
+        if failure then self.queryError=failure;self:_restoreQueryResults(true) else
+            result._searchInput={text=submittedText,scope=normalized,mode=queryMode}
             if self.nativePending then result.partial=true; result.countExact=false; result.reasons=result.reasons or {}; result.reasons[#result.reasons+1]="Native game metadata is still indexing" end
             self.results=result; self.lastValidResults=result; self.queryError=nil
             self.resultRowsById={}
@@ -2619,7 +2631,7 @@ function App:dispatch(action)
     if kind=="searchVisibility" and action.visible==false then
         self.searchVisible=false; self.searchRequested=false
         self.scheduler:cancel("search");self.scheduler:cancel("query-page"); self.queryEpoch=(self.queryEpoch or 0)+1; self.searchPending=false
-        self.results=self.lastValidResults or {rows={},entityIds={},total=0,unknown=0,facets={}}
+        self:_restoreQueryResults(self.queryError~=nil)
         self:publish(); return true
     end
     if kind=="listReminders" then

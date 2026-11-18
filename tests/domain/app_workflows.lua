@@ -1052,6 +1052,31 @@ test("A newer query supersedes pending results and invalid input preserves valid
     equal(state.app:view().results.rows[1].id,"place:clinic"); assert(state.app:view().results.error)
 end)
 
+test("pending searches display only their own text, scope, and mode",function()
+    local state=world();local app=state.app
+    action(app,{type="query",text="Depot"});settle(app)
+    equal(app:view().results.rows[1].id,"place:depot")
+    action(app,{type="query",text="Depot"})
+    assert(app:view().results.pending and app:view().results.rows[1].id=="place:depot","same-input refresh can keep its last completed rows")
+    action(app,{type="query",text="Clinic"})
+    assert(app:view().results.pending and #app:view().results.rows==0)
+    for _ in pairs(app.resultRowsById) do error("a stale result remains selectable") end
+    action(app,{type="searchVisibility",visible=false})
+    assert(#app:view().results.rows==0,"closing a pending different query must not relabel the old snapshot")
+    rejected(app,{type="query",text="kind ="})
+    assert(app:view().results.error and app:view().results.rows[1].id=="place:depot" and app.resultRowsById["place:depot"])
+    action(app,{type="query",text="Clinic"});settle(app)
+    equal(app:view().results.rows[1].id,"place:clinic")
+    action(app,{type="query",text="Clinic",scope={kind="entity",area={radius=100}}})
+    assert(#app:view().results.rows==0,"same text with a new area is a different search")
+    settle(app)
+    action(app,{type="query",text="Clinic",scope={kind="entity",area={radius=1}}})
+    assert(#app:view().results.rows==0,"changed radius must not publish the previous area")
+    action(app,{type="query",text="Depot",scope={kind="entity"}});settle(app)
+    action(app,{type="setMode",mode="Memory"})
+    assert(#app:view().results.rows==0,"Memory must not borrow different-mode Explore results")
+end)
+
 test("A pending select all job cannot undo a newer checkbox action", function()
     local state=world()
     action(state.app,{type="query",text="kind = place OR kind = item"}); settle(state.app)
@@ -1616,6 +1641,7 @@ test("Search publishes a useful incomplete batch and invalid input cancels stale
         local view=state.app:view()
         if view.results.pending and #view.results.rows>0 then
             streamed=true
+            assert(state.app.results~=prior,"streamed rows belong to the new query, not its preceding snapshot")
             equal(view.results.partial,true); equal(view.results.selectionComplete,false)
             rejected(state.app,{type="selectAll"})
             break

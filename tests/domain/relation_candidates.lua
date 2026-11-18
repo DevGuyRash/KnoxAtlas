@@ -338,5 +338,50 @@ check("Nearby projection traverses compact room groups without expanding a world
     equal(Candidates.at(result.rows[1].locationCandidates,1).locationId,"room:fixture-map:300")
 end)
 
+check("Nearby text rejects nonmatches before both normalized floor and area joins",function()
+    local near,far=point(4,3,0),point(400,0,0)
+    local records={
+        entity("waypoint:match","waypoint","Alder QA Landmark",near,"annotation"),
+        entity("waypoint:far","waypoint","Alder on another block",far,"annotation"),
+        entity("waypoint:hidden","waypoint","Alder hidden",near,"annotation"),
+        entity("item:unlocated","item","Alder unlocated"),
+        entity("room:home","room","Unrelated home",near,"placement")}
+    local relations={}
+    for index=1,24 do
+        local id="item:decoy:"..index
+        records[#records+1]=entity(id,"item","Ald supplies "..index)
+        relations[#relations+1]=edge(id..":source",id,"room:home")
+    end
+    local catalog=snapshot(records,relations)
+    local relationsFor,textFor=Catalog.relations,Catalog.textValues
+    local decoyReads,hiddenText=0,0
+    Catalog.relations=function(c,id,...)
+        if id:find("item:decoy:",1,true)==1 then decoyReads=decoyReads+1 end
+        return relationsFor(c,id,...)
+    end
+    Catalog.textValues=function(row,...)
+        if row.id=="waypoint:hidden" then hiddenText=hiddenText+1 end
+        return textFor(row,...)
+    end
+    local ok,result=pcall(search,catalog,"Alder",{basicRows=true,deferDetails=true,fuzzy=true,aliases=true,
+        includeEntity=function(row) return row.id~="waypoint:hidden" end},{kind="entity",floor=0,area={center=point(0,0,0),radius=100}})
+    Catalog.relations=relationsFor;Catalog.textValues=textFor
+    assert(ok,result)
+    equal(result.total,1);equal(result.unknown,1);equal(result.rows[1].id,"waypoint:match")
+    equal(#result.rows[1].matchedBy,1);equal(hiddenText,0);equal(decoyReads,0)
+end)
+
+check("unknown Nearby text requires an admitted location and fuzzy proof is not duplicated",function()
+    local wide=string.rep("x",180)
+    local alias=entity("waypoint:alias","waypoint","Private marker",point(1,0,0),"annotation")
+    alias.aliases={"Aldar"}
+    local catalog=snapshot({entity("waypoint:inside","waypoint",wide,point(2,0,0),"annotation"),
+        entity("waypoint:outside","waypoint",wide,point(200,0,0),"annotation"),alias},{})
+    local result=search(catalog,"Alder",{maxFieldBytes=128,basicRows=true,deferDetails=true,fuzzy=true,aliases=true},
+        {kind="entity",floor=0,area={center=point(0,0,0),radius=10}})
+    equal(result.total,1);equal(result.unknown,1);equal(result.rows[1].id,"waypoint:alias")
+    equal(#result.rows[1].matchedBy,1);equal(result.rows[1].matchedBy[1].detail,"fuzzy alias/name/ID")
+end)
+
 print("Relation candidate checks "..passed.." passed")
 return "PASS relation candidate behavior"
