@@ -91,6 +91,7 @@ local duplicateSource = assert(Catalog.recordSource({kind="duplicate-fixture",si
     resolve=function(id) if id=="item:dup" then return duplicateValues[1] elseif id=="item:other" then return duplicateValues[2] end end}))
 local duplicates = finish(Catalog.buildJob({{sourceId="duplicates",signature="duplicates",recordSource=duplicateSource,records={},relations={}}}))
 check(search(duplicates, "rare common"), {"item:dup", "item:other"})
+check(search(duplicates, "rare", {fuzzy=true, maxCandidates=2}), {"item:dup", "item:other"})
 local overlay = build("private", {{id="item:01",kind="item",name="private common"},{id="item:06",kind="item",name="rare common"}})
 local composed = assert(finish(Composition.job(overlay, catalog, {metadataMiB=96})).catalog)
 check(search(composed, "rare common"), {"item:02", "item:06"})

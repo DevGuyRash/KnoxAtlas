@@ -1332,6 +1332,7 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
         for id,entity in pairs(virtualEntities) do if allowed[fold(entity.kind)] then extendSearch(id) end end
         result.prefilter={index="kind",candidates=searchSize(),catalog=Catalog.count(catalog)}
     end
+    local directTextScan=false
     local function blockPrefilter(index)
         if not index.complete or Tables.any(requiredKinds) or limits.maxTextValues<index.maxValues
             or limits.maxFieldBytes<index.maxBytes then return end
@@ -1379,7 +1380,8 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 end
             end
             -- A broad interactive query can stream rows directly instead of building a catalog-sized candidate list first.
-            if suppliedLimits.basicRows and suppliedLimits.deferDetails and index.gramBlocks and estimated>=searchSize() then return end
+            if suppliedLimits.basicRows and suppliedLimits.deferDetails and outputKind=="entity" and searchIds==catalog.idSource
+                and index.gramBlocks and estimated>=searchSize() then directTextScan=true;return end
             local lists,cost={},0
             local tracker,distinct
             if bestCost then
@@ -1538,9 +1540,12 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
             currentIndex=i
             spend()
             local id=searchId(i)
+            -- Compact providers can enumerate the same ID twice; postings normally remove the extra occurrence.
+            local source,ordinal
+            if directTextScan and searchIds==catalog.idSource then source,ordinal=RecordIds.locate(searchIds,i) end
             if candidateIds and not RecordIds.has(candidateIds,id) and not (virtualEntities[id] and candidateKinds[fold(virtualEntities[id].kind)]) then
                 if deferred and filterVisibility then visibilitySeen.add(Catalog.indexOf(catalog,id),id);spend() end
-            else
+            elseif not source or source.indexOf(id,spend)==ordinal then
                 if result.examined>=limits.maxCandidates then reason("Search reached the candidate limit; continue or refine the query"); result.countExact=false; result.selectionComplete=false; break end
                 local entity=resolve(id)
                 if entity then
