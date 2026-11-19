@@ -1424,15 +1424,23 @@ function Query.searchJob(catalog,ast,scope,suppliedLimits)
                 for position=1,blockIds and #blockIds or #index.blocks do
                     local block=index.blocks[blockIds and blockIds[position] or position]
                     local cursor=1
+                    local lastSlot
                     while true do
                         local found=block.text:find(fragment,cursor,true)
                         if not found then break end
-                        local lo,hi=1,#block.starts/4
+                        local lo,hi=lastSlot or 1,#block.starts/4
+                        -- Occurrences advance through this block. Most nearby hits belong to its next value.
+                        if lastSlot and lo<hi then
+                            local pivot=math.min(lo+2,hi)
+                            if Data.number(block.starts,(pivot-1)*4+1)<=found then lo=pivot else hi=pivot-1 end
+                            spend()
+                        end
                         while lo<hi do
                             local mid=math.floor((lo+hi+1)/2)
                             if Data.number(block.starts,(mid-1)*4+1)<=found then lo=mid else hi=mid-1 end
                             spend()
                         end
+                        lastSlot=lo
                         local ordinal=Data.number(block.ordinals,(lo-1)*4+1)
                         local id=Catalog.idAt(catalog,ordinal+1)
                         if ids[#ids]~=id then
