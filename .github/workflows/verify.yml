@@ -41,8 +41,10 @@ jobs:
           "$lua_dir/bin/luac5.1" -v
           printf '%s\n' "$lua_dir/bin" >> "$GITHUB_PATH"
       - name: Build and verify portable behavior
+        id: verify
         run: python3 tools/verify.py --evidence .local/ci-verification
       - name: Retain verification evidence
+        id: retain
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -51,3 +53,14 @@ jobs:
           path: .local/ci-verification
           include-hidden-files: true
           if-no-files-found: error
+
+      - name: Write verification receipt
+        if: always()
+        env:
+          VERIFY_STEP_OUTCOME: ${{ steps.verify.outcome }}
+          VERIFY_UPLOAD_OUTCOME: ${{ steps.retain.outcome }}
+          VERIFY_ARTIFACT_ID: ${{ steps.retain.outputs.artifact-id }}
+        run: python3 tools/ci_receipt.py .local/ci-verification/report.json
+      - name: Check receipt behavior
+        if: always()
+        run: python3 tests/ci_receipt.py
