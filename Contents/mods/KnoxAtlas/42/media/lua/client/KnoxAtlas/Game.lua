@@ -105,11 +105,21 @@ function Game.buildIndex()
     end)
 end
 
--- Zombie population baked into the map (0..1), not live zombies.
+-- Zombie population baked into the map (0..1), not live zombies. The map stores a
+-- byte per chunk; IsoMetaChunk turns it into 0.06 + 11.94 * (byte * 0.5 * population
+-- factor / 255). Undone here, real bytes are 0 in the wild and 1 to 10 in towns, and
+-- noisy from chunk to chunk, so a few chunks around the point are averaged.
+local POPULATION = { 4, 3, 2, 1, 0.35 }
+local AROUND = { 0, 0, 24, 0, -24, 0, 0, 24, 0, -24 }
 function Game.risk(x, y)
-    local chunk = getWorld():getMetaChunk(math.floor(x / 8), math.floor(y / 8))
-    if not chunk then return 0 end
-    return Util.clamp(chunk:getZombieIntensity(false) / 128, 0, 1)
+    local factor = POPULATION[sandbox("Zombies", 4)]
+    if not factor then return 0 end
+    local world, sum = getWorld(), 0
+    for i = 1, #AROUND, 2 do
+        local chunk = world:getMetaChunk(math.floor((x + AROUND[i]) / 8), math.floor((y + AROUND[i + 1]) / 8))
+        if chunk then sum = sum + (chunk:getZombieIntensity(false) - 0.06) / 11.94 * 255 / (0.5 * factor) end
+    end
+    return Util.clamp(sum / (#AROUND / 2) / 4, 0, 1)
 end
 
 function Game.load()

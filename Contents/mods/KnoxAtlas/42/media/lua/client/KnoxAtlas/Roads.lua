@@ -311,7 +311,7 @@ local function edgeCost(edge, opts)
     if opts.objective == "fast" then cost = edge.length * 22 / Roads.speed(edge.street) + 6
     elseif opts.objective == "quiet" and opts.risk then
         if edge.risk == nil then
-            local steps, sum = math.max(1, math.floor(edge.length / 30)), 0
+            local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
             for i = 0, steps do
                 local px, py = Roads.pointAlong(edge.pts, edge.cum, edge.length * i / steps)
                 sum = sum + opts.risk(px, py)
