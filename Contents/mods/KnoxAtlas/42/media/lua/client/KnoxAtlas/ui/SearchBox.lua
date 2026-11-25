@@ -40,6 +40,7 @@ function SearchBox:createChildren()
     self.entry.onCommandEntered = Log.guarded("search:enter", function() self:choose(self.list.index > 0 and self.list.index or self:firstRow()) end)
     self.entry.onPressDown = function() self.list:step(1) end
     self.entry.onPressUp = function() self.list:step(-1) end
+    self.entry.onOtherKey = function(_, key) if key == Keyboard.KEY_ESCAPE then self:close() end end
     self.entry.onMouseWheel = function(_, del) return self.list:onMouseWheel(del) end
     self:addChild(self.entry)
 
