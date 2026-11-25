@@ -4,7 +4,7 @@
 The game never touches the player's own Zomboid folder or desktop. Everything
 lives under --root, which can be deleted afterwards.
 
-  lab.py --root DIR start [--at X Y Z] [--size 1600x900] [--no-atlas] [--keep]
+  lab.py --root DIR start [--at X Y Z] [--size 1600x900] [--no-atlas] [--keep] [--server]
   lab.py --root DIR lua 'return getPlayer():getX()'     (or '-' for stdin)
   lab.py --root DIR shot out.png
   lab.py --root DIR x click 100 200 [button] | move X Y | key Escape | type text | wheel X Y up|down
@@ -72,7 +72,10 @@ class Lab:
             (self.cache / "options.ini").write_text(OPTIONS.format(w=w, h=h, font=args.font))
         for stale in self.lua.glob("*.txt"):
             stale.unlink()
-        if args.continue_save:
+        server = self.serve(enabled, args.keep) if args.server else None
+        if server:
+            (self.lua / "connect.txt").write_text(f"lab\nlab-only-password\n{server['port']}\n")
+        elif args.continue_save:
             (self.lua / "continue.txt").write_text("1\n")
         else:
             (self.lua / "start.txt").write_text("\n".join(map(str, args.at)) + "\n")
@@ -95,8 +98,34 @@ class Lab:
             cmd.append("-debug")
         log = open(self.root / "client.log", "wb")
         java = subprocess.Popen(cmd, cwd=GAME, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        self.state_file.write_text(json.dumps({"xvfb": xvfb.pid, "java": java.pid, "display": display, "size": args.size}))
+        self.state_file.write_text(json.dumps({"xvfb": xvfb.pid, "java": java.pid, "display": display, "size": args.size, **({"server": server["pid"]} if server else {})}))
         print(json.dumps(self.state))
+
+    def serve(self, enabled, keep):
+        """A private dedicated server on loopback, with checksums on as in real play."""
+        cache = self.root / "server"
+        if cache.exists() and not keep:
+            shutil.rmtree(cache)
+        (cache / "Server").mkdir(parents=True, exist_ok=True)
+        (cache / "mods").mkdir(exist_ok=True)
+        for name in enabled:
+            link(cache / "mods" / name, (self.cache / "mods" / name).resolve())
+        port = 42760
+        (cache / "Server/lab.ini").write_text(f"DefaultPort={port}\nUDPPort={port + 1}\nMods={';'.join(enabled)}\nWorkshopItems=\nDoLuaChecksum=true\nPublic=false\nUPnP=false\n"
+            "Open=true\nAutoCreateUserInWhiteList=true\nMaxPlayers=4\nPauseEmpty=true\nMap=Muldraugh, KY\n")
+        log_path = self.root / "server.log"
+        log = open(log_path, "wb")
+        env = dict(os.environ, LD_LIBRARY_PATH=f"{GAME}/natives:{GAME}:{GAME}/jre64/lib")
+        env.pop("LD_PRELOAD", None)
+        process = subprocess.Popen([str(GAME / "jre64/bin/java"), "-Xms512m", "-Xmx3072m", "-XX:+UseZGC", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED",
+            "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED", f"-Duser.home={self.root / 'home'}", "-Dzomboid.steam=0", "-Djava.library.path=.:natives", "-cp", ".:projectzomboid.jar",
+            "zombie.network.GameServer", f"-cachedir={cache}", "-nosteam", "-servername", "lab", "-ip", "127.0.0.1", "-port", str(port), "-udpport", str(port + 1),
+            "-adminusername", "labadmin", "-adminpassword", "lab-only-password"], cwd=GAME, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(240):
+            time.sleep(.5)
+            if "SERVER STARTED" in log_path.read_text(errors="replace") or not alive(process.pid):
+                break
+        return {"pid": process.pid, "port": port}
 
     def run_lua(self, code, timeout):
         if code == "-":
@@ -146,14 +175,15 @@ class Lab:
 
     def stop(self):
         state = self.state
-        for name in ("java", "xvfb"):
+        names = [n for n in ("java", "server", "xvfb") if n in state]
+        for name in names:
             if alive(state[name]):
                 os.killpg(os.getpgid(state[name]), signal.SIGTERM)
         for _ in range(40):
-            if not any(alive(state[n]) for n in ("java", "xvfb")):
+            if not any(alive(state[n]) for n in names):
                 break
             time.sleep(.25)
-        for name in ("java", "xvfb"):
+        for name in names:
             if alive(state[name]):
                 os.killpg(os.getpgid(state[name]), signal.SIGKILL)
         self.state_file.unlink()
@@ -188,6 +218,7 @@ def main():
     p.add_argument("--keep", action="store_true", help="keep the existing cache")
     p.add_argument("--continue-save", action="store_true")
     p.add_argument("--debug", action="store_true")
+    p.add_argument("--server", action="store_true", help="also run a private dedicated server and join it")
     p.add_argument("--mod", action="append")
     p = sub.add_parser("lua"); p.add_argument("code"); p.add_argument("--timeout", type=float, default=60)
     p = sub.add_parser("shot"); p.add_argument("path")

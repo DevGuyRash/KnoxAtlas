@@ -146,6 +146,15 @@ function Trip.update(x, y)
     else
         Trip.offSince = nil
     end
+    if not isOff then
+        for i, v in ipairs(leg.vias or {}) do
+            if not v.passed and at >= leg.viaEnds[i] - 4 then
+                v.passed = true
+                Route.dirty = true
+                Log.step("chosen road driven", { road = v.key, at = Util.round(at) })
+            end
+        end
+    end
     local turn = nil
     for _, t in ipairs(Trip.turns) do if t.at > at + 3 then turn = t break end end
     local remaining = math.max(total - at, 0) + leg.endGap

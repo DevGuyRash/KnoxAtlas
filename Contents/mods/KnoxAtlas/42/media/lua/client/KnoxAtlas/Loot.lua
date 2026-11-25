@@ -2,7 +2,7 @@
 -- (SuburbsDistributions, ProceduralDistributions, VehicleDistributions), so mods
 -- and sandbox settings are included. The chance follows
 -- ItemPickerJava.doRollItemInternal: every roll succeeds when
---   Rand.Next(10000) <= weight * 100 * lootModifier * lootMultiplier
+--   Rand.Next(10000) < weight * 100 * lootModifier * lootMultiplier
 -- with junk lists using 1.4 x weight and no modifier. The zombie-density bonus is
 -- left out because it depends on live state, so a figure is "about".
 local Loot = { ready = false, lists = {}, byItem = {}, inList = {} }
@@ -49,8 +49,14 @@ local function readList(key, def, env)
     return list
 end
 
--- Which procedural list a container gets: forced entries only apply in special
--- tiles or zones, so they are marked conditional and share no weight.
+function Loot.split(text)
+    local out = {}
+    for piece in string.gmatch(text, "[^;]+") do out[#out + 1] = piece end
+    return out
+end
+
+-- Which procedural list a container gets. Forced entries replace the draw, but
+-- only where their tile, item, zone or room is present.
 local function addProcedural(room, container, def)
     local total = 0
     for _, p in pairs(def.procList or {}) do
@@ -65,14 +71,16 @@ local function addProcedural(room, container, def)
             local forced = p.forceForItems or p.forceForZones or p.forceForTiles or p.forceForRooms
             local w = tonumber(p.weightChance) or 0
             if w <= 0 then w = 1 end
-            list.sources[#list.sources + 1] = { room = room, container = container, share = forced and 1 or w / math.max(total, 1), forced = forced and true or nil }
+            list.sources[#list.sources + 1] = { room = room, container = container, share = forced and 1 or w / math.max(total, 1),
+                -- forceForRooms can be checked per building; the rest depend on the exact fixture.
+                needs = p.forceForRooms and Loot.split(p.forceForRooms) or nil, special = (p.forceForItems or p.forceForZones or p.forceForTiles) and true or nil }
         end
     end
 end
 
 -- env = { suburbs, procedural, vehicles, modifier(fullType), multiplier, rollsMultiplier }
 function Loot.builder(env)
-    Loot.ready, Loot.lists, Loot.byItem = false, {}, {}
+    Loot.ready, Loot.lists, Loot.byItem, Loot.inList = false, {}, {}, {}
     local tasks = {}
     for key, def in pairs(env.procedural or {}) do
         if type(def) == "table" then tasks[#tasks + 1] = function() readList(key, def, env) end end
@@ -144,7 +152,8 @@ function Loot.builder(env)
 end
 
 -- Everywhere a set of item types can appear, as
---   rooms    = { [room] = { chance = per-container chance, containers = { [type] = chance } } }
+--   rooms    = { [room] = { chance = per-container chance, containers = { [type] = chance },
+--                           special = chance in particular fixtures only, needs = { { rooms, chance, container } } } }
 --   anywhere = { [containerType] = chance }   containers in rooms with no table of their own
 --   zombies, bags, vehicles = { [name] = chance }
 function Loot.sources(types)
@@ -164,8 +173,12 @@ function Loot.sources(types)
                     else add(out.anywhere, s.container, chance) end
                 else
                     local room = out.rooms[s.room]
-                    if not room then room = { chance = 0, containers = {} } out.rooms[s.room] = room end
-                    add(room.containers, s.container, chance)
+                    if not room then room = { chance = 0, containers = {}, special = 0, fixtures = {}, needs = {} } out.rooms[s.room] = room end
+                    if s.special then
+                        add(room.fixtures, s.container, chance)
+                        if room.fixtures[s.container] > room.special then room.special = room.fixtures[s.container] end
+                    elseif s.needs then room.needs[#room.needs + 1] = { rooms = s.needs, chance = chance, container = s.container }
+                    else add(room.containers, s.container, chance) end
                 end
             end
         end
@@ -182,7 +195,7 @@ function Loot.inRoom(room, limit)
     local best = {}
     for _, list in pairs(Loot.lists) do
         for _, s in ipairs(list.sources) do
-            if s.room == room then
+            if s.room == room and not s.needs then
                 for item, chance in pairs(list.items) do
                     local v = chance * s.share
                     if not best[item] or v > best[item] then best[item] = v end

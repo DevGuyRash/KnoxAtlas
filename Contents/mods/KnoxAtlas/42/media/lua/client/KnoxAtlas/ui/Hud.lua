@@ -26,7 +26,7 @@ end
 
 local function menuActions()
     return {
-        { id = "map", icon = "map_eye", label = t("openMap"), run = function() Actions.openMap() end },
+        { id = "map", icon = "map_eye", label = t("openMap"), run = function() return Actions.openMap() end },
         { id = "skip", label = t("skipStop"), when = function() return #Route.pending() > 1, "only one stop left" end, run = function() Route.setDone(Route.nextStop(), true) end },
         { id = "pause", label = t("routePause"), run = function() Route.pause() end },
         { id = "voice", label = t("chime"), checked = function() return Options.get("voice") == true end, run = function() Options.toggle("voice") end },

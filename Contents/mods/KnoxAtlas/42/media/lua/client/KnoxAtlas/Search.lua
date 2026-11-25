@@ -127,6 +127,8 @@ function Search.score(query, text, allowFuzzy)
     return best
 end
 
+local SPECIAL = 0.25
+
 local function seenCount(group)
     local n = 0
     for _, t in ipairs(group.types) do
@@ -236,13 +238,24 @@ function Search.where(group, x, y, accept, limit)
     for room, info in pairs(sources.rooms) do
         for _, index in ipairs(World.byRoom[room] or {}) do
             local row = best[index]
-            local rooms = World.buildings[index].rooms[room] or 1
-            -- More rooms of the kind means more containers to try.
-            local chance = 1 - (1 - info.chance) ^ math.min(rooms, 6)
-            if not row then best[index] = { chance = chance, room = room, top = info.chance, containers = info.containers }
-            else
-                row.chance = 1 - (1 - row.chance) * (1 - chance)
-                if info.chance > row.top then row.room, row.top, row.containers = room, info.chance, info.containers end
+            local present = World.buildings[index].rooms
+            local top, containers, special = info.chance, info.containers, false
+            for _, need in ipairs(info.needs) do
+                for _, other in ipairs(need.rooms) do
+                    if present[other] and need.chance > top then top, containers = need.chance, { [need.container] = need.chance } end
+                end
+            end
+            -- Only some fixtures of the kind qualify, and which ones is not known
+            -- until the place is loaded: worth a look, worth less than a sure one.
+            if info.special * SPECIAL > top then top, containers, special = info.special * SPECIAL, info.fixtures, true end
+            if top > 0 then
+                -- More rooms of the kind means more containers to try.
+                local chance = 1 - (1 - top) ^ math.min(present[room] or 1, 6)
+                if not row then best[index] = { chance = chance, room = room, top = top, containers = containers, special = special }
+                else
+                    row.chance = 1 - (1 - row.chance) * (1 - chance)
+                    if top > row.top then row.room, row.top, row.containers, row.special = room, top, containers, special end
+                end
             end
         end
     end

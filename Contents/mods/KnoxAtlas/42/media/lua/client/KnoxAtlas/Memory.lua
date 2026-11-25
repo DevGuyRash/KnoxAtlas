@@ -249,25 +249,25 @@ function Memory.load()
     Memory.dirty = false
 end
 
+-- Anything that could not be written stays marked, so the next save tries again.
 function Memory.save()
-    local written = 0
+    local written, left = 0, {}
     for cellKey in pairs(Memory.dirtyCells) do
         local rows = {}
         for _, record in pairs(Memory.cells[cellKey] or {}) do rows[#rows + 1] = record end
         Util.sortBy(rows, function(r) return r.key end)
-        Store.save("seen-" .. cellKey, rows)
-        written = written + 1
+        if Store.save("seen-" .. cellKey, rows) then written = written + 1 else left[cellKey] = true end
     end
-    Memory.dirtyCells = {}
+    Memory.dirtyCells = left
     if Memory.dirty then
         local cells, buildings, vehicles = {}, {}, {}
         for _, key in ipairs(Util.sortedKeys(Memory.cellNames)) do cells[#cells + 1] = { cell = key } end
         for _, key in ipairs(Util.sortedKeys(Memory.buildings)) do buildings[#buildings + 1] = Memory.buildings[key] end
         for _, key in ipairs(Util.sortedKeys(Memory.vehicles)) do vehicles[#vehicles + 1] = Memory.vehicles[key] end
-        Store.save("cells", cells)
-        Store.save("buildings", buildings)
-        Store.save("vehicles", vehicles)
-        Memory.dirty = false
+        local ok = Store.save("cells", cells)
+        ok = Store.save("buildings", buildings) and ok
+        ok = Store.save("vehicles", vehicles) and ok
+        Memory.dirty = not ok
     end
     return written
 end

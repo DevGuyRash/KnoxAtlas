@@ -4,12 +4,16 @@
 -- An action is { id, label, icon?, when?, run?, children?, checked?, tip? } where
 --   when(ctx)      -> true, or false and a short reason
 --   label(ctx)     -> text (or a plain string)
---   children(ctx)  -> list of actions for a submenu
+--   children(ctx)  -> list of actions for a submenu; lazy = true works it out only
+--                     when pointed at, for lists that cost something to make
 -- An entry whose submenu ends up empty is not shown at all.
 local Log = require "KnoxAtlas/Log"
 local Snap = require "KnoxAtlas/Snap"
 local Targets = require "KnoxAtlas/ui/Targets"
 local Theme = require "KnoxAtlas/ui/Theme"
+local World = require "KnoxAtlas/World"
+local Memory = require "KnoxAtlas/Memory"
+local Vehicles = require "KnoxAtlas/Vehicles"
 local Menus = { actions = {} }
 
 function Menus.define(action)
@@ -22,6 +26,14 @@ function Menus.describe(ctx)
         x = ctx.x and math.floor(ctx.x), y = ctx.y and math.floor(ctx.y) }
     if ctx.container then out.container = Snap.container(ctx.container, 12) end
     if ctx.vehicle then out.vehicle = Snap.vehicle(ctx.vehicle) end
+    if ctx.building then out.building = { id = ctx.building.id, title = World.title(ctx.building) } end
+    local id = (ctx.building and ctx.building.id) or (ctx.target and ctx.target.building)
+    local state = id and Memory.building(id)
+    if state then out.buildingState = { seen = state.seen, known = state.known, done = state.done, entered = state.entered } end
+    if ctx.vehicle then
+        local known = Vehicles.find(ctx.vehicle)
+        out.vehicleKept = known and known.own or false
+    end
     if ctx.record then out.remembered = { key = ctx.record.key, items = ctx.record.count, at = ctx.record.at, mine = ctx.record.mine, ignored = ctx.record.ignored } end
     return out
 end
@@ -37,7 +49,10 @@ function Menus.run(action, ctx)
     local ok, result, why = Log.guard("action:" .. action.id, action.run, ctx)
     if not ok then return false end
     local done = result ~= false
-    trace:finish(done, done and (type(result) == "string" and result or "done") or (why or "refused"), { after = { route = Snap.extra.route(), selection = Snap.extra.selection and Snap.extra.selection() } })
+    -- The record may have been replaced while the action ran.
+    if ctx.record and not ctx.record.vehicle then ctx.record = Memory.find(ctx.record.key, ctx.record.x, ctx.record.y) end
+    trace:finish(done, done and (type(result) == "string" and result or "done") or (why or "nothing changed"),
+        { after = { ctx = Menus.describe(ctx), player = Snap.player(), route = Snap.extra.route(), selection = Snap.extra.selection() } })
     return done
 end
 
@@ -48,13 +63,15 @@ local function allowed(action, ctx, report, path)
     return ok
 end
 
-local function fill(menu, actions, ctx, report, prefix)
+local fill
+fill = function(menu, actions, ctx, report, prefix)
     local added = 0
     for _, action in ipairs(actions) do
         local path = prefix .. action.id
         if allowed(action, ctx, report, path) then
             local label = text(action.label, ctx)
-            local children = action.children and action.children(ctx)
+            -- A lazy submenu is worked out when it is first pointed at.
+            local children = action.children and not action.lazy and action.children(ctx)
             local show = true
             local sub, count = nil, 0
             if children then
@@ -69,11 +86,26 @@ local function fill(menu, actions, ctx, report, prefix)
                 children = visible
             end
             if show then
-                local option = menu:addOption(label, action, action.run and not children and Menus.run or nil, ctx)
+                local option = menu:addOption(label, action, action.run and not action.children and Menus.run or nil, ctx)
                 if children then
                     sub = ISContextMenu:getNew(menu)
                     menu:addSubMenu(option, sub)
                     count = fill(sub, children, ctx, report, path .. "/")
+                end
+                if action.lazy then
+                    sub = ISContextMenu:getNew(menu)
+                    menu:addSubMenu(option, sub)
+                    local filled = false
+                    option.onHighlightParams = {}
+                    option.onHighlight = function(_, _, on)
+                        if not on or filled then return end
+                        filled = true
+                        Log.guard("menu:" .. path, function()
+                            local began, inner = getTimestampMs(), { offered = {}, hidden = {} }
+                            fill(sub, action.children(ctx), ctx, inner, path .. "/")
+                            Log.info("menu", { opened = path, offered = inner.offered, hidden = inner.hidden, ms = getTimestampMs() - began })
+                        end)
+                    end
                 end
                 if action.icon then option.iconTexture = Theme.icon(text(action.icon, ctx)) end
                 if action.texture then option.iconTexture = text(action.texture, ctx) end
@@ -89,7 +121,7 @@ local function fill(menu, actions, ctx, report, prefix)
                     end
                 end
                 if action.info then option.notAvailable = false option.onSelect = nil end
-                report.offered[#report.offered + 1] = children and (path .. " (" .. tostring(count) .. ")") or path
+                report.offered[#report.offered + 1] = children and (path .. " (" .. tostring(count) .. ")") or (action.lazy and (path .. " (...)") or path)
                 added = added + 1
             end
         end

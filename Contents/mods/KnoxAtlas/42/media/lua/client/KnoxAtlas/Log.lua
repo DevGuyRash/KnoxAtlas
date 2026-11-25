@@ -59,7 +59,12 @@ function Trace:finish(ok, result, fields)
     fields = fields or {}
     fields.intent, fields.ok, fields.result, fields.ms = self.intent, ok, result, clock() - self.began
     Log.write(ok and "I" or "W", "outcome", fields, self.id)
-    if Log.current == self then Log.current = self.parent end
+    if Log.current == self then
+        -- A parent may have finished first; never go back to a finished one.
+        local parent = self.parent
+        while parent and parent.done do parent = parent.parent end
+        Log.current = parent
+    end
 end
 
 function Log.begin(intent, fields)
@@ -106,7 +111,11 @@ function Log.guard(name, fn, ...)
         Log.error("fault", { hook = name, message = tostring(a), count = fault.n, disabled = fault.off or false,
             intent = Log.current and Log.current.intent, state = snap })
     end
-    while Log.current and Log.current ~= depth do Log.current:finish(false, "fault: " .. tostring(a)) end
+    while Log.current and Log.current ~= depth do
+        local open = Log.current
+        open:finish(false, "fault: " .. tostring(a))
+        if Log.current == open then Log.current = open.parent end
+    end
     return false
 end
 

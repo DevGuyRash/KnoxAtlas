@@ -132,12 +132,12 @@ function Game.load()
 end
 
 function Game.save(why)
-    if not Store.world then return end
+    if not Store.world or not Game.loaded then return end
     local began = getTimestampMs()
     local cells = Memory.save()
     if Route.dirty or Route.paceDirty then
-        Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan } })
-        Route.dirty, Route.paceDirty = false, false
+        local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan } })
+        if ok then Route.dirty, Route.paceDirty = false, false end
     end
     if why ~= "periodic" then Store.stamp(getGameTime():getWorldAgeHours()) end
     Log.debug("save", { why = why, cells = cells, ms = getTimestampMs() - began })
@@ -154,9 +154,31 @@ end
 Snap.extra.memory = function() return { containers = Memory.total, visit = Watch.visit and Watch.visit.key, inside = Watch.inside and Watch.inside.id } end
 Snap.extra.index = function() return { ready = Game.ready, jobs = #Work.queue } end
 
+-- On a server the clock and account arrive shortly after the world does, and both
+-- decide which history belongs to it.
+local SETTLE_MS = 4000
+
+function Game.start()
+    Game.loadAt = getTimestampMs() + (isClient() and SETTLE_MS or 0)
+    Game.loaded = false
+    Game.buildIndex()
+end
+
 local fast, slow, minute, autosave = 0, 0, 0, 0
 function Game.tick()
     local now = getTimestampMs()
+    if Game.loadAt and now >= Game.loadAt and Game.player() then
+        Game.loadAt = nil
+        minute, autosave = now, now
+        Log.guard("load", Game.load)
+        Game.loaded = true
+        if Game.ready and Route.exists() then Route.calculate("loaded") end
+        Log.info("player", { state = Snap.state() })
+    end
+    if not Game.loaded then
+        Log.guard("work", Work.tick, 8)
+        return
+    end
     -- Building the index may use more of a frame while the map covers the world.
     Log.guard("work", Work.tick, (ISWorldMap_instance and ISWorldMap_instance:isVisible()) and 12 or 4)
     local player = Game.player()

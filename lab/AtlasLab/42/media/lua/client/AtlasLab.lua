@@ -93,11 +93,33 @@ local function newGame()
     forceChangeState(LoadingQueueState.new())
 end
 
+-- Multiplayer: connect with a throwaway account and take the default spawn.
+local function join(config)
+    if not Lab.connecting then
+        Lab.connecting = true
+        ConnectToServer.instance:connect(MainScreen.instance.bottomPanel, "", config[1], config[2], "127.0.0.1", "", config[3], "", false, true, 1)
+    elseif Lab.connected and not Lab.joined and not checkSavePlayerExists() then
+        Lab.joined = true
+        MapSpawnSelect.instance:useDefaultSpawnRegion()
+        MapSpawnSelect.instance:setVisible(false)
+        CharacterCreationMain.instance:randomGenericOutfit()
+        CharacterCreationMain.instance:initPlayer()
+        GameWindow.doRenderEvent(false)
+        forceChangeState(LoadingQueueState.new())
+    end
+end
+Events.OnConnected.Add(function() Lab.connected = true end)
+
 local menuTicks = 0
 local function menuTick()
     Lab.poll()
     menuTicks = menuTicks + 1
     local config = slurp("atlaslab/start.txt")
+    local server = slurp("atlaslab/connect.txt")
+    if server then
+        if menuTicks > 60 then join(server) end
+        return
+    end
     if config and menuTicks > 60 then newGame() end
     if not config and not Lab.launched and menuTicks > 60 and slurp("atlaslab/continue.txt") then
         Lab.launched = true

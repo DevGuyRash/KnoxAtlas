@@ -35,7 +35,7 @@ end
 function Dock:createChildren()
     self.closeButton = ISButton:new(0, 0, 20, 20, "", self, Log.guarded("dock:close", function() self:dismiss("button") end))
     self.closeButton:initialise()
-    self.closeButton:setImage(getTexture("media/ui/Dialog_Titlebar_CloseIcon.png"))
+    self.closeButton:setImage(getTexture("media/ui/inventoryPanes/Button_Close.png"))
     self.closeButton:setDisplayBackground(false)
     self:addChild(self.closeButton)
     self.list = Rows:new(1, 0, 100, 100)
@@ -141,6 +141,7 @@ local function itemView(sel)
             local b = row.building
             local progress = Memory.progress(b)
             local sub = t("likelyRow", t("chance" .. Loot.word(row.top)), Names.room(row.room), containerNames(row.containers))
+            if row.special then sub = t("someFixtures") .. "  -  " .. sub end
             if progress == "done" then sub = t("alreadySearched") .. "  -  " .. sub end
             local r = placeRow(Targets.building(b), sub, Game.distance(Util.dist(x, y, b.cx, b.cy)))
             r.faded = progress == "done"
@@ -352,7 +353,7 @@ function Dock:rebuild()
         menuButton(add(), t("more"), function(x, y) Menus.open(Actions.routeChildren(), ctx, x, y, true) end)
     elseif view.target then
         local ctx = { surface = "card", target = view.target, x = view.target.x, y = view.target.y, focus = self.list }
-        if Game.ready and view.target.kind ~= "stop" then
+        if Game.ready and Game.loaded and view.target.kind ~= "stop" then
             actionButton(add(), Actions.place[1], ctx, t("go"))
             if Route.exists() then menuButton(add(), t("addStop"), function(x, y) Menus.open(Actions.place[2].children(ctx), ctx, x, y, true) end) end
         end

@@ -35,16 +35,27 @@ local function safe(s)
     return (string.gsub(tostring(s), "[^%w%-_]", "_"))
 end
 
--- Identifies the save, or the server and account.
+-- Identifies the save. In singleplayer an id is kept inside the save itself, so a
+-- restored backup finds its history and a new world with an old name does not. On a
+-- server the game's own folder name holds the address, port and a hash of the account.
 function Store.worldKey()
-    if isClient() then
-        local player = getPlayer()
-        return safe("mp-" .. tostring(getServerIP()) .. "-" .. tostring(getServerPort()) .. "-" .. tostring(player and player:getUsername() or "player"))
-    end
-    return safe("sp-" .. tostring(getWorld():getGameMode()) .. "-" .. tostring(getWorld():getWorld()))
+    if isClient() then return safe("mp-" .. tostring(getWorld():getWorld())) end
+    local data = ModData.getOrCreate("KnoxAtlas")
+    if not data.world then data.world = string.format("%d%04d", getTimestamp(), ZombRand(10000)) end
+    return safe("sp-" .. tostring(getWorld():getWorld()) .. "-" .. data.world)
 end
 
 local function path(name) return Store.root .. Store.world .. "/" .. name .. ".txt" end
+
+-- PrintWriter hides write errors (a full disk, say), so the copy is read back
+-- before the good one is replaced.
+local function writeChecked(target, lines)
+    if not writeLines(target, lines) then return false end
+    local back = readLines(target)
+    if not back or #back ~= #lines then return false end
+    for i = 1, #lines do if back[i] ~= lines[i] then return false end end
+    return true
+end
 
 -- A list of JSON lines, or nil when there is nothing usable.
 function Store.load(name)
@@ -70,20 +81,21 @@ end
 function Store.save(name, rows)
     local lines = {}
     for i = 1, #rows do lines[i] = Json.encode(rows[i]) end
-    local ok = writeLines(path(name .. ".new"), lines) and writeLines(path(name), lines)
-    Log.debug("store", { what = "saved", file = name, rows = #rows, ok = ok })
+    local ok = writeChecked(path(name .. ".new"), lines) and writeChecked(path(name), lines)
+    if ok then Log.debug("store", { what = "saved", file = name, rows = #rows })
+    else Log.error("store", { what = "could not save", file = name, rows = #rows }) end
     return ok
 end
 
--- A wiped server or recreated save can reuse a name. Its clock is the tell: if
--- the world is younger than it was when last saved, start a separate history.
+-- A wiped server keeps its address. Its clock is the tell: a world in its first
+-- days that used to be older has started over, and gets a separate history.
 function Store.open(worldAgeHours)
     local base = Store.worldKey()
     Store.world = base
     local meta = Store.load("world")
     meta = meta and meta[1]
     local generation = meta and meta.generation or 0
-    if meta and meta.age and worldAgeHours < meta.age - 24 then
+    if isClient() and meta and meta.age and worldAgeHours < 72 and worldAgeHours < meta.age - 24 then
         generation = generation + 1
         Log.warn("store", { what = "world restarted", before = meta.age, now = worldAgeHours, generation = generation })
     end

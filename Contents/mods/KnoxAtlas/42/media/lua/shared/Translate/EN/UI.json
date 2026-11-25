@@ -102,7 +102,7 @@
   "UI_KnoxAtlas_andMore": "and %1 more",
   "UI_KnoxAtlas_empty": "Empty",
   "UI_KnoxAtlas_restock_possible": "May have restocked since you looked",
-  "UI_KnoxAtlas_restock_never_playerMade": "Player-built: never restocks",
+  "UI_KnoxAtlas_restock_never_playerMade": "Never restocks",
   "UI_KnoxAtlas_restock_never_zone": "Outside town zones: never restocks",
   "UI_KnoxAtlas_restock_never_construction": "Construction here stops restocking",
   "UI_KnoxAtlas_restock_full": "Won't restock while it holds %1 or more items",
@@ -219,5 +219,8 @@
   "UI_KnoxAtlas_opt_log_off": "Errors only",
   "UI_KnoxAtlas_opt_log_normal": "Interactions",
   "UI_KnoxAtlas_opt_log_detailed": "Everything",
-  "UI_KnoxAtlas_hudReset": "Put this strip back"
+  "UI_KnoxAtlas_hudReset": "Put this strip back",
+  "UI_KnoxAtlas_restock_never_safehouse": "In a safehouse: never restocks here",
+  "UI_KnoxAtlas_someFixtures": "Some fixtures only",
+  "UI_KnoxAtlas_restock_maybe": "May have restocked, if nobody was around"
 }

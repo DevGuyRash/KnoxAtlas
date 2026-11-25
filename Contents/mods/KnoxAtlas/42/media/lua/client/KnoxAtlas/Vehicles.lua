@@ -41,7 +41,7 @@ function Vehicles.tick(player, now)
     local x, y = player:getX(), player:getY()
     local last = Vehicles.sample
     local driving = v ~= nil and v:getDriver() == player
-    Vehicles.sample = { x = x, y = y, t = now, v = v, speed = getGameSpeed() }
+    Vehicles.sample = { x = x, y = y, t = now, v = v, driving = driving, speed = getGameSpeed() }
     if not last or last.v ~= v or last.speed ~= 1 or getGameSpeed() ~= 1 then Vehicles.run = nil return end
     local dt = (now - last.t) / 1000
     if dt <= 0 or dt > 3 then Vehicles.run = nil return end

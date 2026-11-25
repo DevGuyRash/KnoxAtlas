@@ -1,6 +1,7 @@
--- Connects the atlas to the game's own screens and events. Native behaviour runs
--- first and unchanged; everything added is guarded so a fault here cannot take
--- the map or a context menu down with it.
+-- Connects the atlas to the game's own screens and events. Native behaviour is
+-- called through except where the atlas handles the input itself (Escape while a
+-- panel is open, a click on one of its pins, the controller's free A button on the
+-- map). Everything added is guarded so a fault cannot take the screen down with it.
 local Log = require "KnoxAtlas/Log"
 local Snap = require "KnoxAtlas/Snap"
 local Options = require "KnoxAtlas/Options"
@@ -9,6 +10,8 @@ local Route = require "KnoxAtlas/Route"
 local Trip = require "KnoxAtlas/Trip"
 local Watch = require "KnoxAtlas/Watch"
 local Vehicles = require "KnoxAtlas/Vehicles"
+local Memory = require "KnoxAtlas/Memory"
+local ActionLog = require "KnoxAtlas/ActionLog"
 local Items = require "KnoxAtlas/Items"
 local World = require "KnoxAtlas/World"
 local Util = require "KnoxAtlas/Util"
@@ -28,25 +31,40 @@ local Install = { done = false }
 -- `pending` is applied when the map really appears.
 local pending = nil
 
-local function applyPending()
+local function settle(ok, result)
     local p = pending
     pending = nil
-    if not p or getTimestampMs() - p.at > 15000 then return end
+    if p and p.trace then p.trace:finish(ok, result) end
+end
+
+-- The game may refuse (too dark, interrupted); say so rather than leave it open.
+function Install.expire()
+    if pending and getTimestampMs() - pending.at > 8000 then settle(false, "the map never opened") end
+end
+
+local function applyPending()
+    local p = pending
+    if not p then return end
+    Log.current = p.trace
     if p.fn then p.fn() end
     if p.x then Actions.centerOn(p.x, p.y) end
     if p.search then
         local box = ISWorldMap_instance.atlasSearch
         if box then box:open() end
     end
+    settle(true, "map open")
 end
 
 function Actions.openMap(x, y, fn, search)
-    pending = { x = x, y = y, fn = fn, search = search, at = getTimestampMs() }
+    if pending then settle(false, "replaced by another request") end
+    local trace = Log.begin("map.open", { x = x, y = y, search = search or nil, state = Snap.state() })
+    pending = { x = x, y = y, fn = fn, search = search, at = getTimestampMs(), trace = trace }
+    -- It finishes later, so it must not become the parent of whatever comes next.
+    Log.current = trace.parent
     local map = ISWorldMap_instance
     if map and map:isVisible() then applyPending() return "already open" end
     if not ISWorldMap.IsAllowed() then
-        pending = nil
-        Log.step("map not opened", { why = "AllowWorldMap is off" })
+        settle(false, "AllowWorldMap is off")
         return false, "map not allowed"
     end
     ISWorldMap.ToggleWorldMap(0)
@@ -115,7 +133,14 @@ local function hookMap()
         if not inGame() then return end
         Log.guard("map:attach", attach, self)
         Log.guard("map:draw", MapLayer.draw, self)
-        if self.atlasDock then Log.guard("map:dock", self.atlasDock.sync, self.atlasDock) end
+        local on = Options.get("search") == true
+        if self.atlasSearch and self.atlasSearch:isVisible() ~= on then
+            self.atlasSearch:close()
+            self.atlasSearch:setVisible(on)
+        end
+        if self.atlasDock then
+            if on then Log.guard("map:dock", self.atlasDock.sync, self.atlasDock) else self.atlasDock:setVisible(false) end
+        end
     end
 
     local rightUp = ISWorldMap.onRightMouseUp
@@ -135,7 +160,7 @@ local function hookMap()
 
     local up = ISWorldMap.onMouseUp
     ISWorldMap.onMouseUp = function(self, x, y)
-        local clicked = self.dragging and not self.dragMoved and not (self.symbolsUI and self.symbolsUI.currentTool)
+        local clicked = self.dragging and not self.dragMoved and not (self.symbolsUI and self.symbolsUI.currentTool) and not self.mouseOverPrintMedia and not self.mouseOverStashMap
         local typing = self.atlasSearch and self.atlasSearch:isTyping()
         if clicked and inGame() then
             local handled = false
@@ -189,7 +214,7 @@ local function hookMap()
     ISWorldMap.onJoypadDown = function(self, button, joypadData)
         local free = button == Joypad.AButton and not (self.symbolsUI and self.symbolsUI.currentTool) and not self.mouseOverPrintMedia and not self.mouseOverStashMap
             and not (self.stashMapUI and self.stashMapUI:isVisible())
-        if free and inGame() then
+        if free and inGame() and Options.get("search") then
             Log.guard("map:joypad", function()
                 local x, y = self.width / 2, self.height / 2
                 Menus.open(Actions.map, MapLayer.context(self, x, y), x + self:getAbsoluteX(), y + self:getAbsoluteY())
@@ -238,7 +263,7 @@ end
 -- World and inventory menus --------------------------------------------------
 
 -- Only things the atlas has something to say about: a remembered container, a
--- vehicle, or the way into a building that has been entered.
+-- vehicle that is yours or could be, or the way into a building you have entered.
 local function worldContext(playerNum, objects)
     local ctx = { surface = "world" }
     local seen = {}
@@ -263,11 +288,23 @@ local function worldContext(playerNum, objects)
             local building = (o:getSquare() and o:getSquare():getBuilding()) or (other and other:getBuilding())
             local b = building and World.fromDef(building:getDef())
             local exterior = other and o:getSquare() and o:getSquare():getBuilding() ~= other:getBuilding()
-            if b and exterior then ctx.building = b end
+            local state = b and Memory.building(b.id)
+            if b and exterior and state and state.entered then ctx.building = b end
         end
     end
-    local vehicle = IsoObjectPicker.Instance:PickVehicle(getMouseXScaled(), getMouseYScaled())
-    if vehicle then ctx.vehicle = vehicle end
+    local player = getSpecificPlayer(playerNum)
+    local vehicle = nil
+    if JoypadState.players[playerNum + 1] then
+        -- A controller points with squares; the mouse may be anywhere.
+        for sq in pairs(seen) do vehicle = vehicle or sq:getVehicleContainer() end
+    else
+        vehicle = IsoObjectPicker.Instance:PickVehicle(getMouseXScaled(), getMouseYScaled())
+    end
+    if vehicle then
+        local known = Vehicles.find(vehicle)
+        local usable = vehicle:isKeysInIgnition() or vehicle:isHotwired() or player:getInventory():haveThisKeyId(vehicle:getKeyId()) ~= nil
+        if (known and known.own) or usable then ctx.vehicle = vehicle end
+    end
     return ctx
 end
 
@@ -300,29 +337,21 @@ local function onStart()
         Options.applyLog()
         Log.info("session", { version = KnoxAtlas.version, game = getCore():getVersion(), client = isClient(), map = getWorld():getMap(), world = getWorld():getWorld(),
             screen = { getCore():getScreenWidth(), getCore():getScreenHeight() }, debug = getDebug(), mods = KnoxAtlas.activeMods() })
-        Game.load()
-        Game.buildIndex()
+        Game.start()
         Watch.installTransfers()
-        Log.info("player", { state = Snap.state() })
+        ActionLog.install()
     end)
 end
 
 local function onTick()
     Log.guard("tick", Game.tick)
     Log.guard("hud", Hud.sync)
+    Log.guard("map:expire", Install.expire)
 end
 
 Trip.onArrive = function(stop, following)
     local player = Game.player()
     if player then HaloTextHelper.addGoodText(player, following and Theme.t("arrivedNext", stop.name, following.name) or Theme.t("arrived", stop.name)) end
-end
-
-Watch.onChange = function(record, change)
-    if record.mine then return end
-    local added = 0
-    for _, n in pairs(change.added) do added = added + n end
-    local player = Game.player()
-    if added > 0 and player then HaloTextHelper.addText(player, Theme.t("changeAdded", tostring(added)), "", HaloTextHelper.getColorWhite()) end
 end
 
 function Install.run()
@@ -351,16 +380,20 @@ function Install.run()
     Events.OnExitVehicle.Add(Log.guarded("onExit", function(player)
         if player ~= Game.player() then return end
         -- The vehicle is gone from the player by now; it is the one just driven.
-        local v = Vehicles.sample and Vehicles.sample.v
-        if v and Options.get("remember") then Vehicles.remember(v, "left it here") end
+        local last = Vehicles.sample
+        local v = last and last.v
+        Log.info("vehicle", { what = "left", drove = last and last.driving, vehicle = Snap.vehicle(v), player = Snap.player(player) })
+        -- A passenger's ride is not theirs; one already kept is kept up to date.
+        if v and Options.get("remember") and (last.driving or Vehicles.find(v)) then
+            if last.driving then Vehicles.remember(v, "left it here") else Memory.rememberVehicle(Vehicles.describe(v)) end
+        end
         if Route.exists() and Route.plan.active then Route.calculate("left vehicle") end
     end))
     Events.OnKeyPressed.Add(Log.guarded("onKey", function(key)
         local bound = Options.get("key")
         if not bound or bound == 0 or key ~= bound or not inGame() then return end
         if getPlayer():isDead() or getPlayer():isAsleep() then return end
-        local trace = Log.begin("key.find", { state = Snap.state() })
-        trace:finish(true, Actions.openMap(nil, nil, nil, true))
+        Actions.openMap(nil, nil, nil, true)
     end))
 end
 

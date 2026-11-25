@@ -16,7 +16,7 @@ local function number(n)
     if n == math.floor(n) and n > -1e15 and n < 1e15 then
         return string.format("%d", n)
     end
-    return (string.gsub(string.gsub(string.format("%.4f", n), "0+$", ""), "%.$", ""))
+    return (string.gsub(string.gsub(string.format("%.8f", n), "0+$", ""), "%.$", ""))
 end
 
 local encode

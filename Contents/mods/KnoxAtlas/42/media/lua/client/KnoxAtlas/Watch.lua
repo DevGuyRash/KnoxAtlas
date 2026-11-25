@@ -66,13 +66,20 @@ local function contents(container)
     return counts, items:size()
 end
 
+-- Only the server is told that something was taken.
+local function looted(container)
+    if container:isHasBeenLooted() then return true end
+    if isClient() then return nil end
+    return false
+end
+
 local function describe(container, key, sq, parent)
     local counts, n = contents(container)
     local room, building = sq:getRoom(), sq:getBuilding()
     local b = building and World.fromDef(building:getDef()) or nil
     return { key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(), type = container:getType(),
         name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n,
-        at = getGameTime():getWorldAgeHours(), looted = container:isHasBeenLooted(), playerMade = instanceof(parent, "IsoThumpable") or nil }
+        at = getGameTime():getWorldAgeHours(), looted = looted(container), playerMade = instanceof(parent, "IsoThumpable") or instanceof(parent, "IsoCompost") or nil }
 end
 
 -- Counts the containers in a building so "4 of 9" means something. Room by room in
@@ -114,7 +121,7 @@ local function seeCargo(container, why, fresh)
     local part = container:getVehiclePart()
     local vehicle = part and part:getVehicle()
     if not vehicle or container:getContainingItem() then return nil, "not cargo" end
-    local v = Vehicles.find(vehicle) or Memory.rememberVehicle(Vehicles.describe(vehicle))
+    local v = Memory.rememberVehicle(Vehicles.describe(vehicle))
     local counts, n = contents(container)
     local old = v.cargo and v.cargo[part:getId()]
     local change = nil
@@ -202,34 +209,63 @@ function Watch.position(player)
     Watch.inside = b
 end
 
+local function moving(action)
+    local group = action.queueList and action.queueList[1]
+    local counts, n = {}, 0
+    for _, item in ipairs(group and group.items or { action.item }) do
+        local kind = item:getFullType()
+        counts[kind] = (counts[kind] or 0) + 1
+        n = n + 1
+    end
+    return counts, n
+end
+
+local function ends(action)
+    local src, dest = action.srcContainer, action.destContainer
+    return { from = { type = src:getType(), key = Watch.key(src), items = src:getItems():size() }, to = { type = dest:getType(), key = Watch.key(dest), items = dest:getItems():size() } }
+end
+
 -- Transfers can touch containers that are not on screen (looting mods, "put in"
--- options), so both ends are looked at again once the game says it is done.
+-- options), so both ends are looked at again once the game says it is done. The
+-- log follows each one from start to done or stopped. On a server the move may
+-- already have happened when `perform` runs, so counts are "as of" each line.
 function Watch.installTransfers()
     if Watch.transferHooked or not ISInventoryTransferAction then return end
     Watch.transferHooked = true
-    local perform = ISInventoryTransferAction.perform
-    ISInventoryTransferAction.perform = function(self, ...)
-        local src, dest, item, player = self.srcContainer, self.destContainer, self.item, self.character
-        local before = nil
-        Log.guard("transfer:before", function()
-            if not (src and dest and item and player and player:isLocalPlayer()) then return end
-            before = { item = Snap.item(item), from = src:getType(), to = dest:getType(), fromItems = src:getItems():size(), toItems = dest:getItems():size() }
-        end)
-        local result = perform(self, ...)
-        if before then
-            Log.guard("transfer:after", function()
-                before.fromAfter, before.toAfter = src:getItems():size(), dest:getItems():size()
-                before.moved = dest:contains(item) == true
-                before.fromKey, before.toKey = Watch.key(src), Watch.key(dest)
-                before.player = Snap.player(player)
-                Log.debug("transfer", before)
-                Watch.recheck = Watch.recheck or {}
-                if before.fromKey then Watch.recheck[src] = getTimestampMs() + 300 end
-                if before.toKey then Watch.recheck[dest] = getTimestampMs() + 300 end
-            end)
-        end
-        return result
+    local number = 0
+    local function mine(action)
+        return action.srcContainer and action.destContainer and action.item and action.character and action.character:isLocalPlayer()
     end
+    local function wrap(name, before, after)
+        local original = ISInventoryTransferAction[name]
+        ISInventoryTransferAction[name] = function(self, ...)
+            local note
+            Log.guard("transfer:" .. name, function() if mine(self) then note = before(self) end end)
+            local result = original(self, ...)
+            if note and after then Log.guard("transfer:" .. name .. ":after", after, self, note) end
+            return result
+        end
+    end
+    local function line(action, what, fields)
+        fields.what, fields.id = what, action.atlasTransfer
+        for k, v in pairs(ends(action)) do fields[k] = v end
+        Log.debug("transfer", fields)
+    end
+    wrap("start", function(action)
+        number = number + 1
+        action.atlasTransfer = "t" .. tostring(number)
+        line(action, "started", { items = moving(action), waiting = action.queueList and #action.queueList or 0, player = Snap.player(action.character) })
+    end)
+    wrap("stop", function(action) line(action, "stopped", { items = moving(action), player = Snap.player(action.character) }) end)
+    wrap("perform", function(action)
+        return { src = action.srcContainer, dest = action.destContainer, items = moving(action), first = action.queueList and action.queueList[1] and action.queueList[1].items[1] or action.item }
+    end, function(action, note)
+        line(action, "done", { items = note.items, arrived = note.dest:contains(note.first) == true, waiting = action.queueList and #action.queueList or 0, player = Snap.player(action.character) })
+        Watch.recheck = Watch.recheck or {}
+        local due = getTimestampMs() + (isClient() and 1000 or 300)
+        if Watch.key(note.src) then Watch.recheck[note.src] = due end
+        if Watch.key(note.dest) then Watch.recheck[note.dest] = due end
+    end)
 end
 
 function Watch.rechecks()

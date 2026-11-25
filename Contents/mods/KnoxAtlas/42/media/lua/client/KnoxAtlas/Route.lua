@@ -58,20 +58,24 @@ local function leg(x, y, stop, opts)
     local function direct(why)
         return { pts = { x, y, stop.x, stop.y }, roads = {}, edges = {}, length = straight, startGap = 0, endGap = 0, direct = true, why = why, stop = stop }
     end
-    if not Route.env.driving() and straight < Route.DIRECT then return direct("close") end
-    if not Roads.ready then return direct("roads not ready") end
-    local vias = {}
-    for _, v in ipairs(Route.plan.vias) do
-        if v.stop == stop.id then
+    local vias, choices = {}, {}
+    for _, v in ipairs(Roads.ready and Route.plan.vias or {}) do
+        -- A chosen road counts once; going back to it later would be wrong.
+        if v.stop == stop.id and not v.passed then
             local edge = Roads.fromKey(v.key)
-            if edge then vias[#vias + 1] = edge else Log.step("chosen road missing", { road = v.key }) end
+            if edge then
+                vias[#vias + 1] = edge
+                choices[#choices + 1] = v
+            else Log.step("chosen road missing", { road = v.key }) end
         end
     end
+    if not Route.env.driving() and #vias == 0 and straight < Route.DIRECT then return direct("close") end
+    if not Roads.ready then return direct("roads not ready") end
     local found, why = Roads.route(x, y, stop.x, stop.y, opts, vias)
     if not found then return direct(why) end
     -- Walking two sides of a field to use a road nobody needs.
     if not Route.env.driving() and #vias == 0 and found.length + found.startGap + found.endGap > straight * 2.2 then return direct("shorter on foot") end
-    found.stop = stop
+    found.stop, found.vias = stop, choices
     return found
 end
 
@@ -317,7 +321,10 @@ end
 
 function Route.start()
     if not Route.exists() then return false end
-    if not Route.nextStop() then for _, s in ipairs(Route.plan.stops) do s.done = nil end end
+    if not Route.nextStop() then
+        for _, s in ipairs(Route.plan.stops) do s.done = nil end
+        for _, v in ipairs(Route.plan.vias) do v.passed = nil end
+    end
     Route.plan.active = true
     changed("start")
     return true
@@ -341,6 +348,7 @@ function Route.load(plan)
     Route.plan.vias, Route.plan.avoid = Route.plan.vias or {}, Route.plan.avoid or {}
     Route.plan.active = false
     for _, s in ipairs(Route.plan.stops) do s.done = nil end
+    for _, v in ipairs(Route.plan.vias) do v.passed = nil end
     changed("load")
 end
 

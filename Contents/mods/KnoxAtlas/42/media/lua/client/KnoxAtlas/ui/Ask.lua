@@ -1,14 +1,22 @@
--- One-line text prompt using the game's own dialog.
+-- One-line text prompt using the game's own dialog. The interaction is logged to
+-- its real end: what was entered, or that it was cancelled.
+local Log = require "KnoxAtlas/Log"
 local Ask = {}
 
-function Ask.text(title, default, fn)
+function Ask.text(intent, title, default, fn)
+    local trace = Log.begin(intent, { asked = title, default = default })
+    Log.current = trace.parent -- other things may happen while it is open
     local w, h = 360, 150
     local box = ISTextBox:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, title, default or "", nil,
         function(_, button)
-            if button.internal == "OK" then
-                local value = string.gsub(string.gsub(button.parent.entry:getText(), "^%s+", ""), "%s+$", "")
-                if value ~= "" then fn(value) end
+            local value = string.gsub(string.gsub(button.parent.entry:getText(), "^%s+", ""), "%s+$", "")
+            if button.internal ~= "OK" or value == "" then
+                trace:finish(false, "cancelled")
+                return
             end
+            Log.current = trace
+            local ok = Log.guard("ask:" .. intent, fn, value)
+            trace:finish(ok, ok and "done" or "failed", { entered = value })
         end, 0)
     box.noEmpty = true
     box:initialise()

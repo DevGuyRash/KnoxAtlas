@@ -56,7 +56,7 @@ end)
 test("json encodes to the documented text", function()
     eq(Json.encode({ b = true, a = { 1, 2.5, -3 }, c = 'q"\\\n' }), '{"a":[1,2.5,-3],"b":true,"c":"q\\"\\\\\\n"}')
     eq(Json.encode({}), "{}")
-    eq(Json.encode({ x = 1 / 0 }), '{"x":null}')
+    eq(Json.encode({ x = 1 / 0 }), '{"x":null}') eq(Json.encode({ 0.000024 }), "[0.000024]", "small numbers survive")
 end)
 test("json survives a round trip", function()
     local v = Json.decode(Json.encode({ list = { "x", "y" }, n = -12.25, t = { k = { deep = "v\tw" } } }))
@@ -81,23 +81,47 @@ function getFileReader(path)
 end
 function isClient() return false end
 local worldName = "Test"
+modData = {}
+ModData = { getOrCreate = function(tag) modData[tag] = modData[tag] or { world = tostring(math.random(1e8)) } return modData[tag] end }
 function getWorld() return { getGameMode = function() return "Sandbox" end, getWorld = function() return worldName end } end
 
 test("a save cut short falls back to the other copy", function()
     files = {} Store.open(10)
     Store.save("places", { { name = "one" }, { name = "two" } })
-    local path = "KnoxAtlas/sp-Sandbox-Test/places.txt"
+    local path = "KnoxAtlas/" .. Store.world .. "/places.txt"
     files[path] = files[path]:sub(1, 20)
     local rows = Store.load("places")
     eq(#rows, 2) eq(rows[2].name, "two")
 end)
-test("a recreated world with the same name starts a separate history", function()
+test("a save that cannot be written stays pending and keeps the old copy", function()
+    files = {} Store.open(1) Memory.reset()
+    Memory.observe({ key = "k", x = 1, y = 1, z = 0, type = "crate", items = { Axe = 1 }, count = 1, at = 1 }, true) Memory.save()
+    Memory.observe({ key = "k", x = 1, y = 1, z = 0, type = "crate", items = { Axe = 2 }, count = 2, at = 2 }, true)
+    local realWriter, realPrint = getFileWriter, print
+    print = function() end
+    getFileWriter = function() return { write = function() end, close = function() end } end
+    Memory.save()
+    getFileWriter = function() return nil end
+    Memory.save()
+    getFileWriter, print = realWriter, realPrint
+    local rows = Store.load("seen-0_0") eq(rows[1].count, 1, "old copy intact")
+    Memory.save() eq(Store.load("seen-0_0")[1].count, 2, "written once possible")
+end)
+test("a wiped server starts a separate history; a restored backup does not", function()
+    isClient = function() return true end
     files = {} Store.open(500) Store.save("places", { { name = "old", x = 1, y = 1 } })
+    Store.open(300) eq(Store.load("places")[1].name, "old", "older backup")
     Store.open(2)
     eq(Store.load("places"), nil)
     Store.save("places", { { name = "new" } })
     Store.open(3)
     eq(Store.load("places")[1].name, "new")
+    isClient = function() return false end
+end)
+test("in singleplayer the id kept in the save decides, not its name or clock", function()
+    files = {} modData = {} Store.open(500) Store.save("places", { { name = "mine" } })
+    Store.open(1) eq(Store.load("places")[1].name, "mine", "backup")
+    modData = {} Store.open(400) eq(Store.load("places"), nil, "new world, same name")
 end)
 
 -- Restock: zombie.LootRespawn.checkChunk / respawnInChunk / respawnInContainer -----
@@ -120,6 +144,12 @@ test("only town zones and trailer parks restock", function()
     for _, zone in ipairs({ "Forest", "Nav", "Vegitation" }) do eq(status({ at = 0, items = 0, looted = true }, { zone = zone }, 200).state, "never", zone) end
     eq(Restock.status(rules, { at = 0, items = 0 }, nil, 200).state, "never")
 end)
+test("a claimed safehouse does not restock when the server says so", function()
+    local r = { interval = 168, maxItems = 5, seenHours = 0, safehouse = true }
+    eq(status({ at = 0, items = 0, looted = true }, { zone = "TownZone", safehouse = true }, 200, r).why, "safehouse")
+    r.safehouse = false
+    eq(status({ at = 0, items = 0, looted = true }, { zone = "TownZone", safehouse = true }, 200, r).state, "possible")
+end)
 test("untouched, player-built and construction containers are excluded", function()
     eq(status({ at = 0, items = 0, looted = false }, nil, 200).why, "untouched")
     eq(status({ at = 0, items = 0, looted = true, playerMade = true }, nil, 200).why, "playerMade")
@@ -127,9 +157,22 @@ test("untouched, player-built and construction containers are excluded", functio
 end)
 test("a recent visit to the zone holds the restock back", function()
     local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
-    local s = status({ at = 0, items = 0, looted = true }, { zone = "TownZone", seenHours = 10 }, 200, r)
+    -- Left at 160, the check at 168 is still waiting for the chunk to load again.
+    local s = status({ at = 100, items = 0, looted = true }, { zone = "TownZone", seenHours = 10 }, 170, r)
     eq(s.why, "seen") near(s.hours, 14)
-    eq(status({ at = 0, items = 0, looted = true }, { zone = "TownZone", seenHours = 24.5 }, 200, r).state, "possible")
+    eq(status({ at = 100, items = 0, looted = true }, { zone = "TownZone", seenHours = 24.5 }, 184.5, r).state, "possible")
+end)
+test("being there at the check uses it up until the next one", function()
+    -- Looted at 160, stayed until 170: the check at 168 failed, the next is at 336.
+    local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
+    local s = status({ at = 160, items = 0, looted = true }, { zone = "TownZone", seenHours = 30 }, 200, r)
+    eq(s.state, "waiting") near(s.hours, 136)
+    eq(status({ at = 160, items = 0, looted = true }, { zone = "TownZone", seenHours = 167 }, 337, r).state, "possible")
+end)
+test("a client that cannot know says may, and unknown looting does not block", function()
+    local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
+    local s = status({ at = 0, items = 0 }, { zone = "TownZone" }, 200, r)
+    eq(s.state, "possible") eq(s.unsure, true)
 end)
 
 -- Loot: zombie.inventory.ItemPickerJava.doRollItemInternal -------------------------
@@ -156,7 +199,24 @@ test("procedural lists share a container by weight; forced ones stand alone", fu
         suburbs = { garage = { crate = { procedural = true, procList = { { name = "A", min = 0, max = 99, weightChance = 30 }, { name = "B", min = 0, max = 99, weightChance = 10 }, { name = "C", min = 0, max = 99, forceForRooms = "armory" } } } } } })
     near(Loot.sources({ "Base.Axe" }).rooms.garage.chance, 0.5 * 0.75)
     near(Loot.sources({ "Base.Saw" }).rooms.garage.chance, 0.5 * 0.25)
-    near(Loot.sources({ "Base.Gun" }).rooms.garage.chance, 0.5)
+    local gun = Loot.sources({ "Base.Gun" }).rooms.garage
+    eq(gun.chance, 0, "not in an ordinary garage") near(gun.needs[1].chance, 0.5) eq(gun.needs[1].rooms[1], "armory")
+end)
+test("loot forced by another room is only offered where that room exists", function()
+    local step = World.builder((function(rows) return { size = function() return #rows end, get = function(_, i) return rows[i + 1] end } end)({
+        (function() local rooms = { "garage" } return { getRooms = function() return { size = function() return 1 end, get = function() return { getName = function() return rooms[1] end, getZ = function() return 0 end } end } end, getX = function() return 0 end, getY = function() return 0 end, getX2 = function() return 9 end, getY2 = function() return 9 end } end)(),
+        (function() local rooms = { "garage", "armory" } return { getRooms = function() return { size = function() return 2 end, get = function(_, i) return { getName = function() return rooms[i + 1] end, getZ = function() return 0 end } end } end, getX = function() return 50 end, getY = function() return 0 end, getX2 = function() return 59 end, getY2 = function() return 9 end } end)() }))
+    while not step() do end
+    Memory.reset()
+    local w = Search.where({ name = "Gun", types = { "Base.Gun" } }, 0, 0, nil, 5)
+    eq(w.total, 1) eq(w.likely[1].building.x, 50)
+end)
+test("loot tied to a particular fixture is offered as such", function()
+    build({ procedural = { S = { rolls = 1, items = { "Mag", 80 } }, P = { rolls = 1, items = { "Comb", 80 } } },
+        suburbs = { garage = { shelf = { procedural = true, procList = { { name = "S", forceForTiles = "salon_1;salon_2" }, { name = "P", weightChance = 10 } } } } } })
+    local w = Search.where({ name = "Mag", types = { "Base.Mag" } }, 0, 0, nil, 5)
+    eq(w.likely[1].special, true) near(w.likely[1].top, 0.8 * 0.25)
+    eq(Search.where({ name = "Comb", types = { "Base.Comb" } }, 0, 0, nil, 5).likely[1].special, false)
 end)
 test("zombies, bags, vehicles and any-room containers are told apart", function()
     build({ suburbs = { all = { crate = { rolls = 1, items = { "Nail", 20 } }, inventorymale = { rolls = 1, items = { "Nail", 20 } }, Outfit_Police = { rolls = 1, items = { "Nail", 20 } } }, Bag_School = { rolls = 1, items = { "Nail", 20 } } },
@@ -263,6 +323,14 @@ test("turns are named from the driver's point of view", function()
     turns = Trip.maneuvers(Route.legs[1])
     eq(turns[1].kind, "left") eq(turns[2].kind, "left")
 end)
+test("a chosen road counts once: recalculating after driving it goes on, not back", function()
+    town2() px, py = 100, 10 now = 0
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    local edge = Roads.at(200, 100, 10) Route.chooseRoad(edge, "use")
+    for _, p in ipairs({ { 100, 60 }, { 100, 99 }, { 200, 100 }, { 298, 100 }, { 300, 90 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py) end
+    Route.calculate("test") near(Route.legs[1].length, 80, 1)
+    Route.plan.stops[1].done = true Route.start() eq(Route.plan.vias[1].passed, nil, "a new trip uses it again")
+end)
 test("following a route counts down, arrives and moves to the next stop", function()
     town2() px, py = 100, 60 now = 0
     Route.goTo({ name = "One", x = 300, y = 60 }) Route.addStop({ name = "Two", x = 10, y = 100 }, "last")
@@ -329,6 +397,18 @@ test("a road choice changes the route, belongs to its stop and goes with it", fu
     Route.chooseRoad(edge, "avoid") eq(Route.roadChoice(edge), "avoid") eq(Route.legs[1].edges[edge.id], nil)
     Route.chooseRoad(edge, "use") Route.addStop({ name = "End", x = 10, y = 100 }, "last") Route.removeStop(stop)
     eq(#Route.plan.vias, 0)
+end)
+test("a destination straight across from the car has no road to follow", function()
+    town2() driving = true px, py = 200, 100
+    Route.goTo({ name = "Field", x = 200, y = 160 }) eq(Route.legs[1].direct, true)
+    local v = Trip.update(px, py) near(v.remaining, 60, 0.1)
+end)
+test("on foot, choosing a road beats the straight line", function()
+    town2() driving = false px, py = 150, 60
+    Route.goTo({ name = "Near", x = 250, y = 60 }) eq(Route.legs[1].direct, true)
+    local edge = Roads.at(200, 100, 10) Route.chooseRoad(edge, "use")
+    eq(Route.legs[1].direct, nil) eq(Route.legs[1].edges[edge.id], true)
+    driving = true
 end)
 test("on foot a close stop is a straight line", function()
     town2() driving = false px, py = 150, 50
@@ -463,6 +543,11 @@ test("an interaction is logged from intent to outcome with one id", function()
     Log.sink = function() end
     eq(lines[1].ev, "intent") eq(lines[2].what, "did something") eq(lines[3].ev, "outcome") eq(lines[3].ok, true)
     eq(lines[1].tr, lines[2].tr) eq(lines[2].tr, lines[3].tr) eq(Log.current, nil)
+end)
+test("an interaction that ends after its parent does not revive it", function()
+    local parent = Log.begin("menu") local child = Log.begin("map.open")
+    Log.current = parent parent:finish(true, "done") eq(Log.current, nil)
+    Log.current = child child:finish(true, "open") eq(Log.current, nil)
 end)
 test("a failing hook is reported with state, closes its interaction and is switched off", function()
     local lines = {}

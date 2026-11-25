@@ -1,37 +1,62 @@
--- When a container can refill, following zombie.LootRespawn exactly:
---   * a check happens each time the world's age passes a multiple of the
---     interval, and again when a chunk that missed one loads;
---   * only in TownZone, TownZones and TrailerPark zones, without construction
---     when that is forbidden, and only if nobody has been in the zone for
---     SeenHoursPreventLootRespawn hours;
+-- When a container can refill, following zombie.LootRespawn:
+--   * a check happens each time the world's age passes a multiple of the interval,
+--     or when a chunk that missed one next loads. The check is used up whether or
+--     not it succeeds, so failing it means waiting for the next multiple;
+--   * only in TownZone, TownZones and TrailerPark zones, without construction when
+--     that is forbidden, only if nobody has been in the zone for
+--     SeenHoursPreventLootRespawn hours, and not in a claimed safehouse when the
+--     server says so;
 --   * only containers that were opened and looted, holding fewer items than
 --     MaxItemsForLootRespawn, and not player-built, corpses or composters.
--- It is a rule, not a promise: the refill is rolled like any other loot.
+-- A multiplayer client is not told when a zone was last seen or whether a container
+-- counts as looted, so those are nil there and the answer says "may" at most. A
+-- refill is also rolled like any other loot and can come up empty.
 local Restock = {}
 
 local ZONES = { TownZone = true, TownZones = true, TrailerPark = true }
 Restock.zones = ZONES
 
 -- rules = { interval, maxItems, seenHours, construction }
--- c = { at = world age last seen, items = count left, looted, playerMade }
--- place = { zone = type or nil, seenHours = hours since the zone was seen, built = bool }
+-- c = { at = world age last seen, items = count left, looted = bool or nil, playerMade }
+-- place = { zone = type or nil, seenHours = hours since the zone was seen or nil, built, safehouse }
 function Restock.status(rules, c, place, now)
     if not rules or (rules.interval or 0) <= 0 then return { state = "off" } end
     if c.playerMade then return { state = "never", why = "playerMade" } end
     if not (place and place.zone and ZONES[place.zone]) then return { state = "never", why = "zone" } end
     if rules.construction and place.built then return { state = "never", why = "construction" } end
+    if rules.safehouse and place.safehouse then return { state = "never", why = "safehouse" } end
     if c.looted == false then return { state = "blocked", why = "untouched" } end
     if c.items >= rules.maxItems then return { state = "blocked", why = "full", limit = rules.maxItems } end
     local lastTick = math.floor(c.at / rules.interval)
     local nowTick = math.floor(now / rules.interval)
     local nextAt = (nowTick + 1) * rules.interval
-    if nowTick > lastTick then
-        if rules.seenHours > 0 and place.seenHours and place.seenHours <= rules.seenHours then
-            return { state = "waiting", why = "seen", hours = rules.seenHours - place.seenHours }
+    if nowTick <= lastTick then return { state = "waiting", why = "tick", hours = nextAt - now } end
+    if rules.seenHours > 0 then
+        if not place.seenHours then return { state = "possible", unsure = true } end
+        -- Someone was here when the latest check came round, so it was used up.
+        if now - place.seenHours >= nowTick * rules.interval then
+            return { state = "waiting", why = "tick", hours = math.max(nextAt - now, rules.seenHours - place.seenHours) }
         end
-        return { state = "possible", since = (lastTick + 1) * rules.interval }
+        if place.seenHours <= rules.seenHours then return { state = "waiting", why = "seen", hours = rules.seenHours - place.seenHours } end
     end
-    return { state = "waiting", why = "tick", hours = nextAt - now }
+    return { state = "possible" }
+end
+
+-- A server option, so it only exists on one.
+function Restock.safehouseRule()
+    if not isClient() then return false end
+    local o = getServerOptions():getOptionByName("SafehousePreventsLootRespawn")
+    return o ~= nil and o:getValue() == true
+end
+
+local function inSafehouse(x, y)
+    if not isClient() then return false end
+    local list = SafeHouse.getSafehouseList()
+    for i = 0, list:size() - 1 do
+        local s = list:get(i)
+        if x >= s:getX() and x < s:getX2() and y >= s:getY() and y < s:getY2() then return true end
+    end
+    return false
 end
 
 function Restock.rules()
@@ -41,13 +66,13 @@ function Restock.rules()
         return o and o:getValue()
     end
     return { interval = value("HoursForLootRespawn") or 0, maxItems = value("MaxItemsForLootRespawn") or 0,
-        seenHours = value("SeenHoursPreventLootRespawn") or 0, construction = value("ConstructionPreventsLootRespawn") == true }
+        seenHours = value("SeenHoursPreventLootRespawn") or 0, construction = value("ConstructionPreventsLootRespawn") == true, safehouse = Restock.safehouseRule() }
 end
 
 function Restock.place(x, y)
     local zone = getWorld():getMetaGrid():getZoneAt(math.floor(x), math.floor(y), 0)
     if not zone then return nil end
-    return { zone = zone:getType(), seenHours = zone:getHoursSinceLastSeen(), built = zone.haveConstruction == true }
+    return { zone = zone:getType(), seenHours = not isClient() and zone:getHoursSinceLastSeen() or nil, built = zone:haveCons(), safehouse = inSafehouse(math.floor(x), math.floor(y)) }
 end
 
 return Restock
