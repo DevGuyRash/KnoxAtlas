@@ -131,6 +131,8 @@ function Trip.update(x, y)
     local limit = Route.env.driving() and OFF_DRIVE or OFF_WALK
     local isOff = not leg.direct and off > limit and not beginning and not ending
     if leg.direct then isOff = off > 60 end
+    -- Still being worked out: nothing to be off yet.
+    if leg.pending then isOff = false end
     if isOff then
         Trip.offSince = Trip.offSince or now
         if now - Trip.offSince > OFF_MS and now - (Trip.rerouted or -1e9) > REROUTE_MS then

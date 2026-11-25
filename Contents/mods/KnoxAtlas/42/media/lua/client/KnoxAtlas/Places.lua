@@ -20,7 +20,8 @@ end
 
 function Places.save()
     Places.dirty = false
-    return Store.save("places", Places.list) and Store.save("routes", Places.routes)
+    local ok = Store.save("places", Places.list)
+    return Store.save("routes", Places.routes) and ok
 end
 
 function Places.add(name, x, y, z, icon)
@@ -50,6 +51,11 @@ end
 function Places.color(place)
     for _, c in ipairs(Places.colors) do if c.id == place.color then return c end end
     return Places.colors[1]
+end
+
+function Places.findRoute(name)
+    for _, r in ipairs(Places.routes) do if r.name == name then return r end end
+    return nil
 end
 
 function Places.saveRoute(name, plan)

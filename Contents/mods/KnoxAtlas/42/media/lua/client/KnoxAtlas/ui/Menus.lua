@@ -4,8 +4,10 @@
 -- An action is { id, label, icon?, when?, run?, children?, checked?, tip? } where
 --   when(ctx)      -> true, or false and a short reason
 --   label(ctx)     -> text (or a plain string)
---   children(ctx)  -> list of actions for a submenu; lazy = true works it out only
---                     when pointed at, for lists that cost something to make
+--   children(ctx)  -> list of actions for a submenu
+--   job(ctx)       -> for a submenu that takes work: a step function and a table. It runs
+--                     over a few frames once the entry is pointed at, then
+--                     children(ctx, table) is asked
 -- An entry whose submenu ends up empty is not shown; a lazy one says so instead.
 local Log = require "KnoxAtlas/Log"
 local Snap = require "KnoxAtlas/Snap"
@@ -14,6 +16,8 @@ local Theme = require "KnoxAtlas/ui/Theme"
 local World = require "KnoxAtlas/World"
 local Memory = require "KnoxAtlas/Memory"
 local Vehicles = require "KnoxAtlas/Vehicles"
+local Work = require "KnoxAtlas/Work"
+local Util = require "KnoxAtlas/Util"
 local Menus = { actions = {} }
 
 function Menus.define(action)
@@ -78,9 +82,19 @@ fill = function(menu, actions, ctx, report, prefix)
         local path = prefix .. action.id
         if allowed(action, ctx, report, path) then
             local label = text(action.label, ctx)
-            -- A lazy submenu is worked out when it is first pointed at.
-            local lazy = action.lazy and not controller()
-            local children = action.children and not lazy and action.children(ctx)
+            -- A submenu that takes work is worked out when it is first pointed at. A
+            -- controller steps in before that, so it gets its answer at once.
+            local lazy = action.job and not controller()
+            local children
+            if action.children and not lazy then
+                local made = nil
+                if action.job then
+                    local step, out = action.job(ctx)
+                    Work.finish(step)
+                    made = out
+                end
+                children = action.children(ctx, made)
+            end
             local show = true
             local sub, count = nil, 0
             if children then
@@ -104,17 +118,24 @@ fill = function(menu, actions, ctx, report, prefix)
                 if lazy then
                     sub = ISContextMenu:getNew(menu)
                     menu:addSubMenu(option, sub)
-                    local filled = false
+                    sub:addOption(Theme.t("working"), nil, nil).notAvailable = true
+                    local started, began = false, nil
                     option.onHighlightParams = {}
-                    option.onHighlight = function(_, _, on)
-                        if not on or filled then return end
-                        filled = true
-                        Log.guard("menu:" .. path, function()
-                            local began, inner = getTimestampMs(), { offered = {}, hidden = {} }
-                            if fill(sub, action.children(ctx), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end
+                    local function highlighted(_, _, on)
+                        if not on or started then return end
+                        started = true
+                        began = getTimestampMs()
+                        local step, out = action.job(ctx)
+                        Work.now("menu", step, function()
+                            -- The menu may be closed by now and its parts in use elsewhere.
+                            if option.onHighlight ~= highlighted or not Util.indexOf(menu.options, option) or menu:getSubMenu(option.subOption) ~= sub then return end
+                            local inner = { offered = {}, hidden = {} }
+                            sub:clear()
+                            if fill(sub, action.children(ctx, out), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end
                             Log.info("menu", { opened = path, offered = inner.offered, hidden = inner.hidden, ms = getTimestampMs() - began })
                         end)
                     end
+                    option.onHighlight = highlighted
                 end
                 if action.icon then option.iconTexture = Theme.icon(text(action.icon, ctx)) end
                 if action.texture then option.iconTexture = text(action.texture, ctx) end

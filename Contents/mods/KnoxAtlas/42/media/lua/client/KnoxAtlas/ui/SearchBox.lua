@@ -68,10 +68,7 @@ function SearchBox:isTyping() return self.entry:isFocused() end
 function SearchBox:isOpen() return self.panel:isVisible() end
 
 function SearchBox:open()
-    if not Game.ready then
-        Log.info("search", { what = "opened before the index was ready", jobs = #Work.queue })
-        Work.drain()
-    end
+    if not Game.ready then Log.info("search", { what = "opened before the index was ready", jobs = #Work.queue }) end
     self.entry:focus()
 end
 
@@ -79,6 +76,7 @@ function SearchBox:close()
     self.entry:setText("")
     self.entry:unfocus()
     self.lastText = ""
+    Work.cancel("search")
     self.panel:setVisible(false)
     if self.list.joyfocus then setJoypadFocus(0, self.map) end
 end
@@ -88,15 +86,17 @@ local KIND_ICON = { rooms = "map_skyscraper", street = "map_arroweast", saved = 
 function SearchBox:pick(result, how)
     local trace = Log.begin("search.pick", { how = how, query = self.lastText, kind = result.kind, title = result.title, score = result.score })
     if result.kind == "item" then
-        Select.item(result.group)
-        local w = Select.current.where
-        local first = w.seen[1] and w.seen[1].record or (w.likely[1] and w.likely[1].building)
-        if first then Actions.centerOn(first.cx or first.x, first.cy or first.y) end
+        Select.item(result.group, function(sel)
+            local w = sel.where
+            local first = w.seen[1] and w.seen[1].record or (w.likely[1] and w.likely[1].building)
+            if first then Actions.centerOn(first.cx or first.x, first.cy or first.y) end
+        end)
     elseif result.kind == "rooms" then
         local category = Names.category(result.room)
-        Select.rooms(result.title, { result.room }, category and category.icon)
-        local first = Select.current.list[1]
-        if first then Actions.centerOn(first.building.cx, first.building.cy) end
+        Select.rooms(result.title, { result.room }, category and category.icon, function(sel)
+            local first = sel.list[1]
+            if first then Actions.centerOn(first.building.cx, first.building.cy) end
+        end)
     elseif result.kind == "saved" then
         Select.target(Targets.saved(result.place))
         Actions.centerOn(result.x, result.y)
@@ -124,12 +124,22 @@ function SearchBox:choose(i)
     if row and row.result then self:pick(row.result, "keyboard") end
 end
 
+-- Searches over the next frames; what was found before stays until then.
 function SearchBox:runSearch(text)
     local began = getTimestampMs()
     local x, y = Game.position()
-    local results, problem, total = Search.run(text, x, y, 60)
+    local job = Search.job(text, x, y, 60, { known = Game.known, knownBuilding = Game.discovered() })
+    if #self.list.rows == 0 then self.list:setRows({ { title = t("working") } }) end
+    Work.now("search", job.step, function() if self.lastText == text then self:show(text, job, began) end end,
+        function() if self.lastText == text then self.list:setRows({ { title = t("searchFailed") } }) end end)
+end
+
+function SearchBox:show(text, job, began)
+    local results, problem, total = job.results, job.problem, job.total
     local rows = {}
-    if problem then rows[1] = { title = t("searchBad") }
+    if problem == "pattern" then rows[1] = { title = t("searchBad"), sub = job.detail or "" }
+    elseif problem == "is" then rows[1] = { title = t("searchBadIs", job.detail) }
+    elseif problem then rows[1] = { title = t("searchMoreLetters") }
     elseif #results == 0 then rows[1] = { title = t("searchNone"), sub = t("searchHelp") } end
     for _, result in ipairs(results) do
         local row = { title = result.title, result = result, run = function() self:pick(result, "mouse") end }
@@ -141,7 +151,7 @@ function SearchBox:runSearch(text)
             row.icon = result.kind == "saved" and result.place.icon or KIND_ICON[result.kind]
             row.sub = t("kind_" .. result.kind)
             if result.kind == "rooms" then
-                row.right = t("placesCount", tostring(result.count))
+                row.right = result.count > 0 and t("placesCount", tostring(result.count)) or t("noneKnown")
                 local category = Names.category(result.room)
                 if category then row.icon = category.icon end
             elseif result.d then row.right = Game.distance(result.d) end
@@ -179,10 +189,19 @@ function SearchBox:prerender()
     local text = self.entry:getInternalText()
     local now = getTimestampMs()
     if text ~= self.pendingText then self.pendingText, self.pendingAt = text, now end
-    if text ~= self.lastText and now - self.pendingAt >= DELAY then
+    if not Game.ready and (self:isTyping() or Util.trim(text) ~= "") then
+        -- Someone is waiting for the index.
+        Game.hurry = now
+        if Util.trim(text) ~= "" and not self.waiting then
+            self.waiting = true
+            self.lastText = text
+            self.list:setRows({ { title = t("gettingReady") } })
+        end
+    elseif text ~= self.lastText and now - self.pendingAt >= DELAY or self.waiting then
+        self.waiting = false
         self.lastText = text
         if Util.trim(text) == "" then self.list:setRows({})
-        elseif Game.ready then Log.guard("search:run", self.runSearch, self, text) end
+        else Log.guard("search:run", self.runSearch, self, text) end
     end
     local show = Util.trim(self.lastText) ~= "" and #self.list.rows > 0
     if show then
