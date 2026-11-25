@@ -530,7 +530,7 @@ test("buildings are named for what they are", function()
     index()
     eq(World.title(World.buildings[1]), "House") eq(World.title(World.buildings[2]), "Hardware store") eq(World.title(World.buildings[3]), "Grocery store")
     eq(World.nearest({ "toolstore" }, 0, 0).x, 50)
-    eq(Names.room("jewelrystorage"), "Jewelry storage") eq(Names.room("Some_mod_room"), "Some mod room")
+    eq(Names.room("jewelrystorage"), "Jewelry storage") eq(Names.room("bedroom"), "Bedroom") eq(Names.room("guestbedroom"), "Guestbedroom") eq(Names.room("Some_mod_room"), "Some mod room")
 end)
 
 -- Log ----------------------------------------------------------------------------------

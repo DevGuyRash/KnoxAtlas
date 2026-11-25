@@ -22,6 +22,8 @@ function Ask.text(intent, title, default, fn)
     box:initialise()
     box:addToUIManager()
     box:setAlwaysOnTop(true)
+    box.entry.onCommandEntered = function() if box.yes.enable then box:onClick(box.yes) end end
+    box.entry.onOtherKey = function(_, key) if key == Keyboard.KEY_ESCAPE then box:onClick(box.no) end end
     box.entry:focus()
     box.entry:selectAll()
     if JoypadState.players[1] then setJoypadFocus(0, box) end

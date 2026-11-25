@@ -3,7 +3,7 @@
 -- searchable through the generic splitter; nothing depends on this list.
 local Names = {}
 
-local WORDS = { "elementary", "university", "secondary", "restaurant", "electronics", "gardening", "clothing", "factory", "furniture", "optometrist",
+local WORDS = { "bedroom", "bathroom", "stockroom", "storeroom", "elementary", "university", "secondary", "restaurant", "electronics", "gardening", "clothing", "factory", "furniture", "optometrist",
     "hospital", "library", "pharmacy", "grocery", "kitchen", "storage", "classroom", "shipping", "workshop", "medical", "surplus", "clothes", "leather",
     "general", "bakery", "dining", "police", "prison", "school", "barber", "garage", "burger", "chicken", "detective", "captain", "fashion",
     "office", "locker", "theatre", "liquor", "corner", "jewelry", "camping", "fishing", "hunting", "sewing", "laundry", "dressing", "logging", "toy",

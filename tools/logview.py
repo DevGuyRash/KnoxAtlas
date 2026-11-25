@@ -40,7 +40,9 @@ def show(row, full):
         print(head)
         print("    " + json.dumps(fields, indent=2).replace("\n", "\n    "))
     else:
-        text = " ".join(f"{k}={short(v)}" for k, v in fields.items())
+        first = [k for k in ("what", "intent", "ok", "result", "why", "type", "key", "message") if k in fields]
+        ordered = first + [k for k in fields if k not in first]
+        text = " ".join(f"{k}={short(fields[k])}" for k in ordered)
         print(f"{head} {text[:400]}")
 
 
