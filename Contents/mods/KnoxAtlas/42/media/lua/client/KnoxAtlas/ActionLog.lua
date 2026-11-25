@@ -1,6 +1,6 @@
--- Follows every timed action the player queues (grab, drop, eat, craft, loot, open,
--- build, and those of other mods) from queued to done, stopped, cancelled or
--- rejected, with what it acts on and the player's state. Log only; nothing changes.
+-- Follows the player's timed actions (grab, drop, eat, craft, loot, open, build, and
+-- those of other mods) from queued to done, stopped, cancelled, rejected or merged,
+-- with what each acts on and the player's state. Log only; nothing changes.
 local Log = require "KnoxAtlas/Log"
 local Snap = require "KnoxAtlas/Snap"
 local ActionLog = { number = 0 }
@@ -45,10 +45,12 @@ end
 local function note(action, what, full)
     if not mine(action) then return end
     if not action.atlasLog then
+        full = true -- some actions are put in the queue without passing through it
         ActionLog.number = ActionLog.number + 1
         action.atlasLog = "a" .. tostring(ActionLog.number)
     end
-    Log.debug("action", { id = action.atlasLog, type = action.Type or "?", what = what, on = full and subjects(action) or nil, player = Snap.player(action.character) })
+    -- Queueing happens in bursts ("loot all"), where the player cannot have changed.
+    Log.debug("action", { id = action.atlasLog, type = action.Type or "?", what = what, on = full and subjects(action) or nil, player = what ~= "queued" and Snap.player(action.character) or nil })
 end
 
 function ActionLog.install()
@@ -58,13 +60,13 @@ function ActionLog.install()
         local original = class[method]
         if type(original) ~= "function" then return end
         class[method] = function(self, ...)
-            Log.guard("action:" .. what, note, self, what, full)
+            Log.guard("log:" .. what, note, self, what, full)
             return original(self, ...)
         end
     end
     local add = ISTimedActionQueue.addToQueue
     ISTimedActionQueue.addToQueue = function(self, action, ...)
-        Log.guard("action:queued", note, action, "queued", true)
+        Log.guard("log:queued", note, action, "queued", true)
         return add(self, action, ...)
     end
     before(ISBaseTimedAction, "begin", "began", false)
@@ -73,7 +75,7 @@ function ActionLog.install()
     before(ISBaseTimedAction, "forceCancel", "cancelled", false)
     local reset = ISTimedActionQueue.resetQueue
     ISTimedActionQueue.resetQueue = function(self, ...)
-        Log.guard("action:reset", function()
+        Log.guard("log:reset", function()
             if not mine(self.current) or self.current:isStarted() then return end
             note(self.current, "rejected", true)
         end)

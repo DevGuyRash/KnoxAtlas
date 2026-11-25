@@ -107,7 +107,6 @@
   "UI_KnoxAtlas_restock_never_construction": "Construction here stops restocking",
   "UI_KnoxAtlas_restock_full": "Won't restock while it holds %1 or more items",
   "UI_KnoxAtlas_restock_untouched": "Won't restock until something is taken",
-  "UI_KnoxAtlas_restock_seen": "Won't restock for %1 h after someone was here",
   "UI_KnoxAtlas_restock_tick": "Next restock check in %1 h",
   "UI_KnoxAtlas_changeAdded": "%1 new since last time",
   "UI_KnoxAtlas_changeRemoved": "%1 gone since last time",
@@ -221,6 +220,6 @@
   "UI_KnoxAtlas_opt_log_detailed": "Everything",
   "UI_KnoxAtlas_hudReset": "Put this strip back",
   "UI_KnoxAtlas_restock_never_safehouse": "In a safehouse: never restocks here",
-  "UI_KnoxAtlas_someFixtures": "Some fixtures only",
+  "UI_KnoxAtlas_someFixtures": "Only in some",
   "UI_KnoxAtlas_restock_maybe": "May have restocked, if nobody was around"
 }

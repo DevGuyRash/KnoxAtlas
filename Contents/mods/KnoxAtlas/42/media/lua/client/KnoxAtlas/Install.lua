@@ -15,6 +15,7 @@ local ActionLog = require "KnoxAtlas/ActionLog"
 local Items = require "KnoxAtlas/Items"
 local World = require "KnoxAtlas/World"
 local Util = require "KnoxAtlas/Util"
+local Store = require "KnoxAtlas/Store"
 local Theme = require "KnoxAtlas/ui/Theme"
 local Menus = require "KnoxAtlas/ui/Menus"
 local Actions = require "KnoxAtlas/ui/Actions"
@@ -39,7 +40,12 @@ end
 
 -- The game may refuse (too dark, interrupted); say so rather than leave it open.
 function Install.expire()
-    if pending and getTimestampMs() - pending.at > 8000 then settle(false, "the map never opened") end
+    if not pending then return end
+    -- Only time the player's character could have been opening it counts.
+    local now = getTimestampMs()
+    if not isGamePaused() then pending.waited = (pending.waited or 0) + (now - (pending.seen or now)) end
+    pending.seen = now
+    if pending.waited and pending.waited > 8000 then settle(false, "the map never opened") end
 end
 
 local function applyPending()
@@ -112,6 +118,7 @@ local function hookMap()
         show(...)
         if not inGame() or not (ISWorldMap_instance and ISWorldMap_instance:isVisible()) then return end
         Log.guard("map:show", function()
+            attach(ISWorldMap_instance)
             Log.info("map", { what = "opened", state = Snap.state() })
             Select.refresh()
             applyPending()
@@ -201,7 +208,7 @@ local function hookMap()
             elseif key == Keyboard.KEY_ESCAPE and Select.current and not (self.symbolsUI and self.symbolsUI.currentTool) then
                 Select.clear()
                 handled = true
-            elseif key == Keyboard.KEY_F and isCtrlKeyDown() and search then
+            elseif key == Keyboard.KEY_F and isCtrlKeyDown() and search and Options.get("search") then
                 search:open()
                 handled = true
             end
@@ -364,6 +371,7 @@ function Install.run()
         return ok and result or nil
     end)
     Events.OnFillInventoryObjectContextMenu.Add(Log.guarded("inventory:menu", onInventoryMenu))
+    Events.OnNewGame.Add(function() Store.newGame = true end)
     Events.OnGameStart.Add(onStart)
     if Events.OnTickEvenPaused then Events.OnTickEvenPaused.Add(onTick) else Events.OnTick.Add(onTick) end
     Events.OnSave.Add(Log.guarded("onSave", function() Game.save("game saved") end))
@@ -391,7 +399,7 @@ function Install.run()
     end))
     Events.OnKeyPressed.Add(Log.guarded("onKey", function(key)
         local bound = Options.get("key")
-        if not bound or bound == 0 or key ~= bound or not inGame() then return end
+        if not bound or bound == 0 or key ~= bound or not inGame() or not Options.get("search") then return end
         if getPlayer():isDead() or getPlayer():isAsleep() then return end
         Actions.openMap(nil, nil, nil, true)
     end))

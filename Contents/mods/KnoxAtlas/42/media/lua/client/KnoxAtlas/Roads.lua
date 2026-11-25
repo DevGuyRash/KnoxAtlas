@@ -525,13 +525,14 @@ function Roads.route(x1, y1, x2, y2, opts, vias)
         end
     end
     if not best then return nil, "no connected road" end
-    -- viaEnds[i] is how far along the result the i-th chosen road has been driven.
-    local out = { pts = {}, roads = {}, edges = {}, length = 0, cost = best.cost, viaEnds = {} }
+    -- viaSpans[i] is where along the result the i-th chosen road starts and ends.
+    local out = { pts = {}, roads = {}, edges = {}, length = 0, cost = best.cost, viaSpans = {} }
     for _, p in ipairs(best.parts) do
         if p.found then trace(out, p.found)
         else
+            local from = out.length
             emitEdge(out, p.edge, p.dir == 1 and 0 or p.edge.length, p.dir == 1 and p.edge.length or 0)
-            out.viaEnds[#out.viaEnds + 1] = out.length
+            out.viaSpans[#out.viaSpans + 1] = { from, out.length }
         end
     end
     trace(out, best.last)

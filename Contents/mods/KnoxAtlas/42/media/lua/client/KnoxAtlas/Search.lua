@@ -240,6 +240,15 @@ function Search.where(group, x, y, accept, limit)
             local row = best[index]
             local present = World.buildings[index].rooms
             local top, containers, special = info.chance, info.containers, false
+            if Loot.forced[room] then
+                top, containers = 0, {}
+                for container, chance in pairs(info.containers) do
+                    if not Loot.displaced(room, container, present) then
+                        containers[container] = chance
+                        if chance > top then top = chance end
+                    end
+                end
+            end
             for _, need in ipairs(info.needs) do
                 for _, other in ipairs(need.rooms) do
                     if present[other] and need.chance > top then top, containers = need.chance, { [need.container] = need.chance } end

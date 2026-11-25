@@ -140,8 +140,7 @@ local function itemView(sel)
         for _, row in ipairs(w.likely) do
             local b = row.building
             local progress = Memory.progress(b)
-            local sub = t("likelyRow", t("chance" .. Loot.word(row.top)), Names.room(row.room), containerNames(row.containers))
-            if row.special then sub = t("someFixtures") .. "  -  " .. sub end
+            local sub = t("likelyRow", row.special and t("someFixtures") or t("chance" .. Loot.word(row.top)), Names.room(row.room), containerNames(row.containers))
             if progress == "done" then sub = t("alreadySearched") .. "  -  " .. sub end
             local r = placeRow(Targets.building(b), sub, Game.distance(Util.dist(x, y, b.cx, b.cy)))
             r.faded = progress == "done"

@@ -5,7 +5,7 @@
 --   Rand.Next(10000) < weight * 100 * lootModifier * lootMultiplier
 -- with junk lists using 1.4 x weight and no modifier. The zombie-density bonus is
 -- left out because it depends on live state, so a figure is "about".
-local Loot = { ready = false, lists = {}, byItem = {}, inList = {} }
+local Loot = { ready = false, lists = {}, byItem = {}, inList = {}, forced = {} }
 
 local function qualify(name)
     if string.find(name, ".", 1, true) then return name end
@@ -67,6 +67,12 @@ local function addProcedural(room, container, def)
     end
     for _, p in pairs(def.procList or {}) do
         local list = type(p) == "table" and p.name and Loot.lists[p.name]
+        if list and p.forceForRooms and not (p.forceForItems or p.forceForZones or p.forceForTiles) then
+            -- Where such a room exists this list replaces the ordinary draw.
+            Loot.forced[room] = Loot.forced[room] or {}
+            Loot.forced[room][container] = Loot.forced[room][container] or {}
+            table.insert(Loot.forced[room][container], Loot.split(p.forceForRooms))
+        end
         if list then
             local forced = p.forceForItems or p.forceForZones or p.forceForTiles or p.forceForRooms
             local w = tonumber(p.weightChance) or 0
@@ -80,7 +86,7 @@ end
 
 -- env = { suburbs, procedural, vehicles, modifier(fullType), multiplier, rollsMultiplier }
 function Loot.builder(env)
-    Loot.ready, Loot.lists, Loot.byItem, Loot.inList = false, {}, {}, {}
+    Loot.ready, Loot.lists, Loot.byItem, Loot.inList, Loot.forced = false, {}, {}, {}, {}
     local tasks = {}
     for key, def in pairs(env.procedural or {}) do
         if type(def) == "table" then tasks[#tasks + 1] = function() readList(key, def, env) end end
@@ -212,6 +218,14 @@ function Loot.inRoom(room, limit)
     for i = #rows, (limit or 40) + 1, -1 do rows[i] = nil end
     Loot.inList[room] = rows
     return rows
+end
+
+-- True when another list takes over this container in a building with these rooms.
+function Loot.displaced(room, container, present)
+    for _, rooms in ipairs(Loot.forced[room] and Loot.forced[room][container] or {}) do
+        for _, other in ipairs(rooms) do if present[other] then return true end end
+    end
+    return false
 end
 
 -- Plain words instead of a figure that would look more exact than it is.

@@ -6,7 +6,7 @@
 --   label(ctx)     -> text (or a plain string)
 --   children(ctx)  -> list of actions for a submenu; lazy = true works it out only
 --                     when pointed at, for lists that cost something to make
--- An entry whose submenu ends up empty is not shown at all.
+-- An entry whose submenu ends up empty is not shown; a lazy one says so instead.
 local Log = require "KnoxAtlas/Log"
 local Snap = require "KnoxAtlas/Snap"
 local Targets = require "KnoxAtlas/ui/Targets"
@@ -47,7 +47,10 @@ end
 function Menus.run(action, ctx)
     local trace = Log.begin(action.id, { ctx = Menus.describe(ctx), state = Snap.state() })
     local ok, result, why = Log.guard("action:" .. action.id, action.run, ctx)
-    if not ok then return false end
+    if not ok then
+        trace:finish(false, "failed")
+        return false
+    end
     local done = result ~= false
     -- The record may have been replaced while the action ran.
     if ctx.record and not ctx.record.vehicle then ctx.record = Memory.find(ctx.record.key, ctx.record.x, ctx.record.y) end
@@ -63,6 +66,11 @@ local function allowed(action, ctx, report, path)
     return ok
 end
 
+-- A controller can step into a submenu before it is ever drawn.
+local function controller()
+    return JoypadState.players[1] ~= nil and not wasMouseActiveMoreRecentlyThanJoypad()
+end
+
 local fill
 fill = function(menu, actions, ctx, report, prefix)
     local added = 0
@@ -71,7 +79,8 @@ fill = function(menu, actions, ctx, report, prefix)
         if allowed(action, ctx, report, path) then
             local label = text(action.label, ctx)
             -- A lazy submenu is worked out when it is first pointed at.
-            local children = action.children and not action.lazy and action.children(ctx)
+            local lazy = action.lazy and not controller()
+            local children = action.children and not lazy and action.children(ctx)
             local show = true
             local sub, count = nil, 0
             if children then
@@ -92,7 +101,7 @@ fill = function(menu, actions, ctx, report, prefix)
                     menu:addSubMenu(option, sub)
                     count = fill(sub, children, ctx, report, path .. "/")
                 end
-                if action.lazy then
+                if lazy then
                     sub = ISContextMenu:getNew(menu)
                     menu:addSubMenu(option, sub)
                     local filled = false
@@ -102,7 +111,7 @@ fill = function(menu, actions, ctx, report, prefix)
                         filled = true
                         Log.guard("menu:" .. path, function()
                             local began, inner = getTimestampMs(), { offered = {}, hidden = {} }
-                            fill(sub, action.children(ctx), ctx, inner, path .. "/")
+                            if fill(sub, action.children(ctx), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end
                             Log.info("menu", { opened = path, offered = inner.offered, hidden = inner.hidden, ms = getTimestampMs() - began })
                         end)
                     end
@@ -121,7 +130,7 @@ fill = function(menu, actions, ctx, report, prefix)
                     end
                 end
                 if action.info then option.notAvailable = false option.onSelect = nil end
-                report.offered[#report.offered + 1] = children and (path .. " (" .. tostring(count) .. ")") or (action.lazy and (path .. " (...)") or path)
+                report.offered[#report.offered + 1] = children and (path .. " (" .. tostring(count) .. ")") or (lazy and (path .. " (...)") or path)
                 added = added + 1
             end
         end
@@ -149,8 +158,7 @@ function Menus.open(actions, ctx, screenX, screenY, above)
     local added = Menus.fill(menu, actions, ctx)
     if added == 0 then menu:setVisible(false) return false end
     if above then menu:setSlideGoalY(screenY - menu:getHeight(), screenY - menu:getHeight()) end
-    local joypad = JoypadState.players[1]
-    if joypad and not wasMouseActiveMoreRecentlyThanJoypad() then
+    if controller() then
         menu.origin = ctx.focus
         menu.mouseOver = 1
         setJoypadFocus(0, menu)

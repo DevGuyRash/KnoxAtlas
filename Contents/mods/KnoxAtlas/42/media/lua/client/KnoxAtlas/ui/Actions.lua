@@ -290,7 +290,7 @@ function Actions.restockText(record)
     if status.state == "possible" then return t(status.unsure and "restock_maybe" or "restock_possible"), status end
     if status.state == "never" then return t("restock_never_" .. status.why), status end
     if status.state == "blocked" then return status.why == "full" and t("restock_full", tostring(status.limit)) or t("restock_untouched"), status end
-    return t(status.why == "seen" and "restock_seen" or "restock_tick", tostring(math.ceil(status.hours))), status
+    return t("restock_tick", tostring(math.ceil(status.hours))), status
 end
 
 local function changeText(record)
@@ -308,7 +308,12 @@ Actions.changeText = changeText
 local function containerChildren(ctx)
     local record = ctx.record
     -- The loot window may replace the record while the menu is open.
-    local function live() return Memory.find(record.key, record.x, record.y) or record end
+    local function live() return Memory.find(record.key, record.x, record.y) end
+    local function flag(name)
+        local now = live()
+        if not now then return false, "already forgotten" end
+        Memory.setFlag(now, name, not now[name])
+    end
     return {
         { id = "seen", info = true, label = function() return t("lastSeen", ago(getGameTime():getWorldAgeHours() - record.at), tostring(record.count)) end,
             tip = function()
@@ -319,10 +324,10 @@ local function containerChildren(ctx)
                 if restock then lines[#lines + 1] = restock end
                 return table.concat(lines, " <LINE> ")
             end },
-        { id = "mine", label = t("containerMine"), checked = function() return record.mine == true end, run = function() Memory.setFlag(live(), "mine", not live().mine) end },
-        { id = "ignore", label = t("containerIgnore"), checked = function() return record.ignored == true end, run = function() Memory.setFlag(live(), "ignored", not live().ignored) end },
+        { id = "mine", label = t("containerMine"), checked = function() return record.mine == true end, run = function() return flag("mine") end },
+        { id = "ignore", label = t("containerIgnore"), checked = function() return record.ignored == true end, run = function() return flag("ignored") end },
         { id = "map", label = t("showOnMap"), run = function() return Actions.openMap(record.x, record.y, function() Select.target(Targets.container(record)) end) end },
-        { id = "forget", label = t("containerForget"), run = function() return Memory.forget(live()) end },
+        { id = "forget", label = t("containerForget"), run = function() local now = live() return now ~= nil and Memory.forget(now) end },
     }
 end
 local function vehicleChildren(ctx)
@@ -373,7 +378,7 @@ local function findChildren(ctx)
     end
     for i, row in ipairs(where.likely) do
         local target = Targets.building(row.building)
-        rows[#rows + 1] = { id = "likely" .. tostring(i), icon = target.icon, label = t("findLikely", target.name, t("chance" .. Loot.word(row.top)), Game.distance(row.d)),
+        rows[#rows + 1] = { id = "likely" .. tostring(i), icon = target.icon, label = t("findLikely", target.name, row.special and t("someFixtures") or t("chance" .. Loot.word(row.top)), Game.distance(row.d)),
             run = function() return Actions.openMap(target.x, target.y, function() Select.item(ctx.group) end) end }
     end
     rows[#rows + 1] = { id = "all", icon = "map_question", label = t("findAll"), run = function() return Actions.openMap(nil, nil, function() Select.item(ctx.group) end) end }

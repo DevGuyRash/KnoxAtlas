@@ -148,7 +148,10 @@ function Trip.update(x, y)
     end
     if not isOff then
         for i, v in ipairs(leg.vias or {}) do
-            if not v.passed and at >= leg.viaEnds[i] - 4 then
+            local span = leg.viaSpans[i]
+            -- Being past it is not enough: it has to have been driven on.
+            if at > span[1] + 1 and at < span[2] then leg.onVia = i end
+            if not v.passed and leg.onVia == i and at >= span[2] - 4 then
                 v.passed = true
                 Route.dirty = true
                 Log.step("chosen road driven", { road = v.key, at = Util.round(at) })

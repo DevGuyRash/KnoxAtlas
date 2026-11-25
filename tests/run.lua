@@ -82,7 +82,9 @@ end
 function isClient() return false end
 local worldName = "Test"
 modData = {}
-ModData = { getOrCreate = function(tag) modData[tag] = modData[tag] or { world = tostring(math.random(1e8)) } return modData[tag] end }
+ModData = { getOrCreate = function(tag) modData[tag] = modData[tag] or {} return modData[tag] end }
+function getTimestamp() return 1700000000 + math.random(1e6) end
+function ZombRand(n) return math.random(n) - 1 end
 function getWorld() return { getGameMode = function() return "Sandbox" end, getWorld = function() return worldName end } end
 
 test("a save cut short falls back to the other copy", function()
@@ -111,17 +113,22 @@ test("a wiped server starts a separate history; a restored backup does not", fun
     isClient = function() return true end
     files = {} Store.open(500) Store.save("places", { { name = "old", x = 1, y = 1 } })
     Store.open(300) eq(Store.load("places")[1].name, "old", "older backup")
-    Store.open(2)
+    Store.open(90)
     eq(Store.load("places"), nil)
     Store.save("places", { { name = "new" } })
-    Store.open(3)
+    Store.open(91)
     eq(Store.load("places")[1].name, "new")
     isClient = function() return false end
 end)
 test("in singleplayer the id kept in the save decides, not its name or clock", function()
     files = {} modData = {} Store.open(500) Store.save("places", { { name = "mine" } })
     Store.open(1) eq(Store.load("places")[1].name, "mine", "backup")
-    modData = {} Store.open(400) eq(Store.load("places"), nil, "new world, same name")
+    modData = {} Store.newGame = true Store.open(400) eq(Store.load("places"), nil, "new world, same name")
+    Store.newGame = nil
+end)
+test("a crash before the first full save keeps the history", function()
+    files = {} modData = {} Store.newGame = true Store.open(2) Store.save("places", { { name = "mine" } })
+    modData = {} Store.newGame = nil Store.open(2) eq(Store.load("places")[1].name, "mine")
 end)
 
 -- Restock: zombie.LootRespawn.checkChunk / respawnInChunk / respawnInContainer -----
@@ -155,24 +162,15 @@ test("untouched, player-built and construction containers are excluded", functio
     eq(status({ at = 0, items = 0, looted = true, playerMade = true }, nil, 200).why, "playerMade")
     eq(status({ at = 0, items = 0, looted = true }, { zone = "TownZone", built = true }, 200).why, "construction")
 end)
-test("a recent visit to the zone holds the restock back", function()
+test("with a seen-hours rule a passed check is only ever a maybe", function()
     local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
-    -- Left at 160, the check at 168 is still waiting for the chunk to load again.
-    local s = status({ at = 100, items = 0, looted = true }, { zone = "TownZone", seenHours = 10 }, 170, r)
-    eq(s.why, "seen") near(s.hours, 14)
-    eq(status({ at = 100, items = 0, looted = true }, { zone = "TownZone", seenHours = 24.5 }, 184.5, r).state, "possible")
-end)
-test("being there at the check uses it up until the next one", function()
-    -- Looted at 160, stayed until 170: the check at 168 failed, the next is at 336.
-    local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
-    local s = status({ at = 160, items = 0, looted = true }, { zone = "TownZone", seenHours = 30 }, 200, r)
-    eq(s.state, "waiting") near(s.hours, 136)
-    eq(status({ at = 160, items = 0, looted = true }, { zone = "TownZone", seenHours = 167 }, 337, r).state, "possible")
-end)
-test("a client that cannot know says may, and unknown looting does not block", function()
-    local r = { interval = 168, maxItems = 5, seenHours = 24, construction = false }
-    local s = status({ at = 0, items = 0 }, { zone = "TownZone" }, 200, r)
+    eq(status({ at = 100, items = 0, looted = true }, nil, 150, r).state, "waiting")
+    local s = status({ at = 100, items = 0, looted = true }, nil, 200, r)
     eq(s.state, "possible") eq(s.unsure, true)
+    eq(status({ at = 100, items = 0, looted = true }, nil, 200).unsure, nil)
+end)
+test("a client that cannot know about looting does not call it untouched", function()
+    eq(status({ at = 0, items = 0 }, nil, 200).state, "possible")
 end)
 
 -- Loot: zombie.inventory.ItemPickerJava.doRollItemInternal -------------------------
@@ -210,6 +208,9 @@ test("loot forced by another room is only offered where that room exists", funct
     Memory.reset()
     local w = Search.where({ name = "Gun", types = { "Base.Gun" } }, 0, 0, nil, 5)
     eq(w.total, 1) eq(w.likely[1].building.x, 50)
+    -- There it replaces the ordinary draw, so ordinary loot is only in the other one.
+    w = Search.where({ name = "Axe", types = { "Base.Axe" } }, 0, 0, nil, 5)
+    eq(w.total, 1) eq(w.likely[1].building.x, 0)
 end)
 test("loot tied to a particular fixture is offered as such", function()
     build({ procedural = { S = { rolls = 1, items = { "Mag", 80 } }, P = { rolls = 1, items = { "Comb", 80 } } },
@@ -330,6 +331,13 @@ test("a chosen road counts once: recalculating after driving it goes on, not bac
     for _, p in ipairs({ { 100, 60 }, { 100, 99 }, { 200, 100 }, { 298, 100 }, { 300, 90 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py) end
     Route.calculate("test") near(Route.legs[1].length, 80, 1)
     Route.plan.stops[1].done = true Route.start() eq(Route.plan.vias[1].passed, nil, "a new trip uses it again")
+end)
+test("a chosen road that was skipped is not counted as driven", function()
+    town2() px, py = 100, 10 now = 0
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Trip.update(px, py) px, py = 300, 80 now = 1000 Trip.update(px, py)
+    eq(Route.plan.vias[1].passed, nil)
 end)
 test("following a route counts down, arrives and moves to the next stop", function()
     town2() px, py = 100, 60 now = 0

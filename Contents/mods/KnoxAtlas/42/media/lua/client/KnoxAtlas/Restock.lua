@@ -8,9 +8,8 @@
 --     server says so;
 --   * only containers that were opened and looted, holding fewer items than
 --     MaxItemsForLootRespawn, and not player-built, corpses or composters.
--- A multiplayer client is not told when a zone was last seen or whether a container
--- counts as looted, so those are nil there and the answer says "may" at most. A
--- refill is also rolled like any other loot and can come up empty.
+-- A multiplayer client is not told whether a container counts as looted, so that is
+-- nil there. A refill is also rolled like any other loot and can come up empty.
 local Restock = {}
 
 local ZONES = { TownZone = true, TownZones = true, TrailerPark = true }
@@ -18,7 +17,7 @@ Restock.zones = ZONES
 
 -- rules = { interval, maxItems, seenHours, construction }
 -- c = { at = world age last seen, items = count left, looted = bool or nil, playerMade }
--- place = { zone = type or nil, seenHours = hours since the zone was seen or nil, built, safehouse }
+-- place = { zone = type or nil, built, safehouse }
 function Restock.status(rules, c, place, now)
     if not rules or (rules.interval or 0) <= 0 then return { state = "off" } end
     if c.playerMade then return { state = "never", why = "playerMade" } end
@@ -31,14 +30,9 @@ function Restock.status(rules, c, place, now)
     local nowTick = math.floor(now / rules.interval)
     local nextAt = (nowTick + 1) * rules.interval
     if nowTick <= lastTick then return { state = "waiting", why = "tick", hours = nextAt - now } end
-    if rules.seenHours > 0 then
-        if not place.seenHours then return { state = "possible", unsure = true } end
-        -- Someone was here when the latest check came round, so it was used up.
-        if now - place.seenHours >= nowTick * rules.interval then
-            return { state = "waiting", why = "tick", hours = math.max(nextAt - now, rules.seenHours - place.seenHours) }
-        end
-        if place.seenHours <= rules.seenHours then return { state = "waiting", why = "seen", hours = rules.seenHours - place.seenHours } end
-    end
+    -- Whether the zone was empty long enough when the check actually ran cannot be
+    -- known afterwards: an unloaded chunk runs it on arrival, a loaded one at the tick.
+    if rules.seenHours > 0 then return { state = "possible", unsure = true } end
     return { state = "possible" }
 end
 
@@ -72,7 +66,7 @@ end
 function Restock.place(x, y)
     local zone = getWorld():getMetaGrid():getZoneAt(math.floor(x), math.floor(y), 0)
     if not zone then return nil end
-    return { zone = zone:getType(), seenHours = not isClient() and zone:getHoursSinceLastSeen() or nil, built = zone:haveCons(), safehouse = inSafehouse(math.floor(x), math.floor(y)) }
+    return { zone = zone:getType(), built = zone:haveCons(), safehouse = inSafehouse(math.floor(x), math.floor(y)) }
 end
 
 return Restock

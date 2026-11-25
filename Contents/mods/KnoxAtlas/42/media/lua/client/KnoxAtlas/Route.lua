@@ -199,6 +199,7 @@ function Route.setDone(stop, done)
     if not i then return false end
     remember()
     Route.plan.stops[i].done = done or nil
+    if not done then for _, v in ipairs(Route.plan.vias) do if v.stop == stop.id then v.passed = nil end end end
     changed(done and "stop done" or "stop reopened")
     return true
 end

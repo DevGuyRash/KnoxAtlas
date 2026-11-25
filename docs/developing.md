@@ -32,8 +32,9 @@ All of it is built a few milliseconds per frame after loading, and at once if yo
 - Kahlua has no `next`, `%` keeps the sign of the left side, source must be ASCII, and a Java error inside a coroutine corrupts `pcall`. `tools/check.py` rejects the ones it can see.
 - Lua can call exposed instance methods and read static fields, not instance fields: `zone:haveCons()`, not `zone.haveConstruction`.
 - `IsoRoom:getContainer()` is empty for loaded rooms; walk the squares.
-- On a server the clock and account name are wrong when `OnGameStart` fires. Loading waits for them.
+- On a server the clock and account name are wrong when `OnGameStart` fires, and the clock is sent every ten seconds. Loading waits twelve.
 - On a client `getHoursSinceLastSeen()` and `isHasBeenLooted()` are not kept up to date.
+- `ModData` is written only by a full save. See `Store.worldKey` for what that means after a crash.
 
 ## The log
 
@@ -43,7 +44,7 @@ All of it is built a few milliseconds per frame after loading, and at once if yo
 |---|---|
 | `intent`, `step`, `outcome` | One interaction, sharing a `tr` id: what was asked and the full state then, what the mod decided and why, what changed |
 | `menu` | What was pointed at, what was offered, and what was hidden with the reason |
-| `action` | Every timed action, from queued to done, stopped, cancelled or rejected, with what it acts on and the player |
+| `action` | Timed actions, from queued to done, stopped, cancelled, rejected or merged into another, with what each acts on and the player |
 | `transfer` | Items moving: both containers before and after, and whether they arrived |
 | `seen`, `visit`, `building`, `vehicle` | Container contents and changes, loot-window visits, buildings, vehicles |
 | `trip`, `search`, `map`, `store`, `work`, `perf` | Guidance once a second, queries, the map opening and closing, files, background jobs, time spent per hook |

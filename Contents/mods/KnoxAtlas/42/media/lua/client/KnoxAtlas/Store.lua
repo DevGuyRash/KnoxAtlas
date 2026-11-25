@@ -36,13 +36,21 @@ local function safe(s)
 end
 
 -- Identifies the save. In singleplayer an id is kept inside the save itself, so a
--- restored backup finds its history and a new world with an old name does not. On a
--- server the game's own folder name holds the address, port and a hash of the account.
+-- restored backup finds its history and a new world with an old name does not. The
+-- game writes that only on a full save, so a copy is kept beside it: after a crash in
+-- a world's first session it is the copy that still knows the id. On a server the
+-- game's own folder name holds the address, port and a hash of the account.
 function Store.worldKey()
     if isClient() then return safe("mp-" .. tostring(getWorld():getWorld())) end
     local data = ModData.getOrCreate("KnoxAtlas")
-    if not data.world then data.world = string.format("%d%04d", getTimestamp(), ZombRand(10000)) end
-    return safe("sp-" .. tostring(getWorld():getWorld()) .. "-" .. data.world)
+    local name = safe("sp-" .. tostring(getWorld():getWorld()))
+    local copy = Store.root .. "ids/" .. name .. ".txt"
+    if not data.world then
+        local known = not Store.newGame and readLines(copy)
+        data.world = known and known[1] or string.format("%d%04d", getTimestamp(), ZombRand(10000))
+    end
+    writeLines(copy, { data.world })
+    return name .. "-" .. data.world
 end
 
 local function path(name) return Store.root .. Store.world .. "/" .. name .. ".txt" end
@@ -87,15 +95,16 @@ function Store.save(name, rows)
     return ok
 end
 
--- A wiped server keeps its address. Its clock is the tell: a world in its first
--- days that used to be older has started over, and gets a separate history.
+-- A wiped server keeps its address. Its clock is the tell: less than half the age it
+-- had is taken as a wipe and gets a separate history, anything closer as a restored
+-- backup.
 function Store.open(worldAgeHours)
     local base = Store.worldKey()
     Store.world = base
     local meta = Store.load("world")
     meta = meta and meta[1]
     local generation = meta and meta.generation or 0
-    if isClient() and meta and meta.age and worldAgeHours < 72 and worldAgeHours < meta.age - 24 then
+    if isClient() and meta and meta.age and worldAgeHours < meta.age - 24 and worldAgeHours < meta.age / 2 then
         generation = generation + 1
         Log.warn("store", { what = "world restarted", before = meta.age, now = worldAgeHours, generation = generation })
     end

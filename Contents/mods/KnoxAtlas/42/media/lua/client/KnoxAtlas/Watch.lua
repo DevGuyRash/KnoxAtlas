@@ -257,10 +257,33 @@ function Watch.installTransfers()
         line(action, "started", { items = moving(action), waiting = action.queueList and #action.queueList or 0, player = Snap.player(action.character) })
     end)
     wrap("stop", function(action) line(action, "stopped", { items = moving(action), player = Snap.player(action.character) }) end)
+    -- The game folds equal transfers waiting behind this one into it and wipes them.
+    local merge = ISInventoryTransferAction.checkQueueList
+    ISInventoryTransferAction.checkQueueList = function(self, ...)
+        local waiting = {}
+        Log.guard("transfer:merge", function()
+            if not mine(self) then return end
+            for _, action in ipairs(ISTimedActionQueue.getTimedActionQueue(self.character).queue) do
+                if action ~= self and action.atlasLog then waiting[#waiting + 1] = { action = action, id = action.atlasLog } end
+            end
+        end)
+        merge(self, ...)
+        Log.guard("transfer:merged", function()
+            local ids = {}
+            for _, w in ipairs(waiting) do if w.action.atlasLog ~= w.id then ids[#ids + 1] = w.id end end
+            if #ids > 0 then Log.debug("action", { id = self.atlasLog, what = "merged", merged = ids }) end
+            -- In singleplayer this runs inside perform, before the first group moves.
+            if not isClient() and mine(self) then self.atlasMoving = { items = moving(self), group = self.queueList and self.queueList[1] and self.queueList[1].items } end
+        end)
+    end
     wrap("perform", function(action)
-        return { src = action.srcContainer, dest = action.destContainer, items = moving(action), first = action.queueList and action.queueList[1] and action.queueList[1].items[1] or action.item }
+        action.atlasMoving = nil
+        return { src = action.srcContainer, dest = action.destContainer, items = moving(action), group = action.queueList and action.queueList[1] and action.queueList[1].items or { action.item } }
     end, function(action, note)
-        line(action, "done", { items = note.items, arrived = note.dest:contains(note.first) == true, waiting = action.queueList and #action.queueList or 0, player = Snap.player(action.character) })
+        local moved = action.atlasMoving or note
+        local arrived = 0
+        for _, item in ipairs(moved.group or note.group) do if note.dest:contains(item) then arrived = arrived + 1 end end
+        line(action, "done", { items = moved.items, arrived = arrived, waiting = action.queueList and #action.queueList or 0, player = Snap.player(action.character) })
         Watch.recheck = Watch.recheck or {}
         local due = getTimestampMs() + (isClient() and 1000 or 300)
         if Watch.key(note.src) then Watch.recheck[note.src] = due end

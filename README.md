@@ -23,7 +23,7 @@ On a server, add `KnoxAtlas` to the mod list. All code runs on the client and no
 ## What the words mean
 
 - **Seen by you** is what was really in a container when you last looked.
-- **Could be here** comes from the loot tables your game is running, mods and sandbox settings included. Common, Likely, Possible, Rare and Very rare are the chance per container of that kind, leaving out the small bonus for crowded areas. "Some fixtures only" means just some of those containers qualify.
+- **Could be here** comes from the loot tables your game is running, mods and sandbox settings included. Common, Likely, Possible, Rare and Very rare are the chance per container of that kind, leaving out the small bonus for crowded areas. "Only in some" means it depends on the exact fixture or area, which is not known until you are there.
 - **May have restocked** means the game's own restock rule allows it. The refill is still a roll, and a multiplayer client is not told everything the rule needs.
 - Roads and junctions come from the game's street map. Blocked roads, wrecks and gates are not known. "Fewest zombies" uses the population baked into the map, not live zombies.
 

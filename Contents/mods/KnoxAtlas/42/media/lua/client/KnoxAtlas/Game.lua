@@ -164,9 +164,9 @@ end
 Snap.extra.memory = function() return { containers = Memory.total, visit = Watch.visit and Watch.visit.key, inside = Watch.inside and Watch.inside.id } end
 Snap.extra.index = function() return { ready = Game.ready, jobs = #Work.queue } end
 
--- On a server the clock and account arrive shortly after the world does, and both
--- decide which history belongs to it.
-local SETTLE_MS = 4000
+-- A server sends its clock every ten seconds (GameTime.sendTimeSync), and the clock
+-- helps decide which history belongs to the world.
+local SETTLE_MS = 12000
 
 function Game.start()
     Game.loadAt = getTimestampMs() + (isClient() and SETTLE_MS or 0)
@@ -180,8 +180,9 @@ function Game.tick()
     if Game.loadAt and now >= Game.loadAt and Game.player() then
         Game.loadAt = nil
         minute, autosave = now, now
-        Log.guard("load", Game.load)
-        Game.loaded = true
+        -- After a failed load nothing is recorded or saved: half a history must not
+        -- be written over a whole one.
+        Game.loaded = Log.guard("load", Game.load)
         if Game.ready and Route.exists() then Route.calculate("loaded") end
         Log.info("player", { state = Snap.state() })
     end
