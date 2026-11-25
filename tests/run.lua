@@ -796,7 +796,7 @@ test("a broken pattern or filter is reported, not run", function()
         local rows, problem = Search.run(bad, 0, 0, 5)
         eq(#rows, 0, bad) eq(problem, "pattern", bad)
     end
-    local rows, problem = Search.run("is:bogus", 0, 0, 5) eq(#rows, 0) eq(problem, "is")
+    local rows, problem = Search.run("is:bogus", 0, 0, 5) eq(#rows, 0) eq(problem, "value")
     eq(select(2, Search.run("hammer is:se", 0, 0, 5)), "unfinished")
     eq(titles("/^nail/")[1], "Nails")
 end)
@@ -844,6 +844,74 @@ test("buildings are named for what they are", function()
     eq(World.title(World.buildings[1]), "House") eq(World.title(World.buildings[2]), "Hardware store") eq(World.title(World.buildings[3]), "Grocery store")
     eq(World.nearest({ "toolstore" }, 0, 0).x, 50)
     eq(Names.room("jewelrystorage"), "Jewelry storage") eq(Names.room("bedroom"), "Bedroom") eq(Names.room("guestbedroom"), "Guestbedroom") eq(Names.room("Some_mod_room"), "Some mod room")
+end)
+
+-- Query model -------------------------------------------------------------------------
+local Query = require "KnoxAtlas/Query"
+local function same(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for k, v in pairs(a) do if k ~= "regex" and not same(v, b[k]) then return false end end
+    for k in pairs(b) do if k ~= "regex" and a[k] == nil then return false end end
+    return true
+end
+test("text and tree turn into each other without loss", function()
+    for _, text in ipairs({ "claw hammer", "hammer -claw", "a | b c", "(a | b) c", "NOT (a b)", "-(a | b)", 'cat:tool,weapon age<48 "big axe"', "seen>=2 weight<=1.5 has:age", "age:? kind:item",
+        "/^a(b|c)$/ x", "ALL_OF(axe, saw) WITHIN building", "ALL_OF(cat:tool hammer, nails) WITHIN container", '"cat:tool"', "in:kitchen | in:garage" }) do
+        local tree = assert(Query.parse(text), text)
+        local printed = Query.print(tree)
+        assert(same(Query.parse(printed), tree), text .. " -> " .. printed)
+        eq(Query.print(Query.parse(printed)), printed, "printing is stable for " .. text)
+    end
+    eq(Query.print(Query.parse("a AND b OR c")), "a b | c")
+    eq(Query.print(Query.parse("age<2d")), "age<48", "days are hours")
+end)
+test("a wrong query says what is wrong and is not run", function()
+    local cases = { ["("] = "unfinished", ["a )"] = "syntax", ["colour:red"] = "field", ["age:old"] = "value", ["cat<3"] = "value", ["is:bogus"] = "value", ["is:se"] = "unfinished",
+        ['"open'] = "unfinished", ["/a(/"] = "pattern", ["ALL_OF(a) WITHIN building"] = "syntax", ["ALL_OF(a, b) WITHIN town"] = "value", ["x ALL_OF(a, b) WITHIN building"] = "syntax", ["age<"] = "unfinished" }
+    for text, want in pairs(cases) do
+        local tree, problem = Query.parse(text)
+        eq(tree, nil, text) eq(problem, want, text)
+    end
+end)
+test("unknown is neither yes nor no", function()
+    local function record(age) return { text = "axe", field = function(f) if f == "age" then return age end end } end
+    eq(Query.eval(Query.parse("age<10"), record(5)), true)
+    eq(Query.eval(Query.parse("age<10"), record(20)), false)
+    eq(Query.eval(Query.parse("age<10"), record(nil)), nil, "a comparison with nothing")
+    eq(Query.eval(Query.parse("-age<10"), record(nil)), nil, "and its opposite")
+    eq(Query.eval(Query.parse("age<10 | axe"), record(nil)), true, "either: the other side is enough")
+    eq(Query.eval(Query.parse("age<10 hammer"), record(nil)), false, "both: one definite no is enough")
+    eq(Query.eval(Query.parse("age:?"), record(nil)), true) eq(Query.eval(Query.parse("has:age"), record(nil)), false)
+end)
+test("filters picked from a list edit the same tree", function()
+    local tree = Query.parse("hammer")
+    tree = Query.toggle(tree, "cat", "tool") eq(Query.print(tree), "hammer cat:tool")
+    tree = Query.toggle(tree, "cat", "weapon") eq(Query.print(tree), "hammer cat:tool,weapon")
+    eq(Query.hasFilter(tree, "cat", "weapon"), true)
+    tree = Query.toggle(tree, "cat", "tool") eq(Query.print(tree), "hammer cat:weapon")
+    eq(#Query.filters(tree), 1) eq(Query.print(Query.without(tree, Query.filters(tree)[1].index)), "hammer")
+end)
+test("searching by ID, module, unknown values and with counts per filter", function()
+    index()
+    eq(titles("base.hammerx")[1], "Hammer", "an item's ID") eq(#titles("mod:base cat:material"), 1)
+    local rows, _, total, job = Search.run("cat:tool", 0, 0, 20, { now = 10 })
+    eq(total, 3) eq(job.facets.kind.item, 3) eq(job.facets.cat.Tool, 3)
+    rows, _, total, job = Search.run("age<5", 0, 0, 20, { now = 10 }) eq(total, 0) eq(job.unknown, 4, "four kinds of item, none seen, so none known")
+    Memory.observe({ key = "k", x = 3, y = 3, z = 0, type = "crate", items = { ["Base.Nails"] = 2 }, count = 2, at = 8 }, true)
+    rows, _, total = Search.run("age<5", 0, 0, 20, { now = 10 }) eq(rows[1].title, "Nails") eq(rows[1].why[1], "age")
+    eq(titles("kind:item hammer")[1], "Hammer") eq(#titles("kind:street main"), 1) eq(#titles("-kind:item hammer"), 0)
+    eq(titles("claw | /^sledge/")[1], "Claw Hammer")
+end)
+test("ALL_OF finds buildings where each could be, and remembered containers holding each", function()
+    index()
+    local rows, problem = Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10)
+    eq(problem, nil) eq(#rows, 2, "the two tool stores, not the kitchen with nails only") eq(rows[1].building.x, 50)
+    near(rows[1].chance, (1 - 0.6) * 0.2 * 0 + 0.4 * 0.2, 1e-6)
+    Memory.observe({ key = "k", x = 3, y = 3, z = 0, type = "crate", items = { ["Base.Nails"] = 2, ["Base.HammerX"] = 1 }, count = 3, at = 8 }, true)
+    rows = Search.run("ALL_OF(nails, hammer) WITHIN container", 0, 0, 10)
+    eq(rows[1].kind, "container") eq(rows[1].record.key, "k") eq(rows[2].kind, "fixture")
+    eq(select(2, Search.run("ALL_OF(nails, zzzz) WITHIN building", 0, 0, 10)), "nothing")
 end)
 
 -- Log ----------------------------------------------------------------------------------

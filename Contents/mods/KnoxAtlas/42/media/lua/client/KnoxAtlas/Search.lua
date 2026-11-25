@@ -1,11 +1,6 @@
--- Search over everything the atlas knows. Query language:
---   words            all must match        "two words"   exact phrase
---   a | b            either                -word         must not match
---   cat:tool         item category         in:kitchen    spawns in a room
---   is:seen          only remembered       is:saved      only saved places
---   /regex/          regular expression (see Regex.lua)
--- A search is a job: call its step until it is done. Nothing here takes more than a
--- moment per step, so the caller decides how much of a frame to spend.
+-- Search over everything the atlas knows, with the query model in Query.lua. A search is
+-- a job: call its step until it is done. No step takes more than a moment, so the caller
+-- decides how much of a frame to spend.
 local Util = require "KnoxAtlas/Util"
 local Items = require "KnoxAtlas/Items"
 local World = require "KnoxAtlas/World"
@@ -14,168 +9,21 @@ local Roads = require "KnoxAtlas/Roads"
 local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local Loot = require "KnoxAtlas/Loot"
-local Regex = require "KnoxAtlas/Regex"
+local Query = require "KnoxAtlas/Query"
 local Search = {}
 
-local function tokens(text)
-    local out, i, n = {}, 1, #text
-    while i <= n do
-        local c = string.sub(text, i, i)
-        if c == " " then i = i + 1
-        elseif c == '"' then
-            local e = string.find(text, '"', i + 1, true) or n + 1
-            out[#out + 1] = { word = string.lower(string.sub(text, i + 1, e - 1)), quoted = true }
-            i = e + 1
-        else
-            local e = nil
-            if c == "/" and i < n then
-                -- The closing slash is one that is not escaped.
-                e = i + 1
-                while e <= n and string.sub(text, e, e) ~= "/" do e = e + (string.sub(text, e, e) == "\\" and 2 or 1) end
-                if e > n then return out, true end
-            end
-            if e then
-                out[#out + 1] = { pattern = string.sub(text, i + 1, e - 1) }
-                i = e + 1
-            else
-                e = string.find(text, " ", i, true) or n + 1
-                out[#out + 1] = { word = string.lower(string.sub(text, i, e - 1)) }
-                i = e + 1
-            end
-        end
-    end
-    return out
-end
+Search.parse = Query.parse
 
-local IS = { seen = true, saved = true }
-
--- Returns { any = { group, ... }, cat, room, is, text }, or nil and what is wrong
--- ("pattern" with a detail, or "is"). A wrong query is never run in part.
-function Search.parse(text)
-    local query = { any = {}, text = Util.trim(text or "") }
-    local group = { all = {}, none = {} }
-    local list, open = tokens(query.text)
-    if open then return nil, "unfinished" end
-    for _, t in ipairs(list) do
-        local w = t.word
-        if t.pattern then
-            local regex, why = Regex.compile(t.pattern)
-            if not regex then return nil, "pattern", why end
-            group.all[#group.all + 1] = { pattern = regex }
-        elseif t.quoted then
-            if w ~= "" then group.all[#group.all + 1] = { word = w } end
-        elseif w == "|" then
-            if #group.all > 0 or #group.none > 0 then query.any[#query.any + 1] = group end
-            group = { all = {}, none = {} }
-        elseif Util.startsWith(w, "cat:") then query.cat = string.sub(w, 5)
-        elseif Util.startsWith(w, "in:") then query.room = string.sub(w, 4)
-        elseif Util.startsWith(w, "is:") then
-            query.is = string.sub(w, 4)
-            -- Half of a word still being typed is not a mistake yet.
-            if not IS[query.is] then
-                local starts = false
-                for known in pairs(IS) do if Util.startsWith(known, query.is) then starts = true end end
-                if not starts then return nil, "is", query.is end
-                return nil, "unfinished"
-            end
-        elseif Util.startsWith(w, "-") and #w > 1 then group.none[#group.none + 1] = string.sub(w, 2)
-        elseif w ~= "" then group.all[#group.all + 1] = { word = w } end
-    end
-    if #group.all > 0 or #group.none > 0 then query.any[#query.any + 1] = group end
-    query.empty = #query.any == 0 and not (query.cat or query.room or query.is)
-    return query
-end
-
--- Thrown when a pattern is too slow to try on everything.
-local SLOW = "search:slow"
-
--- Lower is better; nil is no match.
-local function wordScore(text, word)
-    if text == word then return 0 end
-    local at = string.find(text, word, 1, true)
-    if not at then return nil end
-    if at == 1 then return 1 + #text / 100 end
-    local before = string.sub(text, at - 1, at - 1)
-    if before == " " or before == "-" or before == "(" or before == "." then return 2 + #text / 100 end
-    return 4 + #text / 100
-end
-
--- Edits (insert, delete, replace, swap neighbours) to turn a into b, or nil once
--- it would take more than `limit`.
-local function edits(a, b, limit)
-    local n, m = #a, #b
-    if math.abs(n - m) > limit then return nil end
-    local before, last, row = nil, {}, nil
-    for j = 0, m do last[j] = j end
-    for i = 1, n do
-        row = { [0] = i }
-        local least = i
-        for j = 1, m do
-            local same = string.byte(a, i) == string.byte(b, j)
-            local v = math.min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (same and 0 or 1))
-            if before and j > 1 and string.byte(a, i) == string.byte(b, j - 1) and string.byte(a, i - 1) == string.byte(b, j) then v = math.min(v, before[j - 2] + 1) end
-            row[j] = v
-            if v < least then least = v end
-        end
-        if least > limit then return nil end
-        before, last = last, row
-    end
-    return last[m] <= limit and last[m] or nil
-end
-
--- A typo in one word. Only tried when nothing matched as typed. `memo` remembers
--- words already compared, since names share most of theirs.
-local function fuzzy(text, word, memo)
-    if #word < 4 then return nil end
-    local limit = #word >= 7 and 2 or 1
-    local known = memo[word]
-    if not known then known = {} memo[word] = known end
-    local best = nil
-    for piece in string.gmatch(text, "[%w]+") do
-        local d = known[piece]
-        if d == nil then
-            d = edits(word, piece, limit) or false
-            known[piece] = d
-        end
-        if d and (not best or d < best) then best = d end
-    end
-    return best and 8 + best or nil
-end
-
-function Search.score(query, text, memo)
-    if #query.any == 0 then return 5 + #text / 100 end
-    local best = nil
-    for _, group in ipairs(query.any) do
-        local total, ok = 0, true
-        for _, no in ipairs(group.none) do if string.find(text, no, 1, true) then ok = false break end end
-        if ok then
-            for _, need in ipairs(group.all) do
-                local s
-                if need.pattern then
-                    local hit = need.pattern:matches(text)
-                    if hit == nil then error(SLOW, 0) end
-                    s = hit and 2 or nil
-                else s = wordScore(text, need.word) or (memo and fuzzy(text, need.word, memo)) end
-                if not s then ok = false break end
-                total = total + s
-            end
-        end
-        if ok and (not best or total < best) then best = total end
-    end
-    return best
-end
-
-local function seenCount(group)
-    local n = 0
+-- How many of a group have been seen, and how long ago the latest look was (nil if never).
+local function seenInfo(group)
+    local n, newest = 0, nil
     for _, t in ipairs(group.types) do
-        for _, record in pairs(Memory.byItem[t] or {}) do n = n + record.items[t] end
+        for _, record in pairs(Memory.byItem[t] or {}) do
+            n = n + record.items[t]
+            if not newest or record.at > newest then newest = record.at end
+        end
     end
-    return n
-end
-
-local function anyOf(types, set)
-    for _, item in ipairs(types) do if set[item] then return true end end
-    return false
+    return n, newest
 end
 
 -- The best `limit` rows by rank, kept in order as they are found.
@@ -196,15 +44,6 @@ local function keeper(limit)
     end, function() return total end
 end
 
--- The longest plain word every match of a group must contain, if there is one.
-local function anchorOf(group)
-    local best = nil
-    for _, need in ipairs(group.all) do
-        if need.word and (not best or #need.word > #best) then best = need.word end
-    end
-    return best
-end
-
 -- Calls fn(index) for every name in a block that contains the word.
 local function hits(block, word, fn)
     local at, i = 1, 1
@@ -218,131 +57,223 @@ local function hits(block, word, fn)
     end
 end
 
+local function lowerAll(list)
+    local out = {}
+    for i, v in ipairs(list) do out[i] = string.lower(v) end
+    return out
+end
+
+-- An item group as the query model sees it. `ctx` holds what the search worked out
+-- beforehand (`now`, and `rooms[value]` = item types that spawn in such rooms).
+local function itemRecord(group, ctx)
+    if not group.ids then group.ids = lowerAll(group.types) end
+    local seen, newest = seenInfo(group)
+    local record = { text = group.lower, ids = group.ids, seen = seen }
+    record.field = function(name)
+        if name == "kind" then return "item" end
+        if name == "name" then return group.lower end
+        if name == "cat" then
+            if not group.category then return nil end
+            return { string.lower(group.category), string.lower(Items.categoryName(group) or group.category) }
+        end
+        if name == "mod" then
+            local mods = {}
+            for _, t in ipairs(group.ids) do mods[#mods + 1] = string.match(t, "^[^.]+") end
+            return mods
+        end
+        if name == "id" then return group.ids end
+        if name == "in" then
+            local found = {}
+            for value, types in pairs(ctx.rooms) do
+                for _, t in ipairs(group.types) do if types[t] then found[#found + 1] = value break end end
+            end
+            return found
+        end
+        if name == "is" then return seen > 0 and { "seen" } or {} end
+        if name == "seen" then return seen end
+        if name == "age" then return newest and math.max(ctx.now - newest, 0) or nil end
+        if name == "weight" then
+            if group.weight == nil then
+                local ok, w = pcall(function() return group.script:getActualWeight() end)
+                group.weight = ok and type(w) == "number" and w or false
+            end
+            return group.weight or nil
+        end
+        return false
+    end
+    return record
+end
+
+-- Anything else: a few fields; the rest do not apply.
+local function otherRecord(kind, text, extra)
+    local record = { text = text }
+    record.field = function(name)
+        if name == "kind" then return kind end
+        if name == "name" then return text end
+        if name == "is" then return kind == "saved" and { "saved" } or {} end
+        local value = extra and extra[name]
+        if value == nil then return false end
+        return value
+    end
+    return record
+end
+
 -- How far apart a street is tried for a stretch that has been discovered.
 local SAMPLE = 30
 
--- A search as a job. env.known(x, y) and env.knownBuilding(b) say what the player may
--- be shown. step() returns true when results, total and problem are ready. Rows are
---   { kind, title, sub?, score, ... }, best first.
---   kind = item | rooms | building | street | saved | vehicle | route
-function Search.job(text, x, y, limit, env)
-    local job = { results = {}, total = 0 }
-    env = env or {}
-    local query, problem, detail = Search.parse(text)
-    if not query then
-        job.problem, job.detail = problem, detail
-        job.step = function() return true end
-        return job
+-- Goes through every item group whose name could match, calling fn(group, ok, score,
+-- why). `memo` turns on typo matching. Returns a step function.
+local function itemScan(tree, ctx, memo, batch, fn)
+    local anchors = not memo and Query.anchors(tree) or nil
+    local b, i, names = 1, 1, nil
+    local function try(group)
+        local ok, score, why = Query.eval(tree, itemRecord(group, ctx), memo)
+        fn(group, ok, score, why)
     end
-    if query.empty then
-        job.step = function() return true end
-        return job
-    end
-    local rows, offer, total = keeper(limit or 60)
-    job.results = rows
-    local function add(kind, score, row)
-        local rank = score + (row.x and Util.dist(x, y, row.x, row.y) / 100000 or 0)
-        offer(rank, function()
-            row.kind, row.score = kind, score
-            if row.x then row.d = Util.dist(x, y, row.x, row.y) end
-            return row
-        end)
-    end
-    local onlyItems = query.cat or query.room or query.is == "seen"
-    local roomTypes = query.room and {} or nil
-    local anchors, scan = {}, #query.any == 0
-    -- A pattern costs far more per name than words do.
-    local batch = 20
-    for _, group in ipairs(query.any) do
-        for _, need in ipairs(group.all) do if need.pattern then batch = 2 end end
-    end
-    for i, group in ipairs(query.any) do
-        anchors[i] = anchorOf(group)
-        if not anchors[i] then scan = true end
-    end
-
-    local function tryItem(group, memo)
-        if query.cat and not (group.category and (string.find(string.lower(group.category), query.cat, 1, true)
-            or string.find(string.lower(Items.categoryName(group)), query.cat, 1, true))) then return end
-        local s = Search.score(query, group.lower, memo)
-        if not s then return end
-        local seen = seenCount(group)
-        if query.is == "seen" and seen == 0 then return end
-        if roomTypes and not anyOf(group.types, roomTypes) then return end
-        local score = s - (seen > 0 and 0.6 or 0)
-        offer(score, function() return { kind = "item", score = score, title = group.name, group = group, seen = seen } end)
-    end
-
-    -- Each phase is a function that returns true when it has nothing left to do.
-    local phases = {}
-    if roomTypes then
-        local room, list, i, at = 1, nil, 1, 1
-        phases[#phases + 1] = function()
-            if not list then
-                local id = Loot.rooms[room]
-                if not id then return true end
-                room = room + 1
-                if id ~= "all" and (string.find(id, query.room, 1, true) or string.find(string.lower(Names.room(id)), query.room, 1, true)) then list, i = Loot.byRoom[id], 1 end
-                return false
-            end
-            if not list[i] then list = nil return false end
-            at = Loot.some(list[i], at, 60, function(item) roomTypes[item] = true end)
-            if not at then i, at = i + 1, 1 end
-            return false
-        end
-    end
-    if query.is ~= "saved" then
-        local b, i, block, names = 1, 1, nil, nil
-        phases[#phases + 1] = function()
-            if scan then
-                -- Nothing to look for in the joined text: try names one by one.
-                for _ = 1, batch do
-                    local group = Items.groups[i]
-                    if not group then return true end
-                    tryItem(group)
-                    i = i + 1
-                end
-                return false
-            end
-            if not names then
-                block = Items.block(b)
-                if not block then return true end
-                b = b + 1
-                local seen = {}
-                names = {}
-                i = 1
-                for a = 1, #query.any do
-                    hits(block, anchors[a], function(index)
-                        if not seen[index] then seen[index] = true names[#names + 1] = index end
-                    end)
-                end
-                return false
-            end
+    return function()
+        if not anchors then
+            -- Nothing to look for in the joined text: try names one by one.
             for _ = 1, batch do
-                local index = names[i]
-                if not index then names = nil return false end
-                tryItem(Items.groups[index])
+                local group = Items.groups[i]
+                if not group then return true end
+                try(group)
                 i = i + 1
             end
             return false
         end
+        if not names then
+            local block = Items.block(b)
+            if not block then return true end
+            b = b + 1
+            local seen = {}
+            names, i = {}, 1
+            for _, word in ipairs(anchors) do
+                hits(block, word, function(index)
+                    if not seen[index] then seen[index] = true names[#names + 1] = index end
+                end)
+            end
+            return false
+        end
+        for _ = 1, batch do
+            local index = names[i]
+            if not index then names = nil return false end
+            try(Items.groups[index])
+            i = i + 1
+        end
+        return false
     end
-    if not onlyItems and query.is ~= "saved" then
-        local r, room, list, i, known, score = 1, nil, nil, 1, 0, nil
+end
+
+local function count(t, key) t[key] = (t[key] or 0) + 1 end
+
+-- A search as a job. env.known(x, y) and env.knownBuilding(b) say what the player may be
+-- shown; env.now is the world's age in hours. step() returns true when these are ready:
+--   results  rows { kind, title, score, why, ... }, best first
+--            kind = item | place | street | saved | vehicle | route | building | container | fixture
+--   total    how many matched; unknown: how many had no value for a field asked about
+--   facets   { kind = { [kind] = n }, cat = { [name] = n }, mod = { [module] = n } } over all matches
+--   problem, detail  when the query is wrong and was not run
+function Search.job(text, x, y, limit, env)
+    env = env or {}
+    local job = { results = {}, total = 0, unknown = 0, facets = { kind = {}, cat = {}, mod = {} } }
+    local tree, problem, detail = Query.parse(text)
+    job.tree = tree
+    local function finished() return true end
+    if not tree then
+        job.problem, job.detail, job.step = problem, detail, finished
+        return job
+    end
+    if Query.empty(tree) then
+        job.step = finished
+        return job
+    end
+    if tree.op == "allof" then return Search.togetherJob(job, tree, x, y, limit, env) end
+    local rows, offer, total = keeper(limit or 60)
+    job.results = rows
+    local fields = Query.fieldsOf(tree)
+    local ctx = { now = env.now or 0, rooms = {} }
+    local function wants(kind)
+        if not fields.kind then return true end
+        for v in pairs(fields.kind) do if string.find(kind, v, 1, true) then return true end end
+        -- NOT kind:... still has to look at everything.
+        return false
+    end
+    -- A NOT around kind turns "only" into "everything else".
+    local negated = string.find(Query.print(tree), "-kind:", 1, true) or string.find(Query.print(tree), "NOT", 1, true)
+    local function looks(kind) return negated or wants(kind) end
+    local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
+
+    local function take(kind, ok, score, why, make, facet)
+        if ok == nil then job.unknown = job.unknown + 1 return end
+        if not ok then return end
+        count(job.facets.kind, kind)
+        if facet then facet() end
+        local rank = score or 0
+        offer(rank, function()
+            local row = make()
+            row.kind, row.score, row.why = kind, score, type(why) == "string" and { why } or why
+            return row
+        end)
+    end
+
+    local function addItem(group, ok, score, why)
+        -- Nothing but filters: everything that passes them, in name order.
+        if ok and not score then score = 5 + #group.lower / 100 end
+        take("item", ok, score and score - (seenInfo(group) > 0 and 0.6 or 0), why, function()
+            local seen, newest = seenInfo(group)
+            return { title = group.name, group = group, seen = seen, newest = newest }
+        end, function()
+            count(job.facets.cat, Items.categoryName(group) or "?")
+            local mods = {}
+            for _, t in ipairs(group.types) do
+                local m = string.match(t, "^[^.]+")
+                if not mods[m] then mods[m] = true count(job.facets.mod, m) end
+            end
+        end)
+    end
+
+    local phases = {}
+    -- Item types that can spawn in rooms like each in: value.
+    if fields["in"] then
+        local values = {}
+        for v in pairs(fields["in"]) do values[#values + 1] = v ctx.rooms[v] = {} end
+        local v, room, list, i, at = 1, 1, nil, 1, 1
+        phases[#phases + 1] = function()
+            local value = values[v]
+            if not value then return true end
+            if not list then
+                local id = Loot.rooms[room]
+                if not id then v, room = v + 1, 1 return false end
+                room = room + 1
+                if id ~= "all" and (string.find(id, value, 1, true) or string.find(string.lower(Names.room(id)), value, 1, true)) then list, i, at = Loot.byRoom[id], 1, 1 end
+                return false
+            end
+            if not list[i] then list = nil return false end
+            local set = ctx.rooms[value]
+            at = Loot.some(list[i], at, 60, function(item) set[item] = true end)
+            if not at then i, at = i + 1, 1 end
+            return false
+        end
+    end
+    if looks("item") then phases[#phases + 1] = itemScan(tree, ctx, nil, batch, addItem) end
+    if looks("place") then
+        local r, room, list, i, known = 1, nil, nil, 1, 0
         phases[#phases + 1] = function()
             if not room then
                 room = World.rooms[r]
                 if not room then return true end
                 r = r + 1
-                score = Search.score(query, string.lower(Names.room(room))) or Search.score(query, string.lower(room))
-                if not score then room = nil return false end
+                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room }))
+                -- Only worth counting where the answer could still be yes.
+                if ok == false then room = nil return false end
                 list, i, known = World.byRoom[room], 1, 0
             end
             for _ = 1, 40 do
                 local index = list[i]
                 if not index then
-                    local id, n, count = room, score + 0.3, known
-                    offer(n, function() return { kind = "rooms", score = n, title = Names.room(id), room = id, count = count } end)
+                    local id, n = room, known
+                    local ok, score, why = Query.eval(tree, otherRecord("place", string.lower(Names.room(id)), { id = id, count = n }))
+                    take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n } end)
                     room = nil
                     return false
                 end
@@ -351,6 +282,8 @@ function Search.job(text, x, y, limit, env)
             end
             return false
         end
+    end
+    if looks("street") then
         local s, named = 1, {}
         phases[#phases + 1] = function()
             for _ = 1, batch do
@@ -358,8 +291,8 @@ function Search.job(text, x, y, limit, env)
                 if not street then return true end
                 s = s + 1
                 if not named[street.name] then
-                    local rank = Search.score(query, street.lower)
-                    if rank then
+                    local ok, score, why = Query.eval(tree, otherRecord("street", street.lower))
+                    if ok ~= false then
                         -- Any stretch of a street the player has seen will do: the middle,
                         -- or else the first there is.
                         local mx, my = Roads.pointAlong(street.pts, street.cum, street.length / 2)
@@ -372,46 +305,44 @@ function Search.job(text, x, y, limit, env)
                         end
                         if shown then
                             named[street.name] = true
-                            add("street", rank + 2.5, { title = street.name, street = street, x = mx, y = my })
+                            local d = Util.dist(x, y, mx, my)
+                            take("street", ok, (score or 5) + 2.5 + d / 100000, why, function() return { title = street.name, street = street, x = mx, y = my, d = d } end)
                         end
                     end
                 end
             end
             return false
         end
-        phases[#phases + 1] = function()
+    end
+    phases[#phases + 1] = function()
+        local function near(kind, bonus, text, row, extra)
+            local ok, score, why = Query.eval(tree, otherRecord(kind, string.lower(text), extra))
+            if row.x then row.d = Util.dist(x, y, row.x, row.y) end
+            take(kind, ok, (score or 5) + bonus + (row.d or 0) / 100000, why, function() return row end)
+        end
+        if looks("vehicle") then
             for _, v in pairs(Memory.vehicles) do
-                local rank = v.own and Search.score(query, string.lower(v.name or v.script))
-                if rank then add("vehicle", rank + 0.2, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }) end
+                if v.own then near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }) end
             end
-            return true
         end
-    end
-    if not onlyItems then
-        phases[#phases + 1] = function()
-            for _, place in ipairs(Places.list) do
-                local rank = Search.score(query, string.lower(place.name))
-                if rank then add("saved", rank - 0.8, { title = place.name, place = place, x = place.x, y = place.y }) end
-            end
-            for _, route in ipairs(Places.routes) do
-                local rank = Search.score(query, string.lower(route.name))
-                if rank then add("route", rank - 0.4, { title = route.name, route = route }) end
-            end
-            return true
+        if looks("saved") then
+            for _, place in ipairs(Places.list) do near("saved", -0.8, place.name, { title = place.name, place = place, x = place.x, y = place.y }) end
         end
+        if looks("route") then
+            for _, route in ipairs(Places.routes) do near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops }) end
+        end
+        return true
     end
-    if query.is ~= "saved" then
+    if looks("item") then
         -- Typo matching only when nothing at all matched as typed.
-        local i, memo = 1, {}
+        local memo, scan = {}, nil
         phases[#phases + 1] = function()
-            if i == 1 and total() > 0 then return true end
-            for _ = 1, 10 do
-                local group = Items.groups[i]
-                if not group then return true end
-                tryItem(group, memo)
-                i = i + 1
+            if not scan then
+                -- Only words can be misspelt; and what had no value was counted already.
+                if total() > 0 or not Query.anchors(tree) then return true end
+                scan = itemScan(tree, ctx, memo, 10, function(group, ok, score, why) if ok then addItem(group, ok, score, why) end end)
             end
-            return false
+            return scan()
         end
     end
     local phase = 1
@@ -421,15 +352,149 @@ function Search.job(text, x, y, limit, env)
             job.total = total()
             return true
         end
-        local ok, finished = pcall(fn)
+        local ok, done = pcall(fn)
         if not ok then
-            if finished ~= SLOW then error(finished, 0) end
+            if done ~= Query.SLOW then error(done, 0) end
             -- Better no answer than a partial one that looks complete.
             for i = #rows, 1, -1 do rows[i] = nil end
-            job.problem, job.total = "slow", 0
+            job.problem, job.total, job.facets = "slow", 0, { kind = {}, cat = {}, mod = {} }
             return true
         end
-        if finished then phase = phase + 1 end
+        if done then phase = phase + 1 end
+        return false
+    end
+    return job
+end
+
+-- ALL_OF(a, b, ...) WITHIN building | container: places where every one of them can be
+-- found, or was seen. Each part is the item group it names best.
+function Search.togetherJob(job, tree, x, y, limit, env)
+    local ctx = { now = env.now or 0, rooms = {} }
+    local groups, a, scan, best, bestScore = {}, 1, nil, nil, nil
+    local wheres, w, where = {}, 1, nil
+    local rows, offer, total = keeper(limit or 60)
+    job.results = rows
+    local stage = "pick"
+    local function pick()
+        local arg = tree.args[a]
+        if not arg then stage = tree.scope == "building" and "where" or "lists" return end
+        if not scan then
+            best, bestScore = nil, nil
+            scan = itemScan(arg, ctx, nil, 20, function(group, ok, score)
+                if ok and (not bestScore or (score or 5) < bestScore) then best, bestScore = group, score or 5 end
+            end)
+        end
+        if scan() then
+            scan = nil
+            if not best then
+                job.problem, job.detail = "nothing", Query.print(arg)
+                stage = "done"
+                return
+            end
+            groups[#groups + 1] = best
+            a = a + 1
+        end
+    end
+    -- Buildings: where every one could spawn, or has been seen.
+    local function buildings()
+        if not where then
+            local group = groups[w]
+            if not group then stage = "rank" return end
+            where = Search.whereJob(group, x, y, nil, 1)
+        end
+        if where.step() then
+            local chances = where.chances
+            for _, row in ipairs(Memory.holding(groups[w].types, x, y, 100000)) do
+                local b = row.record.building and World.byId[row.record.building]
+                if b then chances[b.index] = 1 end
+            end
+            wheres[w] = chances
+            w, where = w + 1, nil
+        end
+    end
+    local r = nil
+    local function rank()
+        local first = wheres[1]
+        if not r then r = {} for index in pairs(first) do r[#r + 1] = index end end
+        for _ = 1, 40 do
+            local index = table.remove(r)
+            if not index then stage = "done" return end
+            local chance = 1
+            for k = 1, #wheres do
+                local c = wheres[k][index]
+                if not c then chance = nil break end
+                chance = chance * c
+            end
+            if chance then
+                local b = World.buildings[index]
+                if not env.knownBuilding or env.knownBuilding(b) then
+                    local d = Util.dist(x, y, b.cx, b.cy)
+                    offer((d + 60) / (chance + 0.01), function()
+                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, groups = groups }
+                    end)
+                else job.hidden = (job.hidden or 0) + 1 end
+            end
+        end
+    end
+    -- Containers: remembered ones holding every one, and kinds of container whose loot
+    -- list has every one.
+    local lists, l = nil, 1
+    local function containers()
+        if not lists then
+            local seen = {}
+            for _, group in ipairs(groups) do
+                local keys = {}
+                for _, t in ipairs(group.types) do for key, record in pairs(Memory.byItem[t] or {}) do keys[key] = record end end
+                seen[#seen + 1] = keys
+            end
+            for key, record in pairs(seen[1]) do
+                local all = true
+                for k = 2, #seen do if not seen[k][key] then all = false break end end
+                if all then
+                    local d = Util.dist(x, y, record.x, record.y)
+                    offer(d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, groups = groups } end)
+                end
+            end
+            lists = Loot.order
+            return
+        end
+        for _ = 1, 20 do
+            local list = lists[l]
+            if not list then stage = "done" return end
+            l = l + 1
+            local chance = 1
+            for _, group in ipairs(groups) do
+                local best2 = nil
+                for _, t in ipairs(group.types) do
+                    local c = Loot.chance(list, t)
+                    if c and (not best2 or c > best2) then best2 = c end
+                end
+                if not best2 then chance = nil break end
+                chance = chance * best2
+            end
+            if chance then
+                for _, use in ipairs(Loot.uses(list)) do
+                    local place = use.place
+                    if place.room and place.room ~= "all" and not use.special and not use.needs then
+                        local c = chance * use.share
+                        offer(10 - c, function()
+                            return { kind = "fixture", title = Names.container(place.container) .. ", " .. Names.room(place.room), room = place.room, container = place.container, chance = c, groups = groups }
+                        end)
+                    end
+                end
+            end
+        end
+    end
+    job.step = function()
+        if stage == "pick" then pick()
+        elseif stage == "where" then buildings()
+        elseif stage == "rank" then rank()
+        elseif stage == "lists" then containers()
+        else
+            job.total = total()
+            job.facets.kind[tree.scope == "building" and "building" or "container"] = job.total
+            return true
+        end
         return false
     end
     return job
@@ -439,7 +504,7 @@ end
 function Search.run(text, x, y, limit, env)
     local job = Search.job(text, x, y, limit, env)
     while not job.step() do end
-    return job.results, job.problem, job.total
+    return job.results, job.problem, job.total, job
 end
 
 local SPECIAL = 0.25
@@ -566,6 +631,7 @@ function Search.whereJob(group, x, y, accept, limit)
             if ranking() then stage = 4 end
         else
             local seen, seenTotal = Memory.holding(group.types, x, y)
+            job.chances = chances
             job.result = { seen = seen, seenTotal = seenTotal, likely = likely, hidden = hidden, total = total, sources = sources }
             return true
         end
