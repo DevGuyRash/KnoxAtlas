@@ -320,6 +320,8 @@ local function settle(self, starts, first)
     if not state then
         if self.count >= MAX_STATES then self.states, self.count, self.begin = {}, 0, nil end
         state = { pcs = list, match = match, next = {} }
+        -- A new set costs far more than following one already known.
+        spend.left = spend.left - 30
         self.states[key] = state
         self.count = self.count + 1
     end
