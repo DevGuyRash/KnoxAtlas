@@ -85,19 +85,9 @@ fill = function(menu, actions, ctx, report, prefix)
         local path = prefix .. action.id
         if allowed(action, ctx, report, path) then
             local label = text(action.label, ctx)
-            -- A submenu that takes work is worked out when it is first pointed at. A
-            -- controller steps in before that, so it gets its answer at once.
-            local lazy = action.job and not controller()
-            local children
-            if action.children and not lazy then
-                local made = nil
-                if action.job then
-                    local step, out = action.job(ctx)
-                    Work.finish(step)
-                    made = out
-                end
-                children = action.children(ctx, made)
-            end
+            -- A submenu that takes work is worked out when it is first pointed at.
+            local lazy = action.job ~= nil
+            local children = action.children and not lazy and action.children(ctx)
             local show = true
             local sub, count = nil, 0
             if children then
@@ -137,6 +127,8 @@ fill = function(menu, actions, ctx, report, prefix)
                             local inner = { offered = {}, hidden = {} }
                             sub:clear()
                             if fill(sub, action.children(ctx, out), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end
+                            -- A controller may already be inside.
+                            if JoypadState.players[1] then sub.mouseOver = 1 + (sub:isOptionSingleMenu() and sub:getDefaultOptionCount() or 0) end
                             Log.info("menu", { opened = path, offered = inner.offered, hidden = inner.hidden, ms = getTimestampMs() - began })
                         end, function() started = false end)
                     end

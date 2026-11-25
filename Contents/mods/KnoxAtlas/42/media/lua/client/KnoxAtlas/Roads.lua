@@ -309,6 +309,7 @@ end
 
 -- A place whose danger cannot be read is not a safe place.
 local UNKNOWN_RISK = 0.5
+local samples = 0
 
 local function edgeCost(edge, opts)
     if opts.avoid and opts.avoid[edge.id] then return nil end
@@ -319,6 +320,7 @@ local function edgeCost(edge, opts)
             local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
             for i = 0, steps do
                 local px, py = Roads.pointAlong(edge.pts, edge.cum, edge.length * i / steps)
+                samples = samples + 1
                 sum = sum + (opts.risk(px, py) or UNKNOWN_RISK)
             end
             edge.risk = sum / (steps + 1)
@@ -428,7 +430,10 @@ local function searcher(from, to, opts)
         return true
     end
     local function step()
+        local before = samples
         for _ = 1, 12 do
+            -- Reading how dangerous a road is costs more than the rest together.
+            if samples - before > 8 then return false end
             if #heap == 0 then return conclude() end
             local top = heapPop(heap)
             local n = top[2]

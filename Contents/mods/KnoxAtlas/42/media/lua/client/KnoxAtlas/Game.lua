@@ -175,7 +175,7 @@ local function loader()
             Route.objective, Route.avoidHighways = prefs.objective or "fast", prefs.avoidHighways or false
             Options.hud = prefs.hud
             Route.plan, Route.undo, Route.dirty = nil, {}, false
-            if prefs.plan and prefs.plan.stops and #prefs.plan.stops > 0 then
+            if type(prefs.plan) == "table" and Places.aRoute(prefs.plan) and #prefs.plan.stops > 0 then
                 Route.plan = prefs.plan
                 Route.plan.vias, Route.plan.avoid = Route.plan.vias or {}, Route.plan.avoid or {}
                 Log.info("route", { what = "restored", route = Route.summary() })
@@ -187,15 +187,25 @@ local function loader()
     end
 end
 
+-- Something the player needs to know about, above their head.
+function Game.tell(key)
+    local player = Game.player()
+    if player then HaloTextHelper.addBadText(player, getText("UI_KnoxAtlas_" .. key)) end
+end
+
 function Game.load(done)
     Game.loaded, Game.loading = false, true
     Work.now("load", loader(), function()
         Game.loaded, Game.loading = true, false
         if Memory.total > Memory.LIMIT then Work.add("tidy", Memory.tidyJob()) end
+        if Store.readOnly then Game.tell("readOnly") end
         if Game.ready and Route.exists() then Route.calculate("loaded") end
         Log.info("player", { state = Snap.state() })
         if done then done() end
-    end, function() Game.loading = false end)
+    end, function()
+        Game.loading = false
+        Game.tell("loadFailed")
+    end)
 end
 
 local function savePrefs()
@@ -218,7 +228,7 @@ local function saveSoon()
         saving = nil
         result.abandon()
     end)
-    if Memory.total > Memory.LIMIT + 200 and not Work.busy("tidy") then Work.add("tidy", Memory.tidyJob()) end
+    if (Memory.total > Memory.LIMIT + 200 or Util.count(Memory.vehicles) > Memory.OTHERS + 50) and not Work.busy("tidy") then Work.add("tidy", Memory.tidyJob()) end
 end
 
 local function stopSaving()

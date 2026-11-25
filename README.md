@@ -16,9 +16,9 @@ Everything starts from things you already do.
 | Right-click your vehicle | Keeping track of where it is and what is in it |
 | Follow a route | One strip above the hotbar or dashboard with the next turn. Right-click it for options, drag it anywhere |
 
-Search understands `cat:tool`, `in:kitchen`, `is:seen`, `is:saved`, `-word`, `a | b`, `"exact words"`, small typos, and regular expressions such as `/^(wood|hand) axe$/`. Searches follow the map's own fog until you choose **Show on map > Places you haven't discovered**: places and streets you have not discovered are not listed, counted or named. A route may still use roads you have not discovered; those parts are drawn as a dashed straight line and their streets are not named. Settings are under Options > Mods.
+Search understands `cat:tool`, `in:kitchen`, `is:seen`, `is:saved`, `-word`, `a | b`, `"exact words"`, small typos, and regular expressions such as `/^(wood|hand) axe$/`. Searches follow the map's own fog until you choose **Show on map > Places you haven't discovered**: places and streets you have not discovered are not listed or named, though a panel may say how many more there are. A route may still use roads you have not discovered; those parts are drawn as a dashed straight line and their streets are not named. Settings are under Options > Mods.
 
-On a server, add `KnoxAtlas` to the mod list. All code runs on the client and nothing is sent anywhere. Saved data is in `Zomboid/Lua/KnoxAtlas/<world>/`; a file that cannot be read is kept beside it as `.damaged`. The 6,000 containers looked into most recently are remembered, and always the ones you marked as yours.
+On a server, add `KnoxAtlas` to the mod list. All code runs on the client and nothing is sent anywhere. Saved data is in `Zomboid/Lua/KnoxAtlas/<world>/`; a file that cannot be read is kept beside it as `.damaged`. About 6,000 containers are remembered, those looked into most recently, and always the ones you marked as yours or left out of search.
 
 A log of what you do with the mod and what came of it is written to `Zomboid/Logs`, in full unless you choose less under Options > Mods. It stays on your computer. It holds positions and item names but not the server's address.
 

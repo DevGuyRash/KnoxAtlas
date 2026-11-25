@@ -6,6 +6,9 @@
 local Log = require "KnoxAtlas/Log"
 local Work = { queue = {}, front = {} }
 
+-- The job being run right now, and the one that started it, if any.
+local running = {}
+
 local function job(name, step, done, failed)
     return { name = name, step = step, done = done, failed = failed, ms = 0, slices = 0, longest = 0 }
 end
@@ -15,10 +18,10 @@ function Work.add(name, step, done, failed)
 end
 
 function Work.cancel(key)
+    for i = 1, #running do if running[i].name == key then running[i].cancelled = true end end
     for _, list in ipairs({ Work.front, Work.queue }) do
         for i = #list, 1, -1 do
             if list[i].name == key then
-                -- It may be the one running right now.
                 list[i].cancelled = true
                 table.remove(list, i)
             end
@@ -26,10 +29,6 @@ function Work.cancel(key)
     end
 end
 
-function Work.now(key, step, done, failed)
-    Work.cancel(key)
-    Work.front[#Work.front + 1] = job(key, step, done, failed)
-end
 
 function Work.busy(name)
     for i = 1, #Work.front do if not name or Work.front[i].name == name then return true end end
@@ -51,11 +50,15 @@ local function run(list, budgetMs, quiet)
     local deadline = began + budgetMs
     while list[1] do
         local j, from = list[1], getTimestampMs()
+        running[#running + 1] = j
         local ok, finished = Log.guard("work:" .. j.name, advance, j, deadline)
+        running[#running] = nil
         local spent = getTimestampMs() - from
         j.ms, j.slices = j.ms + spent, j.slices + 1
         if spent > j.longest then j.longest = spent end
-        if not j.cancelled then
+        if j.cancelled then
+            if list[1] == j then table.remove(list, 1) end
+        else
             if ok and not finished then return end
             table.remove(list, 1)
             Log.write(quiet and "D" or "I", "work", { job = j.name, ok = ok, ms = j.ms, slices = j.slices, longest = j.longest })
@@ -64,6 +67,17 @@ local function run(list, budgetMs, quiet)
         end
         if getTimestampMs() >= deadline then return end
     end
+end
+
+-- Starts at once: most of what a player asks for is ready before the frame is over, and
+-- nothing has to say "working".
+local FIRST_MS = 3
+function Work.now(key, step, done, failed)
+    Work.cancel(key)
+    local list = { job(key, step, done, failed) }
+    run(list, FIRST_MS, true)
+    local j = list[1]
+    if j and not j.cancelled then Work.front[#Work.front + 1] = j end
 end
 
 function Work.tick(frontMs, backMs)

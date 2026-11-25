@@ -575,6 +575,40 @@ test("a container that is gone stops counting and being offered, until it is see
     eq(Memory.buildings.b1.seen, 0, "still gone after a restart") eq(#Memory.holding({ "Axe" }, 0, 0), 0)
     Memory.observe(seen({ Axe = 2 }, 5), true) eq(Memory.buildings.b1.seen, 1) eq(Memory.holding({ "Axe" }, 0, 0)[1].count, 2)
 end)
+test("making room does not undo a searched building, nor finish one early", function()
+    Memory.reset() local limit, b = Memory.LIMIT, { id = "b1", x = 0, y = 0, x2 = 20, y2 = 20 }
+    Memory.markBuilding("b1", "known", 4) Memory.markBuilding("b1", "whole", true)
+    for i = 1, 3 do Memory.observe(seen({ Axe = i }, i * 24, { key = "k" .. i }), true) end
+    Memory.LIMIT = 1
+    local step = Memory.tidyJob() while not step() do end
+    Memory.LIMIT = limit
+    eq(Memory.total, 1) eq(Memory.looked(Memory.buildings.b1), 3) eq(Memory.progress(b), "partial")
+    Memory.observe(seen({ Axe = 1 }, 99, { key = "k1" }), true) eq(Memory.progress(b), "partial", "the same one again")
+    Memory.observe(seen({ Axe = 1 }, 99, { key = "k2" }), true) Memory.observe(seen({ Axe = 1 }, 99, { key = "k4" }), true) eq(Memory.progress(b), "done")
+end)
+test("vehicles that are not the player's are let go of, oldest first", function()
+    Memory.reset() local others = Memory.OTHERS
+    Memory.OTHERS = 2
+    for i = 1, 5 do Memory.rememberVehicle({ key = tostring(i), script = "Van", x = i, y = i, at = i, own = i == 1 or nil }) end
+    local step = Memory.tidyJob() while not step() do end
+    Memory.OTHERS = others
+    eq(Memory.vehicles["1"].own, true) eq(Memory.vehicles["2"], nil) eq(Memory.vehicles["3"], nil) assert(Memory.vehicles["5"])
+end)
+test("rows that make no sense are kept aside and do not stop the rest", function()
+    local realPrint = print print = function() end
+    files = {} Store.open(1) local dir = "KnoxAtlas/" .. Store.world .. "/"
+    files[dir .. "buildings.txt"] = '5\n{"id":"b1","entered":1}\n#end'
+    files[dir .. "cells.txt"] = 'true\n{"cell":"0_0"}\n#end'
+    files[dir .. "vehicles.txt"] = '{"key":"k","cargo":7}\n{"key":"8","x":1,"y":1}\n#end'
+    files[dir .. "seen-0_0.txt"] = '{"key":"a","items":{"Axe":1}}\n{"at":1,"key":"k","x":1,"y":1,"z":0,"type":"crate","items":{"Axe":1},"count":1}\n#end'
+    files[dir .. "places.txt"] = '7\n{"name":"one","x":1,"y":1}\n{"name":"no x"}\n#end'
+    files[dir .. "routes.txt"] = '{"name":"bad","stops":[{"name":"s"}]}\n{"name":"good","stops":[{"id":1,"name":"s","x":1,"y":1}]}\n#end'
+    for _ = 1, 3 do Memory.load() Places.load() end
+    print = realPrint
+    eq(Memory.total, 1) assert(Memory.buildings.b1 and Memory.vehicles["8"]) eq(#Places.list, 1) eq(#Places.routes, 1)
+    assert(files[dir .. "seen-0_0.damaged.txt"]:find('"a"', 1, true) and files[dir .. "places.damaged.txt"]:find("no x", 1, true))
+    eq(files[dir .. "places.damaged2.txt"], nil, "kept once, not once a session")
+end)
 test("past the limit the containers looked into longest ago go, never the player's own", function()
     Memory.reset() local limit = Memory.LIMIT
     Memory.LIMIT = 3
@@ -644,7 +678,7 @@ test("memory is the same after saving and loading", function()
     Memory.observe(seen({ Axe = 2 }, 1), true) Memory.observe(seen({ Saw = 1 }, 2, { key = "far", x = 5000, y = 10 }), true)
     Memory.markBuilding("b1", "known", 1)
     local v = Memory.rememberVehicle({ key = "77", script = "Van", x = 5, y = 5, own = true })
-    Memory.observeCargo(v, "TruckBed", { key = "v77:TruckBed", x = 5, y = 5, vehicle = "77", items = { Axe = 4 }, count = 4, at = 3 })
+    Memory.observeCargo(v, "TruckBed", { key = "v77:TruckBed", type = "TruckBed", x = 5, y = 5, vehicle = "77", items = { Axe = 4 }, count = 4, at = 3 })
     Memory.save() Memory.load()
     eq(Memory.total, 2) eq(#Memory.holding({ "Saw" }, 0, 0), 1) eq(Memory.buildings.b1.seen, 2, "recounted")
     eq(Memory.holding({ "Axe" }, 0, 0)[1].count, 4, "trunk") 
@@ -769,13 +803,14 @@ end)
 test("patterns are regular expressions, case ignored, classes kept apart", function()
     index()
     eq(titles("/CLAW\\shammer/")[1], "Claw Hammer") eq(#titles("/claw\\Shammer/"), 0)
-    eq(#titles("/^(nails|hammer)$/"), 2) eq(titles("/sl.dge|xyz/")[1], "Sledgehammer") eq(#titles("/a{3}/"), 0)
+    eq(#titles("/^(nails|hammer)$/"), 2) eq(titles("/sl.dge|xyz/")[1], "Sledgehammer") eq(#titles("/a{3}/"), 0) eq(#titles("/a$^/"), 0)
 end)
 test("a pattern built to explode is still quick", function()
     local Regex = require "KnoxAtlas/Regex"
     local began = os.clock()
-    for _, p in ipairs({ "(a*)*b", "(a|aa)+$b", ".*.*.*.*.*z", "(a?){30}a{30}", "(.*)(.*)(.*)(.*)[^ab]c", "\\b(a*)*\\bz" }) do
-        local r = assert(Regex.compile(p)) r:matches(string.rep("a", 60))
+    for _, p in ipairs({ "(a*)*b", "(a|aa)+$b", ".*.*.*.*.*z", "(a?){30}a{30}", "(((((){50}){50}){50}){50})", "[aeiou][a-z ]{24}q", "(.*)(.*)(.*)(.*)[^ab]c", "\\b(a*)*\\bz" }) do
+        local r = Regex.compile(p) -- too complex is an answer too
+        if r then r:matches(string.rep("a", 60)) end
     end
     assert(os.clock() - began < 2, "took " .. (os.clock() - began))
 end)

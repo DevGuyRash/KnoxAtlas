@@ -361,8 +361,7 @@ Game.onStartOver = function() Select.clear() end
 
 -- A part of the mod that keeps failing rests for a minute; the player is told once.
 Log.onRest = function(name)
-    local player = Game.player()
-    if player then HaloTextHelper.addBadText(player, Theme.t("resting")) end
+    Game.tell("resting")
 end
 
 Trip.onArrive = function(stop, following)
@@ -401,7 +400,7 @@ function Install.run()
         local v = last and last.v
         Log.info("vehicle", { what = "left", drove = last and last.driving, vehicle = Snap.vehicle(v), player = Snap.player(player) })
         -- A passenger's ride is not theirs; one already kept is kept up to date.
-        if v and Options.get("remember") and (last.driving or Vehicles.find(v)) then
+        if v and Game.loaded and Options.get("remember") and (last.driving or Vehicles.find(v)) then
             if last.driving then Vehicles.remember(v, "left it here") else Memory.rememberVehicle(Vehicles.describe(v)) end
         end
         if Route.exists() and Route.plan.active then Route.calculate("left vehicle") end

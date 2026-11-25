@@ -155,6 +155,7 @@ function Route.calculate(reason)
             local n = #Route.legs + 1
             local l = same[input.sig]
             if l then
+                same[input.sig] = nil -- going the same way twice takes two legs
                 l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
             else
                 todo[#todo + 1] = { n = n, input = input }

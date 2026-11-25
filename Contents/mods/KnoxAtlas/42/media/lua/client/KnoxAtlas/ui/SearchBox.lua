@@ -77,6 +77,7 @@ function SearchBox:close()
     self.entry:unfocus()
     self.lastText, self.shownFor, self.chooseWhenReady = "", nil, false
     Work.cancel("search")
+    self.list:setRows({})
     self.panel:setVisible(false)
     if self.list.joyfocus then setJoypadFocus(0, self.map) end
 end
@@ -106,7 +107,7 @@ function SearchBox:pick(result, how)
     elseif result.kind == "street" then
         Select.target({ kind = "point", name = result.title, x = result.x, y = result.y, z = 0, icon = "map_arroweast" })
         Actions.centerOn(result.x, result.y)
-    elseif result.kind == "route" then
+    elseif result.kind == "route" and Game.loaded then
         Route.load(result.route)
         Actions.showTrip()
     end
@@ -134,6 +135,7 @@ function SearchBox:runSearch(text)
     local began = getTimestampMs()
     local x, y = Game.position()
     local job = Search.job(text, x, y, 60, { known = Game.known, knownBuilding = Game.discovered() })
+    -- Set first: an answer that comes at once replaces it.
     if #self.list.rows == 0 then self.list:setRows({ { title = t("working") } }) end
     Work.now("search", job.step, function() if self.lastText == text then self:show(text, job, began) end end,
         function() if self.lastText == text then self.list:setRows({ { title = t("searchFailed") } }) end end)

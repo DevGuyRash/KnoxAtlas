@@ -118,8 +118,13 @@ local function path(name) return Store.root .. Store.world .. "/" .. name .. ".t
 local function setAside(name, lines)
     if #lines == 0 then return true end
     local at, n = path(name .. ".damaged"), 1
-    while readAll(at).lines and n < 20 do
+    while true do
+        local there = readAll(at).lines
+        if not there then break end
+        -- Already kept.
+        if table.concat(there, "\n") == table.concat(lines, "\n") then return true end
         n = n + 1
+        if n > 50 then return false end
         at = path(name .. ".damaged" .. tostring(n))
     end
     local ok = writeChecked(at, lines)
@@ -132,8 +137,9 @@ function Store.exists(name)
 end
 
 -- A list of JSON lines as a job: step, and a table that then holds `rows` (nil when
--- there is no file) and whether anything was `damaged`.
-function Store.loadJob(name)
+-- there is no file) and whether anything was `damaged`. `accept(row)` returns the row to
+-- use, or nil for one that makes no sense; those are kept aside like unreadable lines.
+function Store.loadJob(name, accept)
     local out = { damaged = false }
     local step, main = reading(path(name))
     local spareStep, spare = reading(path(name .. ".new"))
@@ -169,7 +175,9 @@ function Store.loadJob(name)
         if line then
             i = i + 1
             local value = Json.decode(line)
-            if type(value) == "table" then rows[#rows + 1] = value elseif line ~= END then bad[#bad + 1] = line end
+            if type(value) ~= "table" then value = nil
+            elseif accept then value = accept(value) end
+            if value ~= nil then rows[#rows + 1] = value elseif line ~= END then bad[#bad + 1] = line end
             return false
         end
         if #bad > 0 and not out.damaged then keep(bad) end
@@ -179,8 +187,8 @@ function Store.loadJob(name)
     end, out
 end
 
-function Store.load(name)
-    local out = finish(Store.loadJob(name))
+function Store.load(name, accept)
+    local out = finish(Store.loadJob(name, accept))
     return out.rows, out.damaged
 end
 

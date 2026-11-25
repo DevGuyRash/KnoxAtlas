@@ -6,7 +6,7 @@
 -- Supported: literals  .  [abc] [^a-z]  \d \w \s \D \W \S  \b  ^ $  ( ) (?: )  |
 --            * + ? {m} {m,} {m,n}  and \ before any punctuation.
 -- Not supported (reported, never guessed): look-around, back-references.
-local Regex = { MAX_LENGTH = 120, MAX_PROGRAM = 600 }
+local Regex = { MAX_LENGTH = 120, MAX_PROGRAM = 400, MAX_WORK = 4000 }
 
 local function byteOf(c) return string.byte(c) end
 
@@ -173,7 +173,7 @@ end
 
 -- Instructions: char, any, set, start, stop, edge, split (x, y), jump (x), match.
 local function compile(tree)
-    local program = {}
+    local program, work = {}, 0
     local function emit(op)
         if #program >= Regex.MAX_PROGRAM then fail("too complex") end
         program[#program + 1] = op
@@ -181,6 +181,9 @@ local function compile(tree)
     end
     local gen
     gen = function(node)
+        -- Repeats inside repeats of nothing at all would never fill the program.
+        work = work + 1
+        if work > Regex.MAX_WORK then fail("too complex") end
         local kind = node.kind
         if kind == "char" then emit({ op = "char", code = node.code })
         elseif kind == "any" or kind == "start" or kind == "stop" or kind == "edge" then emit({ op = kind })
@@ -318,13 +321,14 @@ local function ends(self, state)
         state.ends = false
         for i = 1, #state.pcs do
             local pc = state.pcs[i]
-            if self.program[pc].op == "stop" and follow(self.program, list, mark, 1, pc, 1, "", 0) then state.ends = true end
+            if self.program[pc].op == "stop" and follow(self.program, list, mark, 1, pc, 2, " ", 1) then state.ends = true end
         end
     end
     return state.ends
 end
 
 local function remembered(self, text)
+    if text == "" then return matches(self, text) end
     local program = self.program
     local state = self.begin
     if not state then

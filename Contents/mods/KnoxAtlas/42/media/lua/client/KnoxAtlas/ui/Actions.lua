@@ -253,7 +253,7 @@ Actions.routeChildren = function()
         { id = "clear", label = t("routeClear"), when = function() return Route.exists(), "no route" end, run = function() Route.clear() end },
     }
 end
-local routeMenu = { id = "route", icon = "map_arroweast", label = function() return t("route") end, children = Actions.routeChildren }
+local routeMenu = { id = "route", icon = "map_arroweast", label = function() return t("route") end, when = function() return Game.loaded, "still loading" end, children = Actions.routeChildren }
 
 -- What the map shows -------------------------------------------------------
 
@@ -344,7 +344,7 @@ Actions.changeText = changeText
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count.
 function Actions.searchedText(state)
-    local seen, known = tostring((state and state.seen) or 0), tostring((state and state.known) or 0)
+    local seen, known = tostring(Memory.looked(state)), tostring((state and state.known) or 0)
     if state and state.whole then return t("searchedOf", seen, known) end
     return t("searchedOfKnown", seen, known)
 end
@@ -400,7 +400,11 @@ end
 Actions.world = {
     { id = "container", icon = "map_lock", label = function(ctx) return t("remembered", ctx.record.name or Names.container(ctx.record.type)) end,
         when = function(ctx) return ctx.record ~= nil, "not a remembered container" end, children = containerChildren },
-    { id = "vehicle", icon = "map_steeringwheel", label = function() return t("vehicleMenu") end, when = function(ctx) return ctx.vehicle ~= nil, "not a vehicle" end, children = vehicleChildren },
+    { id = "vehicle", icon = "map_steeringwheel", label = function() return t("vehicleMenu") end,
+        when = function(ctx)
+            if not Game.loaded then return false, "still loading" end
+            return ctx.vehicle ~= nil, "not a vehicle"
+        end, children = vehicleChildren },
     { id = "door", icon = "map_door", label = function(ctx) return World.title(ctx.building) end,
         when = function(ctx) return ctx.building ~= nil, "not a building entrance" end, children = doorChildren },
 }

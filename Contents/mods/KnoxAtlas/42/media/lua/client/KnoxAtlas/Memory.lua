@@ -11,6 +11,9 @@ local Memory = { cells = {}, buildings = {}, buildingList = {}, vehicles = {}, d
 
 local CELL = 300
 
+-- The most vehicles remembered that are not the player's.
+Memory.OTHERS = 150
+
 -- About the most containers remembered (a few more until they are next tidied). Past it, those looked into longest ago are let go,
 -- except the player's own and those left out of search. Buildings stay entered.
 Memory.LIMIT = 6000
@@ -91,6 +94,9 @@ function Memory.observe(seen, fresh)
         seen.first = seen.at
         Memory.total = Memory.total + 1
         Memory.countSeen(seen.building, 1)
+        -- It may be one that was let go; counting it twice would finish a building early.
+        local state = seen.building and Memory.buildings[seen.building]
+        if state and state.forgotten then state.forgotten = state.forgotten > 1 and state.forgotten - 1 or nil end
     end
     cell[seen.key] = seen
     index(seen, true)
@@ -106,15 +112,20 @@ function Memory.setFlag(record, flag, value)
     Log.step("memory flag", { key = record.key, flag = flag, value = value and true or false })
 end
 
-function Memory.forget(record, quiet)
+-- `tidy` is for making room: the building it was in still counts it as looked into.
+function Memory.forget(record, tidy)
     local cell = Memory.cells[cellOf(record.x, record.y)]
     if not cell or not cell[record.key] then return false end
     index(record, false)
     cell[record.key] = nil
     Memory.total = Memory.total - 1
-    if not record.gone then Memory.countSeen(record.building, -1) end
+    if not record.gone then
+        Memory.countSeen(record.building, -1)
+        local state = tidy and record.building and Memory.buildings[record.building]
+        if state then state.forgotten = (state.forgotten or 0) + 1 end
+    end
     touch(record)
-    if not quiet then Log.step("memory forgotten", { key = record.key }) end
+    if not tidy then Log.step("memory forgotten", { key = record.key }) end
     return true
 end
 
@@ -203,6 +214,10 @@ function Memory.countSeen(id, delta)
     Memory.version = Memory.version + 1
 end
 
+-- How many of a building's containers have been looked into, including those no longer
+-- remembered one by one.
+function Memory.looked(state) return state and (state.seen or 0) + (state.forgotten or 0) or 0 end
+
 -- nil, "entered", "partial", "done" (every container counted has been looked into) or
 -- "marked" (the player said so). A count made while part of the building was not
 -- loaded can never make it done.
@@ -210,8 +225,8 @@ function Memory.progress(b)
     local state = Memory.buildings[b.id]
     if not state then return nil end
     if state.done then return "marked" end
-    if state.whole and state.seen and state.known and state.known > 0 and state.seen >= state.known then return "done" end
-    if (state.seen or 0) > 0 then return "partial" end
+    if state.whole and state.known and state.known > 0 and Memory.looked(state) >= state.known then return "done" end
+    if Memory.looked(state) > 0 then return "partial" end
     return state.entered and "entered" or nil
 end
 
@@ -290,6 +305,7 @@ local function stored(record)
 end
 
 local function restored(row)
+    if type(row.key) ~= "string" or type(row.x) ~= "number" or type(row.y) ~= "number" or type(row.type) ~= "string" then return nil end
     if type(row.held) == "string" then
         row.items = {}
         for item, n in string.gmatch(row.held, "([^=|]+)=(%d+)") do row.items[intern(item)] = tonumber(n) end
@@ -299,7 +315,7 @@ local function restored(row)
         for item, n in pairs(row.items) do if type(n) == "number" then items[intern(tostring(item))] = n end end
         row.items = items
     end
-    if not (row.key and row.x and row.y and type(row.items) == "table") then return nil end
+    if type(row.items) ~= "table" then return nil end
     for _, field in ipairs({ "type", "room", "building" }) do if row[field] then row[field] = intern(row[field]) end end
     if type(row.count) ~= "number" then
         row.count = 0
@@ -308,6 +324,15 @@ local function restored(row)
     if type(row.at) ~= "number" then row.at = 0 end
     return row
 end
+
+local ACCEPT = {
+    buildings = function(row) return type(row.id) == "string" and row or nil end,
+    cells = function(row) return type(row.cell) == "string" and row or nil end,
+    vehicles = function(row)
+        if type(row.key) ~= "string" or type(row.x) ~= "number" or type(row.y) ~= "number" or (row.cargo ~= nil and type(row.cargo) ~= "table") then return nil end
+        return row
+    end,
+}
 
 -- Reads everything back as a job.
 function Memory.loadJob()
@@ -331,11 +356,15 @@ function Memory.loadJob()
                 Memory.buildingList[#Memory.buildingList + 1] = row.id
             elseif name == "vehicles" and row.key then
                 Memory.vehicles[row.key] = row
+                local cargo = {}
                 for part, record in pairs(row.cargo or {}) do
-                    record = restored(record)
-                    row.cargo[part] = record
-                    if record then index(record, true) end
+                    record = type(record) == "table" and restored(record) or nil
+                    if record then
+                        cargo[part] = record
+                        index(record, true)
+                    end
                 end
+                row.cargo = row.cargo and cargo
             elseif name == "cells" and row.cell then
                 seenCells[#seenCells + 1] = row.cell
             end
@@ -352,7 +381,7 @@ function Memory.loadJob()
             return false
         end
         if i <= #order then
-            if not step then step, out = Store.loadJob(order[i]) end
+            if not step then step, out = Store.loadJob(order[i], ACCEPT[order[i]]) end
             if step() then taking, t, step = out.rows or {}, 1, nil end
             return false
         end
@@ -370,13 +399,10 @@ function Memory.loadJob()
                 return false
             end
             r = r + 1
-            local record = restored(row)
-            if record then
-                cell[record.key] = record
-                Memory.total = Memory.total + 1
-                if not record.gone then Memory.countSeen(record.building, 1) end
-                index(record, true)
-            end
+            if not cell[row.key] then Memory.total = Memory.total + 1 end
+            cell[row.key] = row
+            if not row.gone then Memory.countSeen(row.building, 1) end
+            index(row, true)
             return false
         end
         if step then
@@ -395,7 +421,7 @@ function Memory.loadJob()
         cell = {}
         Memory.cells[key] = cell
         Memory.cellNames[key] = true
-        step, out = Store.loadJob("seen-" .. key)
+        step, out = Store.loadJob("seen-" .. key, restored)
         return false
     end
 end
@@ -458,7 +484,11 @@ end
 
 function Memory.save()
     local step, result = Memory.saveJob()
-    while not step() do end
+    local ok, why = pcall(function() while not step() do end end)
+    if not ok then
+        result.abandon()
+        error(why, 0)
+    end
     return result.written
 end
 
@@ -470,7 +500,21 @@ function Memory.tidyJob()
     for key in pairs(Memory.cells) do keys[#keys + 1] = key end
     local cutoff, spare, dropped = nil, 0, 0
     local function loose(record) return not (record.mine or record.ignored) end
+    local others, o = nil, 1
     return function()
+        -- Vehicles that are not the player's first: there are never many.
+        if not others then
+            others = {}
+            for _, v in pairs(Memory.vehicles) do if not v.own then others[#others + 1] = v end end
+            Util.sortBy(others, function(v) return -(tonumber(v.at) or 0) end)
+            o = Memory.OTHERS + 1
+            return false
+        end
+        if others[o] then
+            Memory.forgetVehicle(others[o].key)
+            o = o + 1
+            return false
+        end
         if excess <= 0 then return true end
         local key = keys[k]
         if cutoff == nil then

@@ -91,11 +91,18 @@ MapLayer.simplify = simplify
 -- The stretches of a leg the player may see and those through country they have not
 -- discovered, of which only the two ends are shown.
 local PIECE = 40
+local rebuilt = false
 local function runsOf(leg, order)
     local all = Options.get("unexplored") == true
     local now = getTimestampMs()
     if leg.runs and leg.runsAll == all and (leg.runsDone or now - leg.runsAt < 4000 + order * 350) then return leg.runs end
     local pts, n = leg.pts, #leg.pts / 2
+    -- One leg a frame; the others wait their turn.
+    if rebuilt and not all then
+        if leg.runs and leg.runsAll == all then return leg.runs end
+        return { { known = false, pts = { pts[1], pts[2], pts[n * 2 - 1], pts[n * 2] } } }
+    end
+    rebuilt = true
     local runs, run, hiddenAny = {}, nil, false
     local function add(x, y, known)
         if not run or run.known ~= known then
@@ -207,6 +214,7 @@ local DARK = { 0.03, 0.05, 0.1 }
 local LATER = { 0.35, 0.5, 0.75 }
 local function drawRoute(map, to, scale, mini)
     local x, y = Game.position()
+    rebuilt = false
     for i = #Route.legs, 1, -1 do
         local leg = Route.legs[i]
         local c = i == 1 and Theme.route or LATER
@@ -415,7 +423,8 @@ function MapLayer.context(map, x, y)
     if not ctx.target then
         if Roads.ready and ctx.known then
             -- Easier to hit when zoomed out, never wider than the road looks.
-            ctx.road = Roads.at(wx, wy, math.max(4, 10 / map.mapAPI:getWorldScale()))
+            local edge, hit = Roads.at(wx, wy, math.max(4, 10 / map.mapAPI:getWorldScale()))
+            ctx.road = edge and Game.known(hit.x, hit.y) and edge or nil
         end
         ctx.target = ctx.known and Targets.point(wx, wy) or { kind = "point", name = Theme.t("unexplored"), x = wx, y = wy, z = 0, icon = "map_target" }
     end

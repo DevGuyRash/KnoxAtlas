@@ -4,8 +4,9 @@
 
 Speed and memory:
 
-- Nothing the mod does in response to you, and nothing in the background, is done in one go any more: searching, looking up an item, building cards, the Nearest and Find more menus, routing, loading and saving are spread over frames. Before, a search could hold up the game for a tenth to half a second, loading 5,000 remembered containers for over two seconds, and a badly chosen `/pattern/` for half a minute.
-- The index takes well under half the memory it did.
+- Searching, looking up an item, building cards, the Nearest and Find more menus, routing, loading, and the regular saves are spread over frames. Before, a search could hold up the game for a tenth to half a second, loading 5,000 remembered containers for over two seconds, and a badly chosen `/pattern/` for half a minute. What is written when the game itself saves or closes is still written at once.
+- The index takes under a third of the memory it did (164 MiB before and 48 MiB now with sixty mods).
+- About 6,000 containers and 150 vehicles that are not yours are remembered; beyond that the ones seen longest ago are let go. Your own are never let go, and buildings stay as searched as they were.
 - The map draws long routes and many visited buildings several times faster.
 - Changing one stop works out only the legs it affects.
 
@@ -14,7 +15,7 @@ Results that could mislead:
 - A building is "Searched" only if it was counted while all of it was loaded. Containers that are no longer there stop counting. Marked by you and worked out are told apart.
 - A road you chose that no longer matches the map is kept, shown and no longer silently dropped. A stop that cannot be reached says why.
 - "Fewest zombies" no longer prefers places it cannot read.
-- Places and streets you have not discovered are not listed, counted or named.
+- Places and streets you have not discovered are not listed or named. (A panel may still say how many more there are.)
 - "Could be here" on a building says when only some fixtures hold the item.
 - A skipped stop is not shown as reached.
 - A container whose contents have not arrived from the server is not recorded after a transfer.

@@ -245,6 +245,11 @@ function Search.job(text, x, y, limit, env)
     local onlyItems = query.cat or query.room or query.is == "seen"
     local roomTypes = query.room and {} or nil
     local anchors, scan = {}, #query.any == 0
+    -- A pattern costs far more per name than words do.
+    local batch = 20
+    for _, group in ipairs(query.any) do
+        for _, need in ipairs(group.all) do if need.pattern then batch = 2 end end
+    end
     for i, group in ipairs(query.any) do
         anchors[i] = anchorOf(group)
         if not anchors[i] then scan = true end
@@ -285,7 +290,7 @@ function Search.job(text, x, y, limit, env)
         phases[#phases + 1] = function()
             if scan then
                 -- Nothing to look for in the joined text: try names one by one.
-                for _ = 1, 20 do
+                for _ = 1, batch do
                     local group = Items.groups[i]
                     if not group then return true end
                     tryItem(group)
@@ -307,7 +312,7 @@ function Search.job(text, x, y, limit, env)
                 end
                 return false
             end
-            for _ = 1, 20 do
+            for _ = 1, batch do
                 local index = names[i]
                 if not index then names = nil return false end
                 tryItem(Items.groups[index])
@@ -342,7 +347,7 @@ function Search.job(text, x, y, limit, env)
         end
         local s, named = 1, {}
         phases[#phases + 1] = function()
-            for _ = 1, 20 do
+            for _ = 1, batch do
                 local street = Roads.streets[s]
                 if not street then return true end
                 s = s + 1
