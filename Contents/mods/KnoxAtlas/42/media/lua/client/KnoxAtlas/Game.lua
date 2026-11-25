@@ -214,19 +214,25 @@ local function saveSoon()
         saving = nil
         savePrefs()
         Log.debug("save", { why = "periodic", cells = result.written })
+    end, function()
+        saving = nil
+        result.abandon()
     end)
     if Memory.total > Memory.LIMIT + 200 and not Work.busy("tidy") then Work.add("tidy", Memory.tidyJob()) end
+end
+
+local function stopSaving()
+    if not saving then return end
+    Work.cancel("save")
+    saving.abandon()
+    saving = nil
 end
 
 -- When the game saves or closes: everything, now.
 function Game.save(why)
     if not Store.world or not Game.loaded then return end
     local began = getTimestampMs()
-    if saving then
-        saving.abandon()
-        saving = nil
-        Work.cancel("save")
-    end
+    stopSaving()
     local cells = Memory.save()
     savePrefs()
     Store.stamp(getGameTime():getWorldAgeHours())
@@ -238,13 +244,17 @@ function Game.startOver()
     if not Game.loaded then return false end
     Game.save("starting over")
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
+    -- Nothing begun in the old history may end in the new one.
+    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route" }) do Work.cancel(key) end
+    if Game.onStartOver then Game.onStartOver() end
+    Watch.reset()
     Route.clear()
     Route.undo = {}
     Game.load()
     return true
 end
 
-Route.env = { position = Game.position, driving = Game.driving, risk = Game.risk, later = function(step, done) Work.now("route", step, done) end }
+Route.env = { position = Game.position, driving = Game.driving, risk = Game.risk, later = function(step, done, failed) Work.now("route", step, done, failed) end }
 Trip.env = { now = function() return getTimestampMs() end, arrive = function() return Options.get("arrive") end }
 
 Snap.extra.route = function() return Route.summary() end

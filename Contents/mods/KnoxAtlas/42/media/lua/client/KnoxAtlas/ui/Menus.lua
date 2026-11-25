@@ -75,6 +75,9 @@ local function controller()
     return JoypadState.players[1] ~= nil and not wasMouseActiveMoreRecentlyThanJoypad()
 end
 
+-- Each opening has its own job, so looking at one entry does not stop another's.
+local waiting = 0
+
 local fill
 fill = function(menu, actions, ctx, report, prefix)
     local added = 0
@@ -118,7 +121,9 @@ fill = function(menu, actions, ctx, report, prefix)
                 if lazy then
                     sub = ISContextMenu:getNew(menu)
                     menu:addSubMenu(option, sub)
-                    sub:addOption(Theme.t("working"), nil, nil).notAvailable = true
+                    sub:addOption(Theme.t("working"), nil, nil)
+                    waiting = waiting + 1
+                    local key = "menu" .. tostring(waiting)
                     local started, began = false, nil
                     option.onHighlightParams = {}
                     local function highlighted(_, _, on)
@@ -126,14 +131,14 @@ fill = function(menu, actions, ctx, report, prefix)
                         started = true
                         began = getTimestampMs()
                         local step, out = action.job(ctx)
-                        Work.now("menu", step, function()
+                        Work.now(key, step, function()
                             -- The menu may be closed by now and its parts in use elsewhere.
                             if option.onHighlight ~= highlighted or not Util.indexOf(menu.options, option) or menu:getSubMenu(option.subOption) ~= sub then return end
                             local inner = { offered = {}, hidden = {} }
                             sub:clear()
                             if fill(sub, action.children(ctx, out), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end
                             Log.info("menu", { opened = path, offered = inner.offered, hidden = inner.hidden, ms = getTimestampMs() - began })
-                        end)
+                        end, function() started = false end)
                     end
                     option.onHighlight = highlighted
                 end

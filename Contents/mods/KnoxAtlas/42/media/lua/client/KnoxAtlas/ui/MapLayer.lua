@@ -90,11 +90,11 @@ MapLayer.simplify = simplify
 
 -- The stretches of a leg the player may see and those through country they have not
 -- discovered, of which only the two ends are shown.
-local PIECE = 120
-local function runsOf(leg)
+local PIECE = 40
+local function runsOf(leg, order)
     local all = Options.get("unexplored") == true
     local now = getTimestampMs()
-    if leg.runs and leg.runsAll == all and (leg.runsDone or now - leg.runsAt < 5000) then return leg.runs end
+    if leg.runs and leg.runsAll == all and (leg.runsDone or now - leg.runsAt < 4000 + order * 350) then return leg.runs end
     local pts, n = leg.pts, #leg.pts / 2
     local runs, run, hiddenAny = {}, nil, false
     local function add(x, y, known)
@@ -214,7 +214,7 @@ local function drawRoute(map, to, scale, mini)
         if leg.direct then
             dashed(map, to, leg.pts[1], leg.pts[2], leg.pts[3], leg.pts[4], c)
         else
-            for _, run in ipairs(runsOf(leg)) do
+            for _, run in ipairs(runsOf(leg, i)) do
                 local p = run.pts
                 if run.known then for _, stretch in ipairs(stretchesFor(run, scale)) do polyline(map, to, stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, c) end
                 else dashed(map, to, p[1], p[2], p[#p - 1], p[#p], c) end
@@ -355,7 +355,7 @@ function MapLayer.draw(map)
         for _, stop in ipairs(Route.plan.stops) do
             if not stop.done then number = number + 1 end
             local x, y = to(stop.x, stop.y)
-            local rect = pin(map, x, y, stop.done and "map_checkmark" or nil, stop.done and Theme.dim or { 0.55, 0.75, 1 }, SIZE, not stop.done and tostring(number) or nil)
+            local rect = pin(map, x, y, stop.done and (stop.skipped and "map_x" or "map_checkmark") or nil, stop.done and Theme.dim or { 0.55, 0.75, 1 }, SIZE, not stop.done and tostring(number) or nil)
             if rect then
                 if not stop.done and scale > 0.3 then Theme.chip(map, stop.name, x, rect.y2 + 2, Theme.text, true) end
                 hit(rect, Targets.stop(stop))

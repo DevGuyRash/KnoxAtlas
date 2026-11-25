@@ -5,40 +5,89 @@
 -- anything is written over them.
 local Json = require "KnoxAtlas/Json"
 local Log = require "KnoxAtlas/Log"
-local Store = { root = "KnoxAtlas/", world = nil, FORMAT = 2, readOnly = false }
+local Store = { root = "KnoxAtlas/", world = nil, FORMAT = 2, readOnly = false, broken = {}, blocked = {} }
 
 local END = "#end"
 
--- Returns the lines, and whether the file is complete. nil when there is no file.
-local function readAll(path)
-    local reader = getFileReader(path, false)
-    if not reader then return nil, false end
-    local lines = {}
-    while true do
-        local line = reader:readLine()
-        if line == nil then break end
-        lines[#lines + 1] = line
+-- Reads a file a piece at a time: step, and a table that then holds `lines` (nil when
+-- there is no file) and whether it is `whole`, which takes the end marker.
+local CHUNK = 100
+local function reading(path)
+    local out, reader, lines = {}, nil, {}
+    out.stop = function()
+        if reader then reader:close() end
+        reader = nil
     end
-    reader:close()
-    if #lines == 0 then return nil, false end
-    if lines[#lines] ~= END then return lines, false end
-    lines[#lines] = nil
-    return lines, true
+    return function()
+        if not reader then
+            reader = getFileReader(path, false)
+            return reader == nil
+        end
+        for _ = 1, CHUNK do
+            local line = reader:readLine()
+            if line == nil then
+                out.stop()
+                out.whole = lines[#lines] == END
+                if out.whole then lines[#lines] = nil end
+                out.lines = lines
+                return true
+            end
+            lines[#lines + 1] = line
+        end
+        return false
+    end, out
 end
+
+local function finish(step, out)
+    while not step() do end
+    return out
+end
+
+local function readAll(path) return finish(reading(path)) end
 
 local function readLines(path)
-    local lines, whole = readAll(path)
-    return whole and lines or nil
+    local file = readAll(path)
+    return file.whole and file.lines or nil
 end
 
-local function writeLines(path, lines)
-    local writer = getFileWriter(path, true, false)
-    if not writer then return false end
-    for i = 1, #lines do writer:write(lines[i] .. "\n") end
-    writer:write(END)
-    writer:close()
-    return true
+-- Writes a file a piece at a time and reads it back, because PrintWriter hides write
+-- errors (a full disk, say): step, and a table that then holds `ok`.
+local function writing(path, lines)
+    local out, writer, i, check, back = { ok = false }, nil, 1, nil, nil
+    out.stop = function()
+        if writer then writer:close() end
+        writer = nil
+        if back then back.stop() end
+    end
+    return function()
+        if check then
+            if not check() then return false end
+            local n = back.whole and #back.lines or -1
+            if n ~= #lines then return true end
+            for k = 1, n do if back.lines[k] ~= lines[k] then return true end end
+            out.ok = true
+            return true
+        end
+        if not writer then
+            writer = getFileWriter(path, true, false)
+            return writer == nil
+        end
+        for _ = 1, CHUNK do
+            local line = lines[i]
+            if not line then
+                writer:write(END)
+                out.stop()
+                check, back = reading(path)
+                return false
+            end
+            writer:write(line .. "\n")
+            i = i + 1
+        end
+        return false
+    end, out
 end
+
+local function writeChecked(path, lines) return finish(writing(path, lines)).ok end
 
 local function safe(s)
     return (string.gsub(tostring(s), "[^%w%-_]", "_"))
@@ -58,72 +107,72 @@ function Store.worldKey()
         local known = not Store.newGame and readLines(copy)
         data.world = known and known[1] or string.format("%d%04d", getTimestamp(), ZombRand(10000))
     end
-    writeLines(copy, { data.world })
+    writeChecked(copy, { data.world })
     return name .. "-" .. data.world
 end
 
 local function path(name) return Store.root .. Store.world .. "/" .. name .. ".txt" end
 
--- PrintWriter hides write errors (a full disk, say), so the copy is read back
--- before the good one is replaced.
-local function writeChecked(target, lines)
-    if not writeLines(target, lines) then return false end
-    local back = readLines(target)
-    if not back or #back ~= #lines then return false end
-    for i = 1, #lines do if back[i] ~= lines[i] then return false end end
-    return true
-end
-
--- Keeps unreadable lines where the player (or a later version) can get at them. The
--- first damaged copy is the one worth keeping; it is never written over.
+-- Keeps unreadable lines where the player (or a later version) can get at them, and
+-- says whether that worked. An earlier damaged copy is never written over.
 local function setAside(name, lines)
+    if #lines == 0 then return true end
     local at, n = path(name .. ".damaged"), 1
-    while readAll(at) and n < 20 do
+    while readAll(at).lines and n < 20 do
         n = n + 1
         at = path(name .. ".damaged" .. tostring(n))
     end
-    writeLines(at, lines)
-    Log.error("store", { what = "damaged lines set aside", file = name, lines = #lines })
+    local ok = writeChecked(at, lines)
+    Log.error("store", { what = "damaged lines set aside", file = name, lines = #lines, ok = ok })
+    return ok
 end
 
 function Store.exists(name)
-    return readAll(path(name)) ~= nil or readAll(path(name .. ".new")) ~= nil
+    return readAll(path(name)).lines ~= nil or readAll(path(name .. ".new")).lines ~= nil
 end
 
 -- A list of JSON lines as a job: step, and a table that then holds `rows` (nil when
--- there is no file) and `damaged`.
+-- there is no file) and whether anything was `damaged`.
 function Store.loadJob(name)
     local out = { damaged = false }
-    local lines, used, i, bad = nil, "main", 1, {}
-    local rows = nil
+    local step, main = reading(path(name))
+    local spareStep, spare = reading(path(name .. ".new"))
+    local lines, used, i, bad, rows = nil, "main", 1, {}, {}
+    local function keep(text)
+        out.damaged = true
+        if not setAside(name, text) then Store.blocked[name] = true end
+    end
     return function()
-        if not rows then
-            local main, whole = readAll(path(name))
-            if whole then lines = main
-            else
-                local spare, spareWhole = readAll(path(name .. ".new"))
-                if spareWhole then lines, used = spare, "backup"
-                else
-                    if not main and not spare then return true end
-                    -- Neither copy is complete. Each line stands alone, so whatever can
-                    -- still be read is used and the rest is kept.
-                    lines, used = main or spare, "partial"
-                    if main and spare and #spare > #main then lines = spare end
-                    out.damaged = true
-                    setAside(name, lines)
-                end
-            end
-            rows = {}
+        if step then
+            if step() then step = nil end
+            if step == nil and main.whole then lines, spareStep = main.lines, nil end
             return false
         end
+        if spareStep then
+            if not spareStep() then return false end
+            spareStep = nil
+            if spare.whole then
+                lines, used = spare.lines, "backup"
+                -- The next save has to mend this one before it touches the good copy.
+                Store.broken[name] = "main"
+            elseif main.lines or spare.lines then
+                -- Neither copy is complete. Each line stands alone, so whatever can
+                -- still be read is used and the rest is kept.
+                lines, used = main.lines or spare.lines, "partial"
+                if spare.lines and #spare.lines > #lines then lines = spare.lines end
+                keep(lines)
+            end
+            return false
+        end
+        if not lines then return true end
         local line = lines[i]
         if line then
             i = i + 1
             local value = Json.decode(line)
-            if value ~= nil then rows[#rows + 1] = value elseif line ~= END then bad[#bad + 1] = line end
+            if type(value) == "table" then rows[#rows + 1] = value elseif line ~= END then bad[#bad + 1] = line end
             return false
         end
-        if #bad > 0 and not out.damaged then setAside(name, bad) end
+        if #bad > 0 and not out.damaged then keep(bad) end
         out.rows = rows
         Log.info("store", { what = "loaded", file = name, rows = #rows, bad = #bad, copy = used })
         return true
@@ -131,39 +180,50 @@ function Store.loadJob(name)
 end
 
 function Store.load(name)
-    local step, out = Store.loadJob(name)
-    while not step() do end
+    local out = finish(Store.loadJob(name))
     return out.rows, out.damaged
 end
 
--- Writes rows as a job: step, and a table that then holds `ok`. `encode(row)` may give
--- a different table to store.
+-- Writes rows as a job: step, and a table that then holds `ok`; its stop() lets go of
+-- files when it is given up halfway. `encode(row)` may give a different table to store.
+-- There are two copies. Store.broken says which of them cannot be trusted, from the moment
+-- it is opened for writing until it has been read back, and that one is written first, so
+-- the good one is never the one at risk.
 function Store.saveJob(name, rows, encode)
-    local out, lines, stage = { ok = false }, {}, 0
+    local out, lines, stage, step, file = { ok = false }, {}, 0, nil, nil
+    local which = nil
+    out.stop = function() if file then file.stop() end end
     return function()
-        if Store.readOnly then return true end
+        -- Written by a newer version, or what is there could not be put safely aside.
+        if Store.readOnly or Store.blocked[name] then return true end
         if #lines < #rows then
             local row = rows[#lines + 1]
             lines[#lines + 1] = Json.encode(encode and encode(row) or row)
             return false
         end
-        stage = stage + 1
-        if stage == 1 then
-            if writeChecked(path(name .. ".new"), lines) then return false end
-        elseif writeChecked(path(name), lines) then
-            out.ok = true
-            Log.debug("store", { what = "saved", file = name, rows = #rows })
+        if not step then
+            stage = stage + 1
+            if stage == 1 then which = Store.broken[name] or "new" else which = which == "new" and "main" or "new" end
+            Store.broken[name] = which
+            step, file = writing(path(which == "new" and name .. ".new" or name), lines)
+            return false
+        end
+        if not step() then return false end
+        step = nil
+        if not file.ok then
+            Log.error("store", { what = "could not save", file = name, copy = which, rows = #rows })
             return true
         end
-        Log.error("store", { what = "could not save", file = name, rows = #rows })
+        Store.broken[name] = nil
+        if stage == 1 then return false end
+        out.ok = true
+        Log.debug("store", { what = "saved", file = name, rows = #rows })
         return true
     end, out
 end
 
 function Store.save(name, rows, encode)
-    local step, out = Store.saveJob(name, rows, encode)
-    while not step() do end
-    return out.ok
+    return finish(Store.saveJob(name, rows, encode)).ok
 end
 
 -- The number by which the game itself decides that a server was reset and clears the
@@ -180,7 +240,7 @@ end
 -- and gets a separate history, anything closer as a restored backup. A server wiped
 -- without either changing cannot be told apart; Store.startOver is for that.
 function Store.open(worldAgeHours)
-    Store.readOnly = false
+    Store.readOnly, Store.broken, Store.blocked = false, {}, {}
     local base = Store.worldKey()
     Store.world = base
     local meta = Store.load("world")
@@ -201,7 +261,11 @@ function Store.open(worldAgeHours)
         end
     end
     Store.base, Store.generation, Store.reset = base, generation, reset
-    Store.stamp(worldAgeHours)
+    -- A new history that is not on record would be taken for the old one next time.
+    if not Store.stamp(worldAgeHours) and generation > (meta and meta.generation or 0) then
+        Store.readOnly = true
+        Log.error("store", { what = "could not begin a new history; nothing will be written" })
+    end
     if generation > 0 then Store.world = base .. "-" .. tostring(generation) end
     -- On a server the folder name holds the address, which does not belong in a log.
     Log.info("store", { what = "open", world = not isClient() and Store.world or nil, generation = generation })
@@ -211,18 +275,22 @@ end
 function Store.startOver(worldAgeHours)
     if not Store.base or Store.readOnly then return false end
     Store.generation = Store.generation + 1
-    Store.stamp(worldAgeHours)
+    if not Store.stamp(worldAgeHours) then
+        Store.generation = Store.generation - 1
+        return false
+    end
     Store.world = Store.base .. "-" .. tostring(Store.generation)
     Log.info("store", { what = "started over", generation = Store.generation })
     return true
 end
 
 function Store.stamp(worldAgeHours)
-    if not Store.base then return end
+    if not Store.base then return false end
     local active = Store.world
     Store.world = Store.base
-    Store.save("world", { { age = worldAgeHours, generation = Store.generation, reset = Store.reset, format = Store.FORMAT } })
+    local ok = Store.save("world", { { age = worldAgeHours, generation = Store.generation, reset = Store.reset, format = Store.FORMAT } })
     Store.world = active
+    return ok
 end
 
 return Store

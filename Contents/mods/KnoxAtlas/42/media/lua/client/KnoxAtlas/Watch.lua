@@ -12,6 +12,8 @@ local Work = require "KnoxAtlas/Work"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Watch = { visit = nil }
 
+function Watch.reset() Watch.visit, Watch.inside, Watch.recheck = nil, nil, nil end
+
 -- In multiplayer contents arrive a moment after the container is first shown.
 local SETTLE_SP, SETTLE_MP = 150, 1200
 
@@ -91,6 +93,8 @@ function Watch.survey(square, done)
     local b = World.fromDef(def)
     if not b or Work.busy("survey") then return b end
     local rooms, r, known, present, looked = def:getRooms(), 0, 0, {}, {}
+    -- Only a count of every room, with all of it loaded from start to end, is the whole.
+    local whole = def:isFullyStreamedIn() == true
     local squares, q = nil, 0
     Work.add("survey", function()
         if squares then
@@ -122,11 +126,12 @@ function Watch.survey(square, done)
         r = r + 1
         -- IsoRoom.containers stays empty for loaded rooms, so look at the squares.
         if room then squares, q = room:getSquares(), 0 end
+        if not room or squares:size() == 0 then whole = false end
         return false
     end, function()
         local state = Memory.building(b.id)
         -- A half-loaded building may only raise the count, and is never a full count.
-        local loaded = def:isFullyStreamedIn() == true
+        local loaded = whole and def:isFullyStreamedIn() == true
         if loaded or known > ((state and state.known) or 0) then
             state = Memory.markBuilding(b.id, "known", known)
             Memory.markBuilding(b.id, "whole", loaded or nil)

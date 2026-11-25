@@ -11,7 +11,7 @@ local Memory = { cells = {}, buildings = {}, buildingList = {}, vehicles = {}, d
 
 local CELL = 300
 
--- The most containers remembered. Past it, those looked into longest ago are let go,
+-- About the most containers remembered (a few more until they are next tidied). Past it, those looked into longest ago are let go,
 -- except the player's own and those left out of search. Buildings stay entered.
 Memory.LIMIT = 6000
 
@@ -129,8 +129,8 @@ function Memory.setGone(record)
     Log.debug("seen", { why = "no longer there", key = record.key })
 end
 
--- Records holding any of these item types, nearest first.
-function Memory.holding(types, x, y)
+-- The nearest records holding any of these item types, and how many there are in all.
+function Memory.holding(types, x, y, limit)
     local seen, rows = {}, {}
     for _, item in ipairs(types) do
         for key, record in pairs(Memory.byItem[item] or {}) do
@@ -143,8 +143,20 @@ function Memory.holding(types, x, y)
             row.count = row.count + record.items[item]
         end
     end
-    Util.sortBy(rows, function(r) return r.d end)
-    return rows
+    local best = {}
+    limit = limit or 60
+    for _, row in ipairs(rows) do
+        local n = #best
+        if n < limit or row.d < best[n].d then
+            local at = n < limit and n + 1 or n
+            while at > 1 and best[at - 1].d > row.d do
+                best[at] = best[at - 1]
+                at = at - 1
+            end
+            best[at] = row
+        end
+    end
+    return best, #rows
 end
 
 function Memory.inBuilding(b)
@@ -307,8 +319,12 @@ function Memory.loadJob()
     -- Without the list of cells every place one could be has to be tried.
     local probe = nil
 
-    local function take(name, loaded, damaged)
-        for _, row in ipairs(loaded or {}) do
+    local taking, t = nil, 1
+    local function take(name, loaded)
+        for _ = 1, 50 do
+            local row = loaded[t]
+            if not row then return true end
+            t = t + 1
             if name == "buildings" and row.id then
                 row.seen = 0
                 Memory.buildings[row.id] = row
@@ -324,16 +340,20 @@ function Memory.loadJob()
                 seenCells[#seenCells + 1] = row.cell
             end
         end
-        if name == "cells" and damaged then probe = 0 end
+        return false
     end
 
     return function()
+        if taking then
+            if take(order[i], taking) then
+                if order[i] == "cells" and out.damaged then probe = 0 end
+                taking, i = nil, i + 1
+            end
+            return false
+        end
         if i <= #order then
             if not step then step, out = Store.loadJob(order[i]) end
-            if step() then
-                take(order[i], out.rows, out.damaged)
-                i, step = i + 1, nil
-            end
+            if step() then taking, t, step = out.rows or {}, 1, nil end
             return false
         end
         if probe then
@@ -395,6 +415,7 @@ function Memory.saveJob()
     local files, f, step, out, current = nil, 1, nil, nil, nil
     -- For a save that is stopped halfway: marks what it had taken on again.
     result.abandon = function()
+        if step then out.stop() end
         if step and current then Memory.dirtyCells[current] = true end
         if files and (step or files[f]) then Memory.dirty = true end
     end
@@ -442,12 +463,12 @@ function Memory.save()
 end
 
 -- Lets go of the containers looked into longest ago, as a job. Days are counted first,
--- so nothing has to be sorted.
+-- so nothing has to be sorted; within the last day to go, any of them may.
 function Memory.tidyJob()
     local excess = Memory.total - Memory.LIMIT
     local keys, k, days, oldest, newest = {}, 1, {}, nil, nil
     for key in pairs(Memory.cells) do keys[#keys + 1] = key end
-    local cutoff, dropped = nil, 0
+    local cutoff, spare, dropped = nil, 0, 0
     local function loose(record) return not (record.mine or record.ignored) end
     return function()
         if excess <= 0 then return true end
@@ -455,7 +476,7 @@ function Memory.tidyJob()
         if cutoff == nil then
             if key then
                 k = k + 1
-                for _, record in pairs(Memory.cells[key]) do
+                for _, record in pairs(Memory.cells[key] or {}) do
                     if loose(record) then
                         local day = math.floor(record.at / 24)
                         days[day] = (days[day] or 0) + 1
@@ -468,27 +489,35 @@ function Memory.tidyJob()
             if not oldest then return true end
             local n = 0
             for day = oldest, newest do
-                n = n + (days[day] or 0)
-                if n >= excess then cutoff = day break end
+                local here = days[day] or 0
+                if n + here >= excess or day == newest then
+                    -- `spare` is how many of that day have to go as well.
+                    cutoff, spare = day, math.min(excess - n, here)
+                    break
+                end
+                n = n + here
             end
-            cutoff, k = cutoff or newest, 1
+            k = 1
             return false
         end
-        if not key or dropped >= excess then
+        if not key then
             Log.info("memory", { what = "let go of the oldest", containers = dropped, left = Memory.total })
             return true
         end
         k = k + 1
         local drop = {}
-        for _, record in pairs(Memory.cells[key]) do
-            if loose(record) and math.floor(record.at / 24) <= cutoff then drop[#drop + 1] = record end
-        end
-        for _, record in ipairs(drop) do
-            if dropped < excess then
-                Memory.forget(record, true)
-                dropped = dropped + 1
+        for _, record in pairs(Memory.cells[key] or {}) do
+            if loose(record) then
+                local day = math.floor(record.at / 24)
+                if day < cutoff then drop[#drop + 1] = record
+                elseif day == cutoff and spare > 0 then
+                    spare = spare - 1
+                    drop[#drop + 1] = record
+                end
             end
         end
+        for _, record in ipairs(drop) do Memory.forget(record, true) end
+        dropped = dropped + #drop
         return false
     end
 end

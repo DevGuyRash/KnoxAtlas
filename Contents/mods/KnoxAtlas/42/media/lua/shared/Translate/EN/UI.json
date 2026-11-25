@@ -244,5 +244,6 @@
   "UI_KnoxAtlas_progress_marked": "Marked as searched",
   "UI_KnoxAtlas_opt_startOver": "Start this world over",
   "UI_KnoxAtlas_opt_startOver_tip": "For a server that was wiped. Puts away everything remembered about this world and begins an empty history. The old files are kept.",
-  "UI_KnoxAtlas_startOverAsk": "Put away everything KnoxAtlas remembers about this world, including saved places and routes, and start over?"
+  "UI_KnoxAtlas_startOverAsk": "Put away everything KnoxAtlas remembers about this world, including saved places and routes, and start over?",
+  "UI_KnoxAtlas_withoutChosen": "without a road you chose"
 }

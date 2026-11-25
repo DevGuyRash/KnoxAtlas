@@ -64,7 +64,7 @@ end
 
 -- Announces each turn once, close enough to act on.
 function Hud:announce(view)
-    if not Options.get("voice") or not view.turn then return end
+    if not Options.get("voice") or not view.turn or view.waiting then return end
     local lead = Game.driving() and 70 or 20
     if view.turnIn <= lead and self.announced ~= view.turn then
         self.announced = view.turn

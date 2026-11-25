@@ -28,11 +28,11 @@ local function tokens(text)
             i = e + 1
         else
             local e = nil
-            if c == "/" then
+            if c == "/" and i < n then
                 -- The closing slash is one that is not escaped.
                 e = i + 1
                 while e <= n and string.sub(text, e, e) ~= "/" do e = e + (string.sub(text, e, e) == "\\" and 2 or 1) end
-                if e > n then e = nil end
+                if e > n then return out, true end
             end
             if e then
                 out[#out + 1] = { pattern = string.sub(text, i + 1, e - 1) }
@@ -54,7 +54,9 @@ local IS = { seen = true, saved = true }
 function Search.parse(text)
     local query = { any = {}, text = Util.trim(text or "") }
     local group = { all = {}, none = {} }
-    for _, t in ipairs(tokens(query.text)) do
+    local list, open = tokens(query.text)
+    if open then return nil, "unfinished" end
+    for _, t in ipairs(list) do
         local w = t.word
         if t.pattern then
             local regex, why = Regex.compile(t.pattern)
@@ -210,6 +212,9 @@ local function hits(block, word, fn)
     end
 end
 
+-- How far apart a street is tried for a stretch that has been discovered.
+local SAMPLE = 30
+
 -- A search as a job. env.known(x, y) and env.knownBuilding(b) say what the player may
 -- be shown. step() returns true when results, total and problem are ready. Rows are
 --   { kind, title, sub?, score, ... }, best first.
@@ -344,14 +349,15 @@ function Search.job(text, x, y, limit, env)
                 if not named[street.name] then
                     local rank = Search.score(query, street.lower)
                     if rank then
-                        -- Any stretch of a street the player has seen will do.
+                        -- Any stretch of a street the player has seen will do: the middle,
+                        -- or else the first there is.
                         local mx, my = Roads.pointAlong(street.pts, street.cum, street.length / 2)
                         local shown = not env.known or env.known(mx, my)
-                        for p = 1, shown and 0 or #street.pts / 2 do
-                            if env.known(street.pts[p * 2 - 1], street.pts[p * 2]) then
-                                mx, my, shown = street.pts[p * 2 - 1], street.pts[p * 2], true
-                                break
-                            end
+                        local pieces = shown and 0 or math.min(math.ceil(street.length / SAMPLE), 200)
+                        for p = 0, pieces do
+                            if shown then break end
+                            local px, py = Roads.pointAlong(street.pts, street.cum, street.length * p / pieces)
+                            if env.known(px, py) then mx, my, shown = px, py, true end
                         end
                         if shown then
                             named[street.name] = true
@@ -540,7 +546,8 @@ function Search.whereJob(group, x, y, accept, limit)
         elseif stage == 3 then
             if ranking() then stage = 4 end
         else
-            job.result = { seen = Memory.holding(group.types, x, y), likely = likely, hidden = hidden, total = total, sources = sources }
+            local seen, seenTotal = Memory.holding(group.types, x, y)
+            job.result = { seen = seen, seenTotal = seenTotal, likely = likely, hidden = hidden, total = total, sources = sources }
             return true
         end
         return false

@@ -66,6 +66,8 @@ end
 -- Works a selection out over the next frames. What was there before stays on show
 -- until the new answer is ready.
 local function build(sel, done)
+    -- Asked again before it was answered, it still does what was wanted of the first.
+    sel.after = done or sel.after
     local x, y = Game.position()
     local step, finish
     local accept = Game.discovered()
@@ -82,14 +84,20 @@ local function build(sel, done)
     local function ready()
         if Select.current ~= sel then return end
         if finish then finish() end
-        sel.ready = true
+        sel.ready, sel.failed = true, nil
         sel.version = (sel.version or 0) + 1
         Select.pins = pinsFor(sel)
         Log.step("selection ready", { title = sel.title, pins = #Select.pins, hidden = (sel.where and sel.where.hidden) or sel.hidden,
             seen = sel.where and #sel.where.seen, likely = sel.where and sel.where.total or sel.total })
-        if done then done(sel) end
+        local after = sel.after
+        sel.after = nil
+        if after then after(sel) end
     end
-    if step then Work.now("select", step, ready) else
+    local function failed()
+        if Select.current ~= sel then return end
+        sel.after, sel.failed, sel.version = nil, true, (sel.version or 0) + 1
+    end
+    if step then Work.now("select", step, ready, failed) else
         Work.cancel("select")
         ready()
     end
@@ -107,6 +115,8 @@ end
 function Select.item(group, done) Select.set({ kind = "item", title = group.name, group = group }, "item", done) end
 function Select.rooms(title, rooms, icon, done) Select.set({ kind = "rooms", title = title, rooms = rooms, icon = icon }, "rooms", done) end
 function Select.target(target) Select.set({ kind = "target", title = target.name, target = target }, "target") end
+-- What a panel that has nothing to show yet says.
+function Select.waitText(sel) return Theme.t(sel.failed and "searchFailed" or "working") end
 function Select.clear() if Select.current then Select.set(nil, "cleared") end end
 function Select.refresh() if Select.current then Select.set(Select.current, "refreshed") end end
 

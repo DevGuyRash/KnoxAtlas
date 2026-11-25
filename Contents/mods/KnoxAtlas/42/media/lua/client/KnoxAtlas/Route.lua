@@ -74,7 +74,7 @@ end
 
 -- What a leg depends on. An earlier leg with the same signature is still right.
 local function inputs(x, y, stop, opts)
-    local vias, choices, ids = {}, {}, {}
+    local vias, choices, ids, missing = {}, {}, {}, false
     for _, v in ipairs(Roads.ready and Route.plan.vias or {}) do
         -- A chosen road counts once; going back to it later would be wrong.
         if v.stop == stop.id and not v.passed then
@@ -84,11 +84,14 @@ local function inputs(x, y, stop, opts)
                 vias[#vias + 1] = edge
                 choices[#choices + 1] = v
                 ids[#ids + 1] = edge.id
-            else Log.step("chosen road missing", { road = v.key }) end
+            else
+                missing = true
+                Log.step("chosen road missing", { road = v.key })
+            end
         end
     end
     local sig = table.concat({ tostring(x), tostring(y), tostring(stop.x), tostring(stop.y), opts.key, table.concat(ids, ","), tostring(Roads.ready) }, "|")
-    return { x = x, y = y, stop = stop, vias = vias, choices = choices, sig = sig }
+    return { x = x, y = y, stop = stop, vias = vias, choices = choices, missing = missing, sig = sig }
 end
 
 local function direct(input, why)
@@ -141,7 +144,8 @@ function Route.calculate(reason)
     local same, old, todo = {}, {}, {}
     for _, l in ipairs(before) do
         if not l.pending then
-            same[l.sig] = l
+            -- One that was itself waiting to be replaced answers an older question.
+            if not l.waiting and l.why ~= "failed" then same[l.sig] = l end
             old[l.stop.id] = l
         end
     end
@@ -151,16 +155,19 @@ function Route.calculate(reason)
             local n = #Route.legs + 1
             local l = same[input.sig]
             if l then
-                l.stop, l.vias = stop, l.vias and input.choices
+                l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
             else
                 todo[#todo + 1] = { n = n, input = input }
                 l = old[stop.id]
+                -- Shown meanwhile, but not something to steer by.
                 if l and Util.dist(l.stop.x, l.stop.y, stop.x, stop.y) < 1 then l.stop = stop
                 else
                     l = direct(input, "calculating")
                     l.pending = true
                 end
+                l.waiting = true
             end
+            l.missing = input.missing
             Route.legs[n] = l
             x, y = stop.x, stop.y
         end
@@ -175,6 +182,7 @@ function Route.calculate(reason)
         if not step then step, out = legJob(item.input, opts) end
         if step() then
             Route.legs[item.n] = out.leg
+            out.leg.missing = item.input.missing
             measure()
             i, step = i + 1, nil
         end
@@ -193,7 +201,13 @@ function Route.calculate(reason)
         if Route.onChange then Route.onChange(reason) end
     end
     Route.busy = #todo > 0
-    if Route.env.later and #todo > 0 then Route.env.later(advance, finished)
+    local function failed()
+        if run ~= Route.version then return end
+        for k = i, #todo do Route.legs[todo[k].n] = direct(todo[k].input, "failed") end
+        Route.busy = false
+        measure()
+    end
+    if Route.env.later and #todo > 0 then Route.env.later(advance, finished, failed)
     else
         while not advance() do end
         finished()

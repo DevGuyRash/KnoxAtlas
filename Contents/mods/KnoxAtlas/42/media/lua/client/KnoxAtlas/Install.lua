@@ -357,6 +357,8 @@ local function onTick()
     Log.guard("map:expire", Install.expire)
 end
 
+Game.onStartOver = function() Select.clear() end
+
 -- A part of the mod that keeps failing rests for a minute; the player is told once.
 Log.onRest = function(name)
     local player = Game.player()

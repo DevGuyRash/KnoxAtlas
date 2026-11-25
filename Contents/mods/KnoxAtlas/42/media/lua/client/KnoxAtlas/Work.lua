@@ -10,13 +10,20 @@ local function job(name, step, done, failed)
     return { name = name, step = step, done = done, failed = failed, ms = 0, slices = 0, longest = 0 }
 end
 
-function Work.add(name, step, done)
-    Work.queue[#Work.queue + 1] = job(name, step, done)
+function Work.add(name, step, done, failed)
+    Work.queue[#Work.queue + 1] = job(name, step, done, failed)
 end
 
 function Work.cancel(key)
-    for i = #Work.front, 1, -1 do if Work.front[i].name == key then table.remove(Work.front, i) end end
-    for i = #Work.queue, 1, -1 do if Work.queue[i].name == key then table.remove(Work.queue, i) end end
+    for _, list in ipairs({ Work.front, Work.queue }) do
+        for i = #list, 1, -1 do
+            if list[i].name == key then
+                -- It may be the one running right now.
+                list[i].cancelled = true
+                table.remove(list, i)
+            end
+        end
+    end
 end
 
 function Work.now(key, step, done, failed)
@@ -33,6 +40,7 @@ end
 local function advance(j, deadline)
     while true do
         if j.step() then return true end
+        if j.cancelled then return false end
         if getTimestampMs() >= deadline then return false end
     end
 end
@@ -47,12 +55,13 @@ local function run(list, budgetMs, quiet)
         local spent = getTimestampMs() - from
         j.ms, j.slices = j.ms + spent, j.slices + 1
         if spent > j.longest then j.longest = spent end
-        if ok and not finished then return end
-        -- A step may have replaced or cancelled its own job.
-        for i = #list, 1, -1 do if list[i] == j then table.remove(list, i) end end
-        Log.write(quiet and "D" or "I", "work", { job = j.name, ok = ok, ms = j.ms, slices = j.slices, longest = j.longest })
-        if ok and j.done then Log.guard("work:" .. j.name .. ":done", j.done)
-        elseif not ok and j.failed then Log.guard("work:" .. j.name .. ":failed", j.failed) end
+        if not j.cancelled then
+            if ok and not finished then return end
+            table.remove(list, 1)
+            Log.write(quiet and "D" or "I", "work", { job = j.name, ok = ok, ms = j.ms, slices = j.slices, longest = j.longest })
+            if ok and j.done then Log.guard("work:" .. j.name .. ":done", j.done)
+            elseif not ok and j.failed then Log.guard("work:" .. j.name .. ":failed", j.failed) end
+        end
         if getTimestampMs() >= deadline then return end
     end
 end

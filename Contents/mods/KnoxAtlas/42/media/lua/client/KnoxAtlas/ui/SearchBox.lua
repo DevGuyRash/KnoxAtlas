@@ -75,7 +75,7 @@ end
 function SearchBox:close()
     self.entry:setText("")
     self.entry:unfocus()
-    self.lastText = ""
+    self.lastText, self.shownFor, self.chooseWhenReady = "", nil, false
     Work.cancel("search")
     self.panel:setVisible(false)
     if self.list.joyfocus then setJoypadFocus(0, self.map) end
@@ -119,7 +119,12 @@ function SearchBox:firstRow()
     return 0
 end
 
+-- Enter takes the first result, which must be one for what the field says now.
 function SearchBox:choose(i)
+    if self.shownFor ~= self.entry:getInternalText() then
+        self.chooseWhenReady = true
+        return
+    end
     local row = self.list.rows[i]
     if row and row.result then self:pick(row.result, "keyboard") end
 end
@@ -136,6 +141,7 @@ end
 
 function SearchBox:show(text, job, began)
     local results, problem, total = job.results, job.problem, job.total
+    self.shownFor = text
     local rows = {}
     if problem == "pattern" then rows[1] = { title = t("searchBad"), sub = job.detail or "" }
     elseif problem == "is" then rows[1] = { title = t("searchBadIs", job.detail) }
@@ -169,6 +175,10 @@ function SearchBox:show(text, job, began)
     self.list:setRows(rows)
     local top = {}
     for i = 1, math.min(5, #results) do top[i] = results[i].kind .. ":" .. results[i].title end
+    if self.chooseWhenReady then
+        self.chooseWhenReady = false
+        if text == self.entry:getInternalText() then self:choose(self:firstRow()) end
+    end
     Log.info("search", { query = text, problem = problem, total = total, ms = getTimestampMs() - began, top = top })
 end
 

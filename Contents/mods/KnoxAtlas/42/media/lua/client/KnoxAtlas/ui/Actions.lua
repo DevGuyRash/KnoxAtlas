@@ -211,10 +211,12 @@ local function savedRoutes()
 end
 local function pendingCount() return #Route.pending() end
 -- Road choices that match nothing on this map, each with a way to let go of it.
+-- A street that has not been discovered is not named here either.
+function Actions.roadName(key) return key.street and Game.known(key.x, key.y) and key.street or t("theRoad") end
 Actions.lostRoads = function()
     local rows = {}
     for i, key in ipairs(Route.lostRoads()) do
-        rows[#rows + 1] = { id = "lost" .. tostring(i), label = t("roadForget", key.street or "?"), run = function() return Route.dropRoad(key) and (key.street or "?") end }
+        rows[#rows + 1] = { id = "lost" .. tostring(i), label = t("roadForget", Actions.roadName(key)), run = function() return Route.dropRoad(key) and (key.street or "?") end }
     end
     return rows
 end
@@ -234,10 +236,12 @@ Actions.routeChildren = function()
         { id = "undo", label = t("undo"), when = function() return #Route.undo > 0, "nothing to undo" end, run = function() return Route.undoLast() end },
         { id = "save", label = t("routeSave"), when = function() return Route.exists(), "no route" end, run = function()
             Ask.text("route.save", t("routeSaveAsk"), Route.plan.name or "", function(name)
+                -- The route as it is now, whatever happens while the question is open.
+                local plan, copy = Route.plan, Route.export()
+                if not plan then return end
                 local function save()
-                    if not Route.plan then return end
-                    Places.saveRoute(name, Route.export())
-                    Route.plan.name = name
+                    Places.saveRoute(name, copy)
+                    if Route.plan == plan then plan.name = name end
                 end
                 -- Saving the route that was loaded under its own name is an update; any
                 -- other name already in use might be a mistake.

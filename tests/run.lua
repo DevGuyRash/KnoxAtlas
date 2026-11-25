@@ -97,6 +97,32 @@ test("a save cut short falls back to the other copy", function()
     local rows = Store.load("places")
     eq(#rows, 2) eq(rows[2].name, "two")
 end)
+test("saving again after a cut-off save never risks the only good copy", function()
+    local realWriter = getFileWriter
+    local cut = nil -- characters that still reach the disk
+    getFileWriter = function(path)
+        files[path] = ""
+        return { write = function(_, s)
+            if cut then s = s:sub(1, cut) cut = cut - #s end
+            files[path] = files[path] .. s
+        end, close = function() end }
+    end
+    local realPrint = print print = function() end
+    for first = 0, 60, 3 do
+        for second = 0, 60, 3 do
+            files = {} cut = nil Store.open(1)
+            Store.save("places", { { name = "kept" } })
+            cut = first Store.save("places", { { name = "kept" }, { name = "b" } })
+            -- The game is restarted, and the next save is cut off as well.
+            cut = nil Store.open(1) Store.load("places")
+            cut = second Store.save("places", { { name = "kept" }, { name = "c" } })
+            cut = nil Store.open(1)
+            local rows = Store.load("places")
+            eq(rows and rows[1] and rows[1].name, "kept", "cut at " .. first .. " then " .. second)
+        end
+    end
+    getFileWriter, print = realWriter, realPrint
+end)
 test("a save that cannot be written stays pending and keeps the old copy", function()
     files = {} Store.open(1) Memory.reset()
     Memory.observe({ key = "k", x = 1, y = 1, z = 0, type = "crate", items = { Axe = 1 }, count = 1, at = 1 }, true) Memory.save()
@@ -448,6 +474,7 @@ test("a road choice that no longer matches is kept and reported, not dropped", f
     eq(#Route.lostRoads(), 0)
     Roads.build({ street("Main St", 8, 0, 400, 400, 400), street("A St", 6, 100, 0, 100, 396), street("B St", 6, 300, 0, 300, 396), street("Back St", 6, 97, 0, 303, 0) })
     Route.calculate("map changed")
+    eq(Route.legs[1].missing, true, "the leg says it goes without it")
     eq(#Route.lostRoads(), 2) eq(#Route.plan.vias, 1) eq(#Route.plan.avoid, 1)
     Route.dropRoad(Route.lostRoads()[1]) eq(#Route.lostRoads(), 1)
     town2() Route.calculate("map back") eq(#Route.lostRoads(), 0)
@@ -557,6 +584,12 @@ test("past the limit the containers looked into longest ago go, never the player
     Memory.LIMIT = limit
     eq(Memory.total, 3) assert(Memory.find("k1", 400, 10), "the player's own stays")
     eq(Memory.find("k2", 800, 10), nil) eq(Memory.find("k4", 1600, 10), nil) assert(Memory.find("k6", 2400, 10)) assert(Memory.find("k5", 2000, 10))
+    -- Within one day any may go, but never one from a later day.
+    Memory.reset() Memory.LIMIT = 2
+    for i, at in ipairs({ 100, 101, 10, 11 }) do Memory.observe(seen({ Axe = i }, at, { key = "d" .. i, x = i * 400 }), true) end
+    step = Memory.tidyJob() while not step() do end
+    Memory.LIMIT = limit
+    eq(Memory.total, 2) assert(Memory.find("d1", 400, 10)) assert(Memory.find("d2", 800, 10))
 end)
 test("a save spread over frames that is stopped halfway loses nothing", function()
     files = {} Store.open(1) Memory.reset()
@@ -618,6 +651,62 @@ test("memory is the same after saving and loading", function()
     Memory.rememberVehicle({ key = "77", script = "Van", x = 800, y = 800 })
     eq(Memory.vehicles["77"].own, true) eq(Memory.holding({ "Axe" }, 800, 800)[1].record.x, 800, "cargo moved with the van")
     Memory.forgetVehicle("77") eq(#Memory.holding({ "Axe" }, 0, 0), 1)
+end)
+
+test("a save job that fails leaves what it had taken on still to be saved", function()
+    files = {} Store.open(1) Memory.reset()
+    Memory.observe(seen({ Axe = 1 }, 1), true)
+    local real = getFileReader
+    local step, result = Memory.saveJob()
+    getFileReader = function() error("disk gone") end
+    eq(pcall(function() while not step() do end end), false)
+    getFileReader = real
+    result.abandon() Memory.save() Memory.load() eq(Memory.total, 1)
+end)
+test("a catalogue with a bad row, or an empty one, does not hide what it listed", function()
+    local realPrint = print print = function() end
+    for _, text in ipairs({ "", '{"cell":5x}\n#end' }) do
+        files = {} Store.open(1) Memory.reset()
+        Memory.observe(seen({ Axe = 1 }, 1, { x = 650, y = 1300 }), true) Memory.save()
+        local dir = "KnoxAtlas/" .. Store.world .. "/"
+        files[dir .. "cells.txt"], files[dir .. "cells.new.txt"] = text, nil
+        Memory.load() eq(Memory.total, 1, text)
+    end
+    print = realPrint
+end)
+test("a new history that cannot be recorded is not begun", function()
+    isClient = function() return true end
+    local realPrint, realWriter = print, getFileWriter print = function() end
+    files = {} Store.open(500) Store.save("places", { { name = "old" } })
+    getFileWriter = function() return nil end
+    eq(Store.startOver(501), false) eq(Store.load("places")[1].name, "old")
+    Store.open(10) eq(Store.readOnly, true, "wiped, but it cannot be told next time")
+    getFileWriter, print = realWriter, realPrint
+    isClient = function() return false end Store.readOnly = false
+end)
+
+-- Work -------------------------------------------------------------------------------
+local Work = require "KnoxAtlas/Work"
+test("a job that replaces or cancels itself is neither finished nor run on", function()
+    local log, clock2 = {}, 0
+    getTimestampMs = function() clock2 = clock2 + 0.25 return clock2 end
+    local ran = 0
+    Work.now("a", function()
+        ran = ran + 1
+        if ran == 1 then Work.now("a", function() return true end, function() log[#log + 1] = "new" end) end
+        return false
+    end, function() log[#log + 1] = "old" end)
+    for _ = 1, 5 do Work.tick(3, 3) end
+    eq(ran, 1) eq(table.concat(log, ","), "new") eq(Work.busy(), false)
+end)
+test("a job that throws tells its owner and does not block the next", function()
+    local realPrint = print print = function() end
+    local told, after = false, false
+    Work.add("bad", function() error("boom") end, function() told = "done" end, function() told = "failed" end)
+    Work.add("good", function() return true end, function() after = true end)
+    for _ = 1, 5 do Work.tick(3, 3) end
+    print = realPrint getTimestampMs = nil
+    eq(told, "failed") eq(after, true)
 end)
 
 -- Search -----------------------------------------------------------------------------
@@ -693,6 +782,7 @@ end)
 test("streets and counts follow what has been discovered", function()
     index()
     local function run(text, known) return (Search.run(text, 0, 0, 20, { known = function(x) return known and x < 150 end, knownBuilding = function(b) return known and b.x < 100 end })) end
+    eq((Search.run("main st", 0, 0, 20, { known = function(x) return x > 60 and x < 110 end })[1] or {}).title, "Main St", "only a stretch between its ends discovered")
     eq(#run("island", true), 0) eq(run("main st", true)[1].title, "Main St") eq(#run("main st", false), 0)
     eq(run("hardware", true)[1].count, 1, "one of two discovered") eq(run("hardware", false)[1].count, 0)
 end)

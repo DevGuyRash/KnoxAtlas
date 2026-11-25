@@ -128,7 +128,7 @@ end
 local function itemView(sel)
     local x, y = Game.position()
     local w, rows = sel.where, {}
-    if not w then return { title = sel.title, sub = Items.categoryName(sel.group), rows = { { title = t("working") } }, script = sel.group.script } end
+    if not w then return { title = sel.title, sub = Items.categoryName(sel.group), rows = { { title = Select.waitText(sel) } }, script = sel.group.script } end
     if #w.seen > 0 then
         rows[#rows + 1] = { header = true, title = t("seenHeader") }
         for i = 1, math.min(#w.seen, 30) do
@@ -179,7 +179,7 @@ end
 local function roomsView(sel)
     local x, y = Game.position()
     local rows = {}
-    if not sel.list then return { title = sel.title, rows = { { title = t("working") } }, icon = sel.icon } end
+    if not sel.list then return { title = sel.title, rows = { { title = Select.waitText(sel) } }, icon = sel.icon } end
     for i = 1, #sel.list do
         local b = sel.list[i].building
         local progress = Memory.progress(b)
@@ -192,7 +192,8 @@ local function roomsView(sel)
     return { title = sel.title, sub = t("placesKnown", tostring(sel.total)), rows = rows, icon = sel.icon }
 end
 
-local function buildingRows(b, rows, contents)
+local function buildingRows(b, rows, sel)
+    local contents = sel.contents
     local records = Memory.inBuilding(b)
     local totals = {}
     for _, record in ipairs(records) do
@@ -211,7 +212,7 @@ local function buildingRows(b, rows, contents)
     if changed > 0 then rows[#rows + 1] = { title = t("changedHere", tostring(changed)), color = Theme.accent } end
     if not contents then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
-        rows[#rows + 1] = { title = t("working") }
+        rows[#rows + 1] = { title = Select.waitText(sel) }
     elseif #contents > 0 then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
         local used, n = {}, 0
@@ -236,7 +237,7 @@ local function targetView(sel)
         local state = Memory.building(b.id)
         local progress = Memory.progress(b)
         if progress then sub = sub .. "  -  " .. ((state.known or 0) > 0 and not state.done and Actions.searchedText(state) or t("progress_" .. progress)) end
-        buildingRows(b, rows, sel.contents)
+        buildingRows(b, rows, sel)
         -- The rule is per container; show the most hopeful one.
         for _, record in ipairs(Memory.inBuilding(b)) do
             local text, status = Actions.restockText(record)
@@ -298,12 +299,13 @@ local function tripView()
             if leg.pending then sub = t("working")
             elseif leg.direct then sub = sub .. "  -  " .. (WHY[leg.why] and t(WHY[leg.why]) or t("straightLine"))
             elseif #via > 0 then sub = sub .. "  -  " .. t("viaRoads", table.concat(via, ", ")) end
+            if leg.missing then sub = t("withoutChosen") .. "  -  " .. sub end
         end
-        rows[#rows + 1] = { title = stop.name, sub = sub or "", number = stop.done and "" or tostring(number), icon = stop.done and "map_checkmark" or nil, faded = stop.done, stop = stop,
+        rows[#rows + 1] = { title = stop.name, sub = sub or "", number = stop.done and "" or tostring(number), icon = stop.done and (stop.skipped and "map_x" or "map_checkmark") or nil, faded = stop.done, stop = stop,
             menu = placeMenu(target), run = function() Actions.centerOn(stop.x, stop.y) end }
     end
     for _, key in ipairs(Route.lostRoads()) do
-        rows[#rows + 1] = { title = t("roadLost", key.street or "?"), sub = t("roadLostHelp"), color = Theme.bad, icon = "map_exclamation", run = function() Actions.centerOn(key.x, key.y) end,
+        rows[#rows + 1] = { title = t("roadLost", Actions.roadName(key)), sub = t("roadLostHelp"), color = Theme.bad, icon = "map_exclamation", run = function() Actions.centerOn(key.x, key.y) end,
             menu = function(_, sx, sy, list) Menus.open(Actions.lostRoads(), { surface = "trip", focus = list }, sx, sy) end }
     end
     local total = (view and view.total) or Route.length or 0
