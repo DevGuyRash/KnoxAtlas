@@ -146,6 +146,7 @@ function SearchBox:show(text, job, began)
     self.shownFor = text
     local rows = {}
     if problem == "pattern" then rows[1] = { title = t("searchBad"), sub = job.detail or "" }
+    elseif problem == "slow" then rows[1] = { title = t("searchSlow") }
     elseif problem == "is" then rows[1] = { title = t("searchBadIs", job.detail) }
     elseif problem then rows[1] = { title = t("searchMoreLetters") }
     elseif #results == 0 then rows[1] = { title = t("searchNone"), sub = t("searchHelp") } end

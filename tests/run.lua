@@ -805,6 +805,15 @@ test("patterns are regular expressions, case ignored, classes kept apart", funct
     eq(titles("/CLAW\\shammer/")[1], "Claw Hammer") eq(#titles("/claw\\Shammer/"), 0)
     eq(#titles("/^(nails|hammer)$/"), 2) eq(titles("/sl.dge|xyz/")[1], "Sledgehammer") eq(#titles("/a{3}/"), 0) eq(#titles("/a$^/"), 0)
 end)
+test("a pattern too slow for some names gives no answer rather than half of one", function()
+    local Regex = require "KnoxAtlas/Regex"
+    eq(Regex.compile("\\b(\\w*\\w*){10}!"):matches(string.rep("abc def ", 8)), nil)
+    index()
+    local step = Items.builder(list({ item(string.rep("abc def ", 8), "Base.Long", "Tool"), item("Hammer", "Base.HammerX", "Tool") }))
+    while not step() do end
+    local rows, problem = Search.run("/\\b(\\w*\\w*){10}!/", 0, 0, 5)
+    eq(problem, "slow") eq(#rows, 0)
+end)
 test("a pattern built to explode is still quick", function()
     local Regex = require "KnoxAtlas/Regex"
     local began = os.clock()

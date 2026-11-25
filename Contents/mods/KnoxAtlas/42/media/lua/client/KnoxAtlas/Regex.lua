@@ -1,12 +1,13 @@
 -- Regular expressions that cannot hang. The pattern becomes a small machine and
 -- every possible position in it is followed at once, so time grows with text length
 -- times pattern length and never explodes. Sets of positions are remembered, so most
--- characters cost one table lookup. Matching ignores case.
+-- characters cost one table lookup. Matching ignores case. A pattern that would still
+-- take long on one text gives up on it (matches returns nil) rather than take the time.
 --
 -- Supported: literals  .  [abc] [^a-z]  \d \w \s \D \W \S  \b  ^ $  ( ) (?: )  |
 --            * + ? {m} {m,} {m,n}  and \ before any punctuation.
 -- Not supported (reported, never guessed): look-around, back-references.
-local Regex = { MAX_LENGTH = 120, MAX_PROGRAM = 400, MAX_WORK = 4000 }
+local Regex = { MAX_LENGTH = 120, MAX_PROGRAM = 400, MAX_WORK = 4000, BUDGET = 1500 }
 
 local function byteOf(c) return string.byte(c) end
 
@@ -231,9 +232,15 @@ local function word(code)
 end
 
 -- Adds an instruction and everything reachable from it without reading a character.
+-- `spend` counts the work; it is shared by everything done for one text.
+local spend = { left = 0 }
+local stack = {}
 local function follow(program, list, mark, stamp, start, pos, text, length)
-    local stack = { start }
+    spend.left = spend.left - 2
+    for i = #stack, 1, -1 do stack[i] = nil end
+    stack[1] = start
     while #stack > 0 do
+        spend.left = spend.left - 1
         local pc = stack[#stack]
         stack[#stack] = nil
         if mark[pc] ~= stamp then
@@ -250,7 +257,9 @@ local function follow(program, list, mark, stamp, start, pos, text, length)
                 local before = pos > 1 and string.byte(text, pos - 1) or nil
                 local after = pos <= length and string.byte(text, pos) or nil
                 if word(before) ~= word(after) then stack[#stack + 1] = pc + 1 end
-            elseif op == "match" then return true
+            elseif op == "match" then
+                for i = #stack, 1, -1 do stack[i] = nil end
+                return true
             else list[#list + 1] = pc end
         end
     end
@@ -260,12 +269,14 @@ end
 -- Is there a match anywhere in `text`, which must already be lower case?
 local function matches(self, text)
     local program, length = self.program, #text
+    spend.left = Regex.BUDGET
     local current, mark = {}, {}
     for pos = 1, length + 1 do
         -- A match may begin at any position.
         if follow(program, current, mark, pos, 1, pos, text, length) then return true end
         if pos > length then break end
         local code, nextList = string.byte(text, pos), {}
+        if spend.left < 0 then return nil end
         for i = 1, #current do
             local pc = current[i]
             local ins = program[pc]
@@ -289,6 +300,7 @@ local function settle(self, starts, first)
     while #stack > 0 do
         local pc = stack[#stack]
         stack[#stack] = nil
+        spend.left = spend.left - 1
         if not mark[pc] then
             mark[pc] = true
             local ins = program[pc]
@@ -330,6 +342,7 @@ end
 local function remembered(self, text)
     if text == "" then return matches(self, text) end
     local program = self.program
+    spend.left = Regex.BUDGET
     local state = self.begin
     if not state then
         state = settle(self, { 1 }, true)
@@ -349,6 +362,7 @@ local function remembered(self, text)
             end
             after = settle(self, starts, false)
             state.next[code] = after
+            if spend.left < 0 then return nil end
         end
         state = after
     end

@@ -247,5 +247,6 @@
   "UI_KnoxAtlas_startOverAsk": "Put away everything KnoxAtlas remembers about this world, including saved places and routes, and start over?",
   "UI_KnoxAtlas_withoutChosen": "without a road you chose",
   "UI_KnoxAtlas_loadFailed": "KnoxAtlas could not read what it remembers here. Nothing will be recorded. See its log.",
-  "UI_KnoxAtlas_readOnly": "KnoxAtlas cannot safely save here. Nothing new will be kept. See its log."
+  "UI_KnoxAtlas_readOnly": "KnoxAtlas cannot safely save here. Nothing new will be kept. See its log.",
+  "UI_KnoxAtlas_searchSlow": "That pattern takes too long to try on everything. Try a simpler one."
 }

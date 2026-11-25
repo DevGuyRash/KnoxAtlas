@@ -86,6 +86,9 @@ function Search.parse(text)
     return query
 end
 
+-- Thrown when a pattern is too slow to try on everything.
+local SLOW = "search:slow"
+
 -- Lower is better; nil is no match.
 local function wordScore(text, word)
     if text == word then return 0 end
@@ -148,7 +151,10 @@ function Search.score(query, text, memo)
         if ok then
             for _, need in ipairs(group.all) do
                 local s
-                if need.pattern then s = need.pattern:matches(text) and 2 or nil
+                if need.pattern then
+                    local hit = need.pattern:matches(text)
+                    if hit == nil then error(SLOW, 0) end
+                    s = hit and 2 or nil
                 else s = wordScore(text, need.word) or (memo and fuzzy(text, need.word, memo)) end
                 if not s then ok = false break end
                 total = total + s
@@ -415,7 +421,15 @@ function Search.job(text, x, y, limit, env)
             job.total = total()
             return true
         end
-        if fn() then phase = phase + 1 end
+        local ok, finished = pcall(fn)
+        if not ok then
+            if finished ~= SLOW then error(finished, 0) end
+            -- Better no answer than a partial one that looks complete.
+            for i = #rows, 1, -1 do rows[i] = nil end
+            job.problem, job.total = "slow", 0
+            return true
+        end
+        if finished then phase = phase + 1 end
         return false
     end
     return job
