@@ -1,0 +1,129 @@
+-- Turns actions into native context menus and logs the whole exchange: what the
+-- player pointed at, what was offered, what was left out and why, what was chosen.
+--
+-- An action is { id, label, icon?, when?, run?, children?, checked?, tip? } where
+--   when(ctx)      -> true, or false and a short reason
+--   label(ctx)     -> text (or a plain string)
+--   children(ctx)  -> list of actions for a submenu
+-- An entry whose submenu ends up empty is not shown at all.
+local Log = require "KnoxAtlas/Log"
+local Snap = require "KnoxAtlas/Snap"
+local Targets = require "KnoxAtlas/ui/Targets"
+local Theme = require "KnoxAtlas/ui/Theme"
+local Menus = { actions = {} }
+
+function Menus.define(action)
+    Menus.actions[#Menus.actions + 1] = action
+    return action
+end
+
+function Menus.describe(ctx)
+    local out = { surface = ctx.surface, target = Targets.summary(ctx.target), road = ctx.road and ctx.road.street.name, item = ctx.group and ctx.group.name,
+        x = ctx.x and math.floor(ctx.x), y = ctx.y and math.floor(ctx.y) }
+    if ctx.container then out.container = Snap.container(ctx.container, 12) end
+    if ctx.vehicle then out.vehicle = Snap.vehicle(ctx.vehicle) end
+    if ctx.record then out.remembered = { key = ctx.record.key, items = ctx.record.count, at = ctx.record.at, mine = ctx.record.mine, ignored = ctx.record.ignored } end
+    return out
+end
+
+local function text(v, ctx)
+    if type(v) == "function" then return v(ctx) end
+    return v
+end
+
+-- Runs an action as one traced interaction, from any surface.
+function Menus.run(action, ctx)
+    local trace = Log.begin(action.id, { ctx = Menus.describe(ctx), state = Snap.state() })
+    local ok, result, why = Log.guard("action:" .. action.id, action.run, ctx)
+    if not ok then return false end
+    local done = result ~= false
+    trace:finish(done, done and (type(result) == "string" and result or "done") or (why or "refused"), { after = { route = Snap.extra.route(), selection = Snap.extra.selection and Snap.extra.selection() } })
+    return done
+end
+
+local function allowed(action, ctx, report, path)
+    if not action.when then return true end
+    local ok, why = action.when(ctx)
+    if not ok then report.hidden[path] = why or "not relevant" end
+    return ok
+end
+
+local function fill(menu, actions, ctx, report, prefix)
+    local added = 0
+    for _, action in ipairs(actions) do
+        local path = prefix .. action.id
+        if allowed(action, ctx, report, path) then
+            local label = text(action.label, ctx)
+            local children = action.children and action.children(ctx)
+            local show = true
+            local sub, count = nil, 0
+            if children then
+                -- The submenu is filled first so an empty one never appears.
+                local visible, inner = {}, { hidden = {} }
+                for _, child in ipairs(children) do
+                    if allowed(child, ctx, inner, path .. "/" .. child.id) then visible[#visible + 1] = child end
+                end
+                show = #visible > 0
+                if show then for k, why in pairs(inner.hidden) do report.hidden[k] = why end
+                else report.hidden[path] = "nothing inside applies" end
+                children = visible
+            end
+            if show then
+                local option = menu:addOption(label, action, action.run and not children and Menus.run or nil, ctx)
+                if children then
+                    sub = ISContextMenu:getNew(menu)
+                    menu:addSubMenu(option, sub)
+                    count = fill(sub, children, ctx, report, path .. "/")
+                end
+                if action.icon then option.iconTexture = Theme.icon(text(action.icon, ctx)) end
+                if action.texture then option.iconTexture = text(action.texture, ctx) end
+                if action.checked then menu:setOptionChecked(option, action.checked(ctx) == true) end
+                if action.tip then
+                    local tip = text(action.tip, ctx)
+                    if tip then
+                        local box = ISToolTip:new()
+                        box:initialise()
+                        box:setVisible(false)
+                        box.description = tip
+                        option.toolTip = box
+                    end
+                end
+                if action.info then option.notAvailable = false option.onSelect = nil end
+                report.offered[#report.offered + 1] = children and (path .. " (" .. tostring(count) .. ")") or path
+                added = added + 1
+            end
+        end
+    end
+    return added
+end
+
+-- Adds actions to an existing native menu. Returns how many appeared.
+function Menus.fill(menu, actions, ctx)
+    local report = { offered = {}, hidden = {} }
+    local added = fill(menu, actions, ctx, report, "")
+    if added > 0 or ctx.surface == "map" then
+        Log.info("menu", { ctx = Menus.describe(ctx), offered = report.offered, hidden = report.hidden, player = Snap.player() })
+    else
+        Log.debug("menu", { ctx = Menus.describe(ctx), offered = {}, hidden = report.hidden })
+    end
+    return added
+end
+
+-- Opens a new menu at a screen position.
+-- With `above`, the menu ends at that position instead of starting there, so the
+-- last entry does not appear under a pointer that has just clicked a button.
+function Menus.open(actions, ctx, screenX, screenY, above)
+    local menu = ISContextMenu.get(0, screenX, screenY)
+    local added = Menus.fill(menu, actions, ctx)
+    if added == 0 then menu:setVisible(false) return false end
+    if above then menu:setSlideGoalY(screenY - menu:getHeight(), screenY - menu:getHeight()) end
+    local joypad = JoypadState.players[1]
+    if joypad and not wasMouseActiveMoreRecentlyThanJoypad() then
+        menu.origin = ctx.focus
+        menu.mouseOver = 1
+        setJoypadFocus(0, menu)
+    end
+    return true
+end
+
+return Menus
