@@ -50,6 +50,25 @@ function Util.uid()
     return tostring(now) .. "-" .. uids .. "-" .. r
 end
 
+-- Coordinates typed by the player: "10835, 10144", "10835 10144", "x:10835 y:10144",
+-- with an optional floor as a third number ("10835,10144,1" or "z:1"). Returns x, y and
+-- z (nil when not given), or nil when the text is anything else.
+function Util.parseCoords(text)
+    if type(text) ~= "string" then return nil end
+    local t = string.lower(text)
+    t = string.gsub(t, "[xyz]%s*[:=]", " ")
+    t = string.gsub(t, "[%(%)%[%],;]", " ")
+    -- Nothing but numbers and spaces may be left.
+    if string.find(t, "[^%d%s%-]") then return nil end
+    local n = {}
+    for v in string.gmatch(t, "%-?%d+") do n[#n + 1] = tonumber(v) end
+    if #n < 2 or #n > 3 then return nil end
+    local x, y, z = n[1], n[2], n[3]
+    if not Util.whole(x, 0, 100000) or not Util.whole(y, 0, 100000) then return nil end
+    if z ~= nil and not Util.whole(z, -32, 31) then return nil end
+    return x, y, z
+end
+
 -- Kahlua has no `next`.
 function Util.isEmpty(t)
     for _ in pairs(t) do return false end

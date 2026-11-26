@@ -599,7 +599,25 @@ local remindHere = { id = "remind", icon = "map_exclamation", label = function()
         return rows
     end }
 
-Actions.map = { pickedMenu, followAgain, remindHere, goHere, addStops, detour, stopMenu, approach, areaSoft, areaHard, areaRemove, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
+-- Where the cursor is, in the game's own coordinates, and going to any coordinates.
+local coordsHere = { id = "coordsHere", info = true, label = function(ctx) return t("coordsHere", tostring(math.floor(ctx.x)), tostring(math.floor(ctx.y))) end,
+    when = function(ctx) return ctx.x ~= nil, "no point" end }
+local coordsGo = { id = "coordsGo", icon = "map_target", label = function() return t("coordsAskMenu") end,
+    when = function(ctx) return ctx.surface == "map", "only on the map" end,
+    run = function(ctx)
+        local default = ctx.x and (tostring(math.floor(ctx.x)) .. ", " .. tostring(math.floor(ctx.y))) or ""
+        Ask.text("map.coords", t("coordsAsk"), default, function(text)
+            local x, y, z = Util.parseCoords(text)
+            if not x then Game.tell("coordsBad") return end
+            local target = Targets.coords(x, y, z)
+            Select.target(target)
+            Actions.centerOn(target.x, target.y)
+        end)
+        return "asked"
+    end }
+Actions.coordsGo = coordsGo
+
+Actions.map = { coordsHere, pickedMenu, followAgain, coordsGo, remindHere, goHere, addStops, detour, stopMenu, approach, areaSoft, areaHard, areaRemove, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
     when = function(ctx)
         if not ctx.target then return false, "no target" end
         if not Game.loaded then return false, "still loading" end

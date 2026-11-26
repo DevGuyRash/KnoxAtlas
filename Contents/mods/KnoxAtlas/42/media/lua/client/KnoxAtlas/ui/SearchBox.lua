@@ -315,15 +315,28 @@ function SearchBox:show(text, job, began)
     local results, problem, total = job.results, job.problem, job.total
     self.shownFor = text
     local rows = {}
-    if problem == "pattern" then rows[1] = { title = t("searchBad"), sub = job.detail or "" }
-    elseif problem == "slow" then rows[1] = { title = t("searchSlow") }
-    elseif problem == "field" then rows[1] = { title = t("searchBadField", job.detail or ""), sub = t("searchFields") }
-    elseif problem == "value" then rows[1] = { title = t("searchBadValue", job.detail or "") }
-    elseif problem == "syntax" then rows[1] = { title = t("searchBadSyntax", job.detail or "") }
-    elseif problem == "nothing" then rows[1] = { title = t("searchNothingCalled", job.detail or "") }
-    elseif problem == "broad" then rows[1] = { title = t("searchTooBroad", job.detail or "") }
-    elseif problem then rows[1] = { title = t("searchMoreLetters") }
-    elseif #results == 0 then rows[1] = { title = t("searchNone"), sub = t("searchHelp") } end
+    -- Coordinates typed in the field: the point itself, first, with the menu of any place.
+    local cx, cy, cz = Util.parseCoords(text)
+    if cx then
+        local target = Targets.coords(cx, cy, cz)
+        rows[#rows + 1] = { title = t("coordsGo", target.name), sub = t("coordsSub"), icon = "map_target",
+            run = function()
+                Select.target(target)
+                Actions.centerOn(target.x, target.y)
+                Log.step("coordinates shown", { x = cx, y = cy, z = cz })
+            end,
+            menu = function(_, sx, sy, list) Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy) end }
+        problem = nil
+    end
+    if problem == "pattern" then rows[#rows + 1] = { title = t("searchBad"), sub = job.detail or "" }
+    elseif problem == "slow" then rows[#rows + 1] = { title = t("searchSlow") }
+    elseif problem == "field" then rows[#rows + 1] = { title = t("searchBadField", job.detail or ""), sub = t("searchFields") }
+    elseif problem == "value" then rows[#rows + 1] = { title = t("searchBadValue", job.detail or "") }
+    elseif problem == "syntax" then rows[#rows + 1] = { title = t("searchBadSyntax", job.detail or "") }
+    elseif problem == "nothing" then rows[#rows + 1] = { title = t("searchNothingCalled", job.detail or "") }
+    elseif problem == "broad" then rows[#rows + 1] = { title = t("searchTooBroad", job.detail or "") }
+    elseif problem then rows[#rows + 1] = { title = t("searchMoreLetters") }
+    elseif #results == 0 and not cx then rows[#rows + 1] = { title = t("searchNone"), sub = t("searchHelp") } end
     self:showChips(job, text)
     self.shown = results
     for _, result in ipairs(results) do

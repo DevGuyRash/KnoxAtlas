@@ -2043,5 +2043,19 @@ test("revisit pairs at the real limit: more than three times over, all kept pair
     Revisit.reset()
 end)
 
+test("coordinates typed in any common way are read; anything else is not", function()
+    local function c(text) return { Util.parseCoords(text) } end
+    local r = c("10835, 10144") eq(r[1], 10835) eq(r[2], 10144) eq(r[3], nil)
+    r = c("10835 10144 1") eq(r[3], 1, "a third number is the floor")
+    r = c("x:10835 y:10144 z:-1") eq(r[1], 10835) eq(r[3], -1)
+    r = c("(10835,10144)") eq(r[2], 10144)
+    eq(Util.parseCoords("axe 2"), nil, "words are not coordinates")
+    eq(Util.parseCoords("10835"), nil, "one number is not a point")
+    eq(Util.parseCoords("10835, 10144, 1, 2"), nil)
+    eq(Util.parseCoords("10835.5, 10144"), nil, "squares are whole numbers")
+    eq(Util.parseCoords("200000, 1"), nil, "off any map")
+    eq(Util.parseCoords("10835, 10144, 99"), nil, "no such floor")
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
