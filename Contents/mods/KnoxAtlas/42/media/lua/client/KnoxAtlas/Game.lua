@@ -239,6 +239,7 @@ local function loader()
         if stage == 1 then
             Store.open(getGameTime():getWorldAgeHours())
             Options.loadWorld()
+            Game.checkManifest()
             stage = 1.5
         elseif stage == 1.5 then
             -- Saved places, a line a step.
@@ -440,6 +441,28 @@ function Game.packsJob(again)
         Game.saveSources()
         return true
     end
+end
+
+-- What the index was built from: the game's version, KnoxAtlas's, and the active mods in
+-- order. Compared with the last session's on load; what changed is logged and the player
+-- told once, since saved searches and remembered "could be here" may mean other things.
+function Game.manifest()
+    return { game = tostring(getCore():getVersion()), atlas = KnoxAtlas.version, mods = table.concat(KnoxAtlas.activeMods(), ";") }
+end
+
+function Game.checkManifest()
+    local now = Game.manifest()
+    local before = (Store.load("manifest") or {})[1]
+    local changed = {}
+    if before then
+        for _, k in ipairs({ "game", "atlas", "mods" }) do if before[k] ~= now[k] then changed[#changed + 1] = k end end
+    end
+    if #changed > 0 then
+        Log.info("manifest", { what = "changed since last session", changed = changed, before = before, now = now })
+        if before.game ~= now.game or before.mods ~= now.mods then Game.tell("indexChanged") end
+    end
+    if not before or #changed > 0 then Store.save("manifest", { now }) end
+    return changed
 end
 
 function Game.saveSources()
