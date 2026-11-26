@@ -80,7 +80,7 @@ local function placeChildren(ctx)
             Ask.text("place.rename", t("rename"), place.name, function(name) Places.change(place, "name", name) Select.target(Targets.saved(place)) end)
         end },
         { id = "note", label = t("placeNote"), run = function()
-            Ask.text("place.note", t("placeNote"), place.note or "", function(text) Places.change(place, "note", text) Select.refresh() end, true)
+            Ask.text("place.note", t("placeNote"), place.note or "", function(text) Places.change(place, "note", text) Select.target(Targets.saved(place)) end, true, 1000)
         end },
         { id = "tags", label = t("placeTags"), run = function()
             Ask.text("place.tags", t("placeTagsAsk"), table.concat(place.tags or {}, ", "), function(text)
@@ -511,6 +511,9 @@ Actions.picked = {
             end
             -- One write for all of them.
             if not Places.save() then Game.tell("saveFailed") end
+            local skipped = 0
+            for _, e in ipairs(Picked.list) do if e.kind ~= "saved" then skipped = skipped + 1 end end
+            if skipped > 0 then Game.tell("tagsOnlyPlaces", tostring(skipped)) end
             if full > 0 then Game.tell("tagsFull", tostring(full)) end
         end)
         return "asked for tags"

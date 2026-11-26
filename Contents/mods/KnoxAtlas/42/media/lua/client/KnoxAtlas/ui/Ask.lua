@@ -3,8 +3,8 @@
 local Log = require "KnoxAtlas/Log"
 local Ask = {}
 
--- `empty` allows an empty answer (clearing a note).
-function Ask.text(intent, title, default, fn, empty)
+-- `empty` allows an empty answer (clearing a note); `longest` limits what can be typed.
+function Ask.text(intent, title, default, fn, empty, longest)
     local trace = Log.begin(intent, { asked = title, default = default })
     Log.current = trace.parent -- other things may happen while it is open
     local w, h = 360, 150
@@ -21,6 +21,7 @@ function Ask.text(intent, title, default, fn, empty)
         end, 0)
     box.noEmpty = not empty
     box:initialise()
+    box.entry:setMaxTextLength(longest or 200)
     box:addToUIManager()
     box:setAlwaysOnTop(true)
     box.entry.onCommandEntered = function() if box.yes.enable then box:onClick(box.yes) end end

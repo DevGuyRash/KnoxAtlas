@@ -18,21 +18,23 @@ Places.colors = { { id = "white", 1, 1, 1 }, { id = "yellow", 1, 0.82, 0.25 }, {
 -- is wrong is dropped rather than the place.
 local function aPlace(row)
     if not coordinate(row.x) or not coordinate(row.y) or type(row.name) ~= "string" or row.name == "" then return nil end
-    row.name = string.sub(row.name, 1, LONGEST)
-    if type(row.id) ~= "number" then row.id = nil end
-    if type(row.z) ~= "number" or row.z < -32 or row.z > 32 then row.z = 0 end
-    if type(row.note) ~= "string" then row.note = nil else row.note = string.sub(row.note, 1, NOTE) end
-    if type(row.folder) ~= "string" or row.folder == "" then row.folder = nil else row.folder = string.sub(row.folder, 1, LONGEST) end
-    if type(row.tags) ~= "table" then row.tags = nil
-    else
-        local tags = {}
-        for _, tag in ipairs(row.tags) do if type(tag) == "string" and #tags < TAGS then tags[#tags + 1] = string.sub(tag, 1, LONGEST) end end
-        row.tags = #tags > 0 and tags or nil
+    -- Only the fields a saved place has; anything else in a file is left behind.
+    local p = { name = string.sub(row.name, 1, LONGEST), x = math.floor(row.x), y = math.floor(row.y) }
+    if type(row.id) == "number" then p.id = row.id end
+    p.z = (type(row.z) == "number" and row.z >= -32 and row.z <= 32) and math.floor(row.z) or 0
+    if type(row.note) == "string" and row.note ~= "" then p.note = string.sub(row.note, 1, NOTE) end
+    if type(row.folder) == "string" and row.folder ~= "" then p.folder = string.sub(row.folder, 1, LONGEST) end
+    if type(row.tags) == "table" then
+        local text = {}
+        for _, tag in ipairs(row.tags) do if type(tag) == "string" then text[#text + 1] = tag end end
+        local tags = Places.tagsFrom(table.concat(text, ","))
+        p.tags = #tags > 0 and tags or nil
     end
-    if row.hidden ~= true then row.hidden = nil end
-    if type(row.icon) ~= "string" then row.icon = "map_star" end
-    if type(row.color) ~= "string" then row.color = "yellow" end
-    return row
+    if row.hidden == true then p.hidden = true end
+    p.icon = Util.indexOf(Places.icons, row.icon) and row.icon or "map_star"
+    p.color = "yellow"
+    for _, c in ipairs(Places.colors) do if c.id == row.color then p.color = row.color end end
+    return p
 end
 Places.aPlace = aPlace
 
@@ -65,7 +67,7 @@ end
 
 function Places.setFolderShown(folder, shown)
     folder = string.sub(folder, 1, LONGEST)
-    Places.hiddenFolders[folder] = not shown or nil
+    if folder ~= "" then Places.hiddenFolders[folder] = not shown or nil end
     local rows = {}
     for name in pairs(Places.hiddenFolders) do rows[#rows + 1] = { folder = name } end
     Store.save("folders", rows)
@@ -79,6 +81,13 @@ function Places.aRoute(row)
     end
     for _, v in ipairs(row.vias or {}) do if type(v) ~= "table" or type(v.key) ~= "table" or not coordinate(v.key.x) or not coordinate(v.key.y) then return nil end end
     for _, k in ipairs(row.avoid or {}) do if type(k) ~= "table" or not coordinate(k.x) or not coordinate(k.y) then return nil end end
+    -- What a route needs to be used, from what it has.
+    if row.objective ~= "fast" and row.objective ~= "short" and row.objective ~= "quiet" then row.objective = "fast" end
+    row.avoidHighways = row.avoidHighways == true
+    local next = 1
+    for _, stop in ipairs(row.stops) do if stop.id >= next then next = stop.id + 1 end end
+    if type(row.nextId) ~= "number" or row.nextId < next then row.nextId = next end
+    row.vias, row.avoid = row.vias or {}, row.avoid or {}
     return row
 end
 
@@ -304,6 +313,12 @@ function Places.removeSearch(name) return drop(Places.searches, "searches", name
 
 function Places.save()
     Places.dirty = false
+    -- A folder that no longer has places is not kept hidden for a new one of that name.
+    local used = {}
+    for _, p in ipairs(Places.list) do if p.folder then used[p.folder] = true end end
+    local pruned = false
+    for folder in pairs(Places.hiddenFolders) do if not used[folder] then Places.hiddenFolders[folder] = nil pruned = true end end
+    if pruned then Places.setFolderShown("", true) end
     Store.save("ids", { { next = Places.nextId } })
     local ok = Store.save("places", Places.list)
     return Store.save("routes", Places.routes) and ok
