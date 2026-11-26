@@ -499,6 +499,7 @@ end
 -- target = { name, x, y, z, box = {x,y,x2,y2} or nil, building = id or nil }
 function Route.goTo(target)
     remember()
+    Route.keepDraft(Route.plan, "replaced")
     Route.plan = nil
     local stop = newStop(target)
     Route.plan.stops[1] = stop
@@ -513,7 +514,7 @@ local MOST_STOPS = 100
 function Route.addMany(targets, replace)
     if #targets == 0 then return 0 end
     remember()
-    if replace then Route.plan = nil end
+    if replace then Route.keepDraft(Route.plan, "replaced") Route.plan = nil end
     local plan = ensure()
     if replace then plan.active = false end
     local n = 0
@@ -620,6 +621,7 @@ function Route.setRule(stop, rule, value)
     elseif rule == "after" then s.after = value
     elseif rule == "z" then s.z = value
     elseif rule == "approach" then s.approach = value
+    elseif rule == "dwell" then s.dwell = value
     else table.remove(Route.undo) return false end
     changed("stop " .. rule)
     return true
@@ -672,7 +674,10 @@ function Route.setDone(stop, done, skipped)
     remember()
     Route.plan.stops[i].done = done or nil
     Route.plan.stops[i].skipped = done and skipped or nil
-    if not done then for _, v in ipairs(Route.plan.vias) do if v.stop == stop.id then v.passed = nil end end end
+    if not done then
+        for _, v in ipairs(Route.plan.vias) do if v.stop == stop.id then v.passed = nil end end
+        Route.plan.stops[i].withoutRoad = nil
+    end
     changed(done and (skipped and "stop skipped" or "stop done") or "stop reopened")
     return true
 end
@@ -972,6 +977,7 @@ end
 
 function Route.clear()
     remember()
+    Route.keepDraft(Route.plan, "cleared")
     Route.plan = nil
     changed("clear")
 end
@@ -983,6 +989,8 @@ end
 function Route.load(plan, how)
     remember()
     if Route.onLeave then Route.onLeave(Route.plan) end
+    -- A plan of its own (not a trip on a saved route) is kept to take back.
+    if Route.plan and not Route.plan.from then Route.keepDraft(Route.plan, "replaced") end
     Route.plan = copy(plan)
     Route.plan.trip = Route.newTrip()
     Route.plan.from = plan.rid
@@ -1093,6 +1101,34 @@ function Route.estimates(remaining, turns, speed)
     local steady = nil
     if speed and speed > 2 then steady = remaining / speed end
     return expected, steady
+end
+
+-- Planned minutes to stay at the stops not yet reached (a stop's "stay for" rule).
+function Route.dwellSeconds()
+    local sum = 0
+    for _, s in ipairs(Route.plan and Route.plan.stops or {}) do if not s.done and s.dwell then sum = sum + s.dwell * 60 end end
+    return sum
+end
+
+-- Plans let go of (replaced by another or cleared), the last few, newest first, to take
+-- back from the route menu: a plan is never lost by starting another.
+Route.DRAFTS = 5
+Route.drafts = {}
+function Route.keepDraft(plan, why)
+    if not plan or #plan.stops == 0 then return end
+    local d = copy(plan)
+    d.active, d.draftWhy = false, why
+    table.insert(Route.drafts, 1, d)
+    while #Route.drafts > Route.DRAFTS do table.remove(Route.drafts) end
+    Route.dirty = true
+end
+
+function Route.restoreDraft(i)
+    local d = Route.drafts[i]
+    if not d then return false end
+    table.remove(Route.drafts, i)
+    Route.load(d)
+    return true
 end
 
 -- Seconds to cover a distance at the pace learned from this player.

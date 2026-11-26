@@ -19,7 +19,8 @@ FilterMenu.KINDS = { "item", "place", "building", "container", "fixture", "stree
 -- a space), in quotes where the value holds anything else, so it is always one condition.
 local function term(field, v)
     v = string.gsub(string.lower(tostring(v)), '"', "")
-    if string.find(v, "[^%w%s%-%.']") or string.find(v, "_") then return field .. ':"' .. v .. '"' end
+    v = string.gsub(v, "%c", " ")
+    if v == "?" or string.find(v, "[^%w %-%.']") or string.find(v, "_") then return field .. ':"' .. v .. '"' end
     return field .. ":" .. string.gsub(v, "%s+", "_")
 end
 FilterMenu.term = term
@@ -31,11 +32,17 @@ local function numberWord(v)
     return nil
 end
 
--- A pattern typed by the player, with only its unescaped slashes escaped.
+-- A pattern typed by the player, with only its unescaped slashes escaped: a slash after an
+-- even number of backslashes (none, two, ...) is a delimiter and gets one more.
 local function pattern(v)
-    local out = string.gsub(v, "\\/", "\001")
-    out = string.gsub(out, "/", "\\/")
-    return (string.gsub(out, "\001", "\\/"))
+    local out, slashes = {}, 0
+    for i = 1, #v do
+        local c = string.sub(v, i, i)
+        if c == "/" and slashes % 2 == 0 then out[#out + 1] = "\\/"
+        else out[#out + 1] = c end
+        if c == "\\" then slashes = slashes + 1 else slashes = 0 end
+    end
+    return table.concat(out)
 end
 FilterMenu.pattern = pattern
 
@@ -108,12 +115,15 @@ function FilterMenu.add(tree, job, apply)
             r[#r + 1] = { id = field .. "Between", label = t("flt_between"), run = function()
                 Ask.text("filter." .. field, ask .. " " .. t("flt_betweenAsk"), "", function(v)
                     local n = {}
-                    for w in string.gmatch(string.lower(v), "%-?%d+%.?%d*%a*") do n[#n + 1] = w end
-                    if #n ~= 2 then Game.tell("filterBad") return end
-                    -- The smaller first, when both are in the same unit.
-                    local a, ua = string.match(n[1], "^(%-?%d+%.?%d*)(%a*)$")
-                    local b, ub = string.match(n[2], "^(%-?%d+%.?%d*)(%a*)$")
-                    if ua == ub and tonumber(a) > tonumber(b) then n[1], n[2] = n[2], n[1] end
+                    local low = string.lower(v)
+                    for w in string.gmatch(low, "%-?%d+%.?%d*%a*") do n[#n + 1] = w end
+                    -- Two numbers and nothing but "to", commas, dashes and spaces between.
+                    local rest = string.gsub(string.gsub(low, "%-?%d+%.?%d*%a*", " "), "to", " ")
+                    if #n ~= 2 or string.find(rest, "[^%s,%-]") then Game.tell("filterBad") return end
+                    -- The smaller first, compared in the field's own unit (2d is 48 hours).
+                    local lo, hi = Query.parse(field .. "=" .. n[1]), Query.parse(field .. "=" .. n[2])
+                    if not lo or not hi then Game.tell("filterBad") return end
+                    if lo.value > hi.value then n[1], n[2] = n[2], n[1] end
                     -- Kept together, so it is one chip and stays a range.
                     local out = Query.addGroup(tree, field .. ">=" .. n[1] .. " " .. field .. "<=" .. n[2])
                     if out then apply(out) else Game.tell("filterBad") end
@@ -156,6 +166,12 @@ function FilterMenu.add(tree, job, apply)
     end }
     rows[#rows + 1] = { id = "words", label = t("flt_words"), children = function()
         return {
+            typed("word", t("flt_word"), t("flt_wordAsk"), function(v)
+                -- One plain word if it can be written as one; else in quotes, as exact words.
+                local w = string.gsub(string.lower(v), "%s+", " ")
+                if string.match(w, "^[%w']+$") and w ~= "and" and w ~= "or" and w ~= "not" then return w end
+                return '"' .. string.gsub(v, '"', "") .. '"'
+            end),
             typed("exact", t("flt_exact"), t("flt_exactAsk"), function(v) return '"' .. string.gsub(v, '"', "") .. '"' end),
             typed("leaveOut", t("flt_leaveOut"), t("flt_leaveOutAsk"), function(v) return 'NOT "' .. string.gsub(v, '"', "") .. '"' end),
             typed("pattern", t("flt_pattern"), t("flt_patternAsk"), function(v) return "/" .. pattern(v) .. "/" end),

@@ -271,6 +271,11 @@ local function loader()
             Route.objective, Route.avoidHighways = prefs.objective or "fast", prefs.avoidHighways or false
             Options.hud = prefs.hud
             Route.plan, Route.undo, Route.dirty = nil, {}, false
+            -- Recent plans, each checked like a saved route.
+            Route.drafts = {}
+            for _, d in ipairs(type(prefs.drafts) == "table" and prefs.drafts or {}) do
+                if type(d) == "table" and Places.aRoute(d) and #Route.drafts < Route.DRAFTS then Route.drafts[#Route.drafts + 1] = d end
+            end
             if type(prefs.plan) == "table" and Places.aRoute(prefs.plan) and #prefs.plan.stops > 0 then
                 Route.plan = prefs.plan
                 Route.plan.vias, Route.plan.avoid = Route.plan.vias or {}, Route.plan.avoid or {}
@@ -314,7 +319,7 @@ end
 
 local function savePrefs()
     if not (Route.dirty or Route.paceDirty) then return end
-    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan } })
+    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan, drafts = Route.drafts } })
     if ok then Route.dirty, Route.paceDirty = false, false end
 end
 
@@ -473,6 +478,17 @@ function Game.checkManifest()
     return changed
 end
 
+-- Forgets what is kept of a source: its copy emptied, its choices dropped.
+function Game.forgetSource(id)
+    local Packs = require "KnoxAtlas/Packs"
+    local ok = Store.save("pack-" .. id, {})
+    Packs.forget(id)
+    local step = Packs.reindexJob()
+    Work.now("packsIndex", step)
+    Log.info("packs", { what = "forgotten", provider = id, ok = ok })
+    return Game.saveSources() and ok
+end
+
 function Game.saveSources()
     local Packs = require "KnoxAtlas/Packs"
     return Store.save("sources", Packs.settingsRows())
@@ -549,7 +565,7 @@ function Game.tick()
     if not player then return end
     if now - fast >= 250 then
         fast = now
-        Log.guard("trip", Trip.update, player:getX(), player:getY())
+        Log.guard("trip", Trip.update, player:getX(), player:getY(), player:getZ())
         Log.guard("speed", Game.sampleSpeed, player, now)
         Log.guard("legs", Game.timeLegs, player, now)
         -- The minimap follows speed even with the world map closed.

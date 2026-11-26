@@ -2081,7 +2081,11 @@ test("every choice in the + Filter menu adds a filter the search reads", functio
     UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
     getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
     getText = getText or function(k) return k end
+    -- Loading the menu loads Game, which sets the game's own Route.env and Trip.env; the
+    -- tests' ones are put back.
+    local routeEnv, tripEnv = Route.env, Trip.env
     local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    Route.env, Trip.env = routeEnv, tripEnv
     local tree = Query.parse("axe")
     local job = { facets = { cat = { tool = 3, weapon = 1 }, mod = { base = 4 } }, labels = { tool = "Tools" } }
     local applied, current = {}, nil
@@ -2132,6 +2136,89 @@ test("menu values are one condition each, whatever they hold; a second kind wide
     eq(Query.print(Query.toggle(Query.parse("axe kind:item"), "kind", "place")), "axe kind:item,place")
     local t2 = Query.parse("axe NOT \"baseball bat\"")
     eq(t2 ~= nil, true) eq(Query.print(t2), 'axe NOT "baseball bat"', "a phrase is left out whole")
+end)
+
+-- Remaining features, batch 2 ---------------------------------------------------------------
+test("a stop on a floor is reached only on that floor; reaching it without its chosen road is said", function()
+    town2() px, py = 100, 10
+    local stop = Route.goTo({ name = "Upstairs", x = 300, y = 10, z = 2 })
+    Trip.update(300, 10, 0)
+    eq(Route.plan.stops[1].done, nil, "the right spot on the wrong floor is not arrival")
+    Trip.update(300, 10, 2)
+    eq(Route.plan.stops[1].done, true)
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.start()
+    Trip.update(300, 10, nil)
+    eq(Route.plan.stops[1].done, true) eq(Route.plan.stops[1].withoutRoad, true, "Main St was never driven")
+end)
+test("planned stays add to the time, and are checked when saved", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 }) Route.addStop({ name = "B", x = 200, y = 100 }, "last")
+    Route.setRule(stopNamed("A"), "dwell", 15) Route.setRule(stopNamed("B"), "dwell", 30)
+    eq(Route.dwellSeconds(), 45 * 60)
+    Route.setDone(stopNamed("A"), true)
+    eq(Route.dwellSeconds(), 30 * 60, "stays at stops reached are over")
+    eq(Places.aRoute({ stops = { { id = 1, name = "A", x = 1, y = 1, dwell = 0 } } }), nil, "a stay of nothing is not a stay")
+end)
+test("a plan replaced or cleared can be taken back from recent plans", function()
+    town2() px, py = 0, 100
+    Route.clear()
+    Route.drafts = {}
+    Route.goTo({ name = "First", x = 100, y = 100 })
+    Route.goTo({ name = "Second", x = 200, y = 100 })
+    eq(#Route.drafts, 1) eq(Route.drafts[1].stops[1].name, "First")
+    Route.clear()
+    eq(#Route.drafts, 2) eq(Route.drafts[1].stops[1].name, "Second", "newest first")
+    eq(Route.restoreDraft(2), true) eq(Route.plan.stops[1].name, "First")
+    for k = 1, 10 do Route.goTo({ name = "p" .. k, x = k, y = 1 }) end
+    eq(#Route.drafts, Route.DRAFTS, "only the last few")
+end)
+test("revisit forecasts are scored in fifths, with what was found in each", function()
+    Revisit.reset()
+    local key = "g|sp|kitchen|2"
+    for i = 1, 40 do Revisit.observe(key, "b" .. i, i * 24, i % 4 ~= 0) end
+    local r = Revisit.reliability(key)
+    eq(r.n, 40) eq(#r.bins > 0, true)
+    local total = 0
+    for _, b in ipairs(r.bins) do total = total + b.n eq(b.forecast >= b.from and b.forecast <= b.to, true, "each forecast falls in its fifth") end
+    eq(total, 40, "every outcome is in one fifth")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.reliability(key).n, 40, "kept")
+    Revisit.reset()
+end)
+test("floor is a field: a saved place on a floor is found by it", function()
+    files = {} Store.open(1) Places.load()
+    Places.add("Attic", 5, 5, 2, "map_star") Places.add("Porch", 6, 6, 0, "map_star")
+    local rows = Search.run("kind:saved floor=2", 0, 0, 10, {}) eq(#rows, 1) eq(rows[1].title, "Attic")
+    rows = Search.run("kind:saved floor<1", 0, 0, 10, {}) eq(#rows, 1) eq(rows[1].title, "Porch")
+end)
+test("forgetting a source drops it and the choices about it", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1), '{"id":"1","name":"A","x":1,"y":1}', '{"end":1}' } }, {}, { { id = "alpha" } })
+    Packs.prefer("alpha", "name")
+    Packs.forget("alpha")
+    eq(Packs.providers.alpha, nil) eq(#Packs.list, 0) eq(#Packs.settings.first.name, 0) eq(#(Packs.known or {}), 0)
+    Packs.reset()
+end)
+
+test("second review: values, patterns and numbers read back exactly as they were built", function()
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local function back(text) local t1 = Query.parse(text) return t1 and Query.print(Query.parse(Query.print(t1))) end
+    local q = Query.parse(FilterMenu.term("name", "?"))
+    eq(q.op, "has", "a value of ? is a value, not 'unknown'") eq(Query.parse(Query.print(q)).op, "has")
+    eq(Query.parse(Query.print(Query.parse(FilterMenu.term("name", ":foo")))).values[1], ":foo")
+    eq(Query.parse("weight:,,"), nil, "an empty list is unfinished, not an error")
+    eq(Query.parse("/" .. FilterMenu.pattern([[a\\/,b]]) .. "/").op, "regex", "two backslashes then a slash: the slash is escaped")
+    eq(Query.parse("/" .. FilterMenu.pattern([[a\/b]]) .. "/").op, "regex")
+    local tiny = Query.parse("weight=0.00000000001")
+    eq(tiny ~= nil, true) eq(Query.parse(Query.print(tiny)).value, tiny.value, "a tiny number reads back the same")
+    local big = Query.parse("count=123456789012345678901")
+    eq(Query.parse(Query.print(big)).value, big.value, "and a huge one")
+    eq(back('name:a,"b"'), 'name:a,b', "a quoted value in a list stands for itself")
+    local g = Query.addGroup(Query.parse(""), "weight>=1 weight<=5")
+    eq(#Query.parts(g), 1, "a range added to an empty search is one chip")
+    eq(Util.parseCoords("10835,10144][1"), nil, "stray brackets")
+    local r = { Util.parseCoords("(10835, 10144)") } eq(r[1], 10835, "one pair around the whole is fine")
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

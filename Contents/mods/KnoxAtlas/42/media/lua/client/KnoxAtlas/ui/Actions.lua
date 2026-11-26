@@ -260,6 +260,13 @@ local function stopChildren(ctx)
         end },
         { id = "recalc", label = t("stopRecalc"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, false) end },
         { id = "recalcOn", label = t("stopRecalcOn"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, true) end },
+        { id = "dwell", label = t("stopDwell"), children = function()
+            local rows = { { id = "none", label = t("stopDwellNone"), checked = function() return not stop.dwell end, run = function() return Route.setRule(stop, "dwell", nil) end } }
+            for _, m in ipairs({ 5, 15, 30, 60 }) do
+                rows[#rows + 1] = { id = "m" .. m, label = t("stopDwellMinutes", tostring(m)), checked = function() return stop.dwell == m end, run = function() return Route.setRule(stop, "dwell", m) end }
+            end
+            return rows
+        end },
         { id = "approachClear", label = t("stopApproachClear"), when = function() return stop.approach ~= nil, "no other place set" end,
             run = function() return Route.setRule(stop, "approach", nil) end },
         { id = "remove", label = t("stopRemove"), run = function() return Route.removeStop(stop) end },
@@ -335,7 +342,10 @@ local approach = { id = "approach", icon = "map_steeringwheel", label = function
         local rows = {}
         for _, stop in ipairs(Route.pending()) do
             rows[#rows + 1] = { id = "for" .. stop.id, label = stop.name, run = function()
-                return Route.setRule(stop, "approach", { x = math.floor(ctx.target.x), y = math.floor(ctx.target.y) })
+                -- What it does to the route is shown first, like other changes to it.
+                return Actions.preview(t("stopApproach") .. " " .. stop.name, function()
+                    return Route.setRule(stop, "approach", { x = math.floor(ctx.target.x), y = math.floor(ctx.target.y) })
+                end)
             end }
         end
         return rows
@@ -447,6 +457,18 @@ Actions.routeChildren = function()
             run = function() Trip.follow = Trip.follow == false return Trip.follow end },
         { id = "zoom", label = t("routeZoom"), checked = function() return Trip.zoomWithSpeed ~= false end,
             run = function() Trip.zoomWithSpeed = Trip.zoomWithSpeed == false return Trip.zoomWithSpeed end },
+        { id = "drafts", label = t("routeDrafts"), when = function() return #Route.drafts > 0, "no recent plans" end, children = function()
+            local rows = {}
+            for i, d in ipairs(Route.drafts) do
+                local first = d.stops[1] and d.stops[1].name or "?"
+                rows[#rows + 1] = { id = "draft" .. i, label = t("routeDraft", first, tostring(#d.stops)), run = function()
+                    local ok = Route.restoreDraft(i)
+                    if ok and Actions.showTrip then Actions.showTrip() end
+                    return ok
+                end }
+            end
+            return rows
+        end },
         { id = "undo", label = t("undo"), when = function() return #Route.undo > 0, "nothing to undo" end, run = function() return Route.undoLast() end },
         { id = "redo", label = t("redo"), when = function() return #Route.redo > 0, "nothing to redo" end, run = function() return Route.redoLast() end },
         { id = "save", label = t("routeSave"), when = function() return Route.exists(), "no route" end, run = function()
@@ -706,6 +728,9 @@ function Actions.revisitText(record)
     local a = Revisit.advice(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
     local text = t(a.text, tostring(a.n))
     if a.p then text = text .. "  -  " .. t("revisitPercent", tostring(a.p)) end
+    -- How the forecasts have done so far, so a number can be judged.
+    local r = Revisit.reliability(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
+    if r then text = text .. "  -  " .. t("revisitScore", tostring(r.n), string.format("%.2f", r.brier), string.format("%.2f", r.base)) end
     return text
 end
 
@@ -923,6 +948,13 @@ function Actions.sourceMenu(id)
             when = function() return Packs.usable(id), "not in use" end,
             run = function() Packs.prefer(id, field) return changed(field) end }
     end
+    rows[#rows + 1] = { id = "forget", label = t("source_forget"), when = function() return p.state ~= "ok" or p.from == "cache", "its pack is in use" end,
+        run = function()
+            Ask.confirm("source.forget", t("source_forgetAsk", (m and m.name) or id), function()
+                if not Game.forgetSource(id) then Game.tell("saveFailed") end
+            end)
+            return "asked"
+        end }
     rows[#rows + 1] = { id = "reload", label = t("source_reload"), when = function() return Game.loaded and not Work.busy("packs"), "busy" end,
         run = function() return Game.reloadPacks() and "reading" end }
     return rows

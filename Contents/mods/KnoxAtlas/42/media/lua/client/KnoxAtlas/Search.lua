@@ -361,10 +361,12 @@ function Search.job(text, x, y, limit, env)
                             v = Packs.view(id, at)
                             local more = {}
                             for _, name in ipairs(v.names) do if name ~= string.lower(v.name) then more[#more + 1] = { name, "explanation" } end end
-                            record = otherRecord("listed", string.lower(v.name), { cat = v.cat, source = Search.lowerAll(v.sources) }, nil, not v.cat and { cat = true } or nil, more)
+                            -- No category or floor given is not known, not "none".
+                            record = otherRecord("listed", string.lower(v.name), { cat = v.cat, source = Search.lowerAll(v.sources), floor = v.z }, nil, { cat = not v.cat or nil, floor = v.z == nil or nil }, more)
                         else
                             -- No category given is not known, not "none".
-                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) } }, nil, not c.cat[at] and { cat = true } or nil)
+                            local z = c.z[at] ~= false and c.z[at] or nil
+                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) }, floor = z }, nil, { cat = not c.cat[at] or nil, floor = z == nil or nil })
                         end
                         local px, py = v and v.x or c.x[at], v and v.y or c.y[at]
                         if env.along and fields.along then
@@ -416,7 +418,7 @@ function Search.job(text, x, y, limit, env)
                 local tags = {}
                 for i, tag in ipairs(place.tags or {}) do tags[i] = tag end
                 near("saved", -0.8, place.name, { title = place.name, place = place, x = place.x, y = place.y },
-                    { tag = place.tags and tags or nil, folder = place.folder and string.lower(place.folder) or nil },
+                    { tag = place.tags and tags or nil, folder = place.folder and string.lower(place.folder) or nil, floor = place.z },
                     place.note and { { string.lower(place.note), "note" } } or nil)
             end)
             add("route", Places.routes, function(route) near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops, tag = route.tags }) end)

@@ -30,6 +30,8 @@ Query.FIELDS = {
     -- Metres from the line of the route still to drive: a distance on the map, not the
     -- extra driving a stop there would take (the place's menu works that out).
     along = { number = true },
+    -- The floor, where a place has one (0 the ground, below ground negative).
+    floor = { number = true },
 }
 
 local SCOPES = { building = true, container = true }
@@ -83,6 +85,10 @@ end
 
 -- Turns "2d", "36h" or "1.5" into a number in the field's unit.
 local function number(field, text)
+    if type(text) ~= "string" then return nil end
+    -- Written with an exponent (1e-11), as the printer does for numbers too small or big.
+    local exp = string.match(text, "^%-?%d+%.?%d*[eE][%-+]?%d+$")
+    if exp then return tonumber(exp) end
     local value, unit = string.match(text, "^(%-?%d+%.?%d*)(%a*)$")
     value = tonumber(value)
     if not value then return nil end
@@ -121,7 +127,12 @@ local function fieldTerm(word)
             if quoted == "" then return nil, "unfinished" end
             values[1] = quoted
         else
-            for v in string.gmatch(rest, "[^,]+") do values[#values + 1] = (string.gsub(v, "_", " ")) end
+            for v in string.gmatch(rest, "[^,]+") do
+                -- A value in quotes inside a list stands for itself.
+                local q = string.match(v, '^"(.*)"$')
+                values[#values + 1] = q or (string.gsub(v, "_", " "))
+            end
+            if #values == 0 then return nil, "unfinished" end
         end
         if spec.values then
             for _, v in ipairs(values) do
@@ -295,15 +306,20 @@ local function word(w)
     return w
 end
 
--- Enough decimals that a number reads back as it was.
+-- Enough digits that a number reads back exactly as it was.
 local function numberText(n)
-    if n == math.floor(n) then return string.format("%d", n) end
-    return (string.gsub(string.gsub(string.format("%.10f", n), "0+$", ""), "%.$", ""))
+    if n == math.floor(n) and math.abs(n) < 1e15 then return string.format("%d", n) end
+    local short = (string.gsub(string.gsub(string.format("%.10f", n), "0+$", ""), "%.$", ""))
+    if tonumber(short) == n then return short end
+    return string.format("%.17g", n)
 end
 
 -- A value of field:value that cannot be written plainly (a space other than as "_",
 -- brackets, commas, bars, an underscore of its own) is written in quotes.
-local function plainValue(v) return not string.find(v, '[_%(%),|"]') end
+local function plainValue(v)
+    if v == "?" or v == "" then return false end
+    return not string.find(v, '[_%(%),|":<>=%c]') and not string.find(v, "[\t\r\n]")
+end
 
 local function show(node, parent)
     local op = node.op
@@ -359,6 +375,8 @@ end
 
 local function wrap(list)
     if #list == 0 then return { op = "and", list = {} } end
+    -- A group alone stays a group (one chip), not its parts.
+    if #list == 1 and list[1].op == "and" then return { op = "and", list = { list[1] } } end
     if #list == 1 then return list[1] end
     return { op = "and", list = list }
 end

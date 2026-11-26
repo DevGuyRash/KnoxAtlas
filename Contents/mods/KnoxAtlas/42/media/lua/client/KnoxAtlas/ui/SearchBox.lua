@@ -349,11 +349,16 @@ function SearchBox:show(text, job, began)
         local target = Targets.coords(cx, cy, cz)
         rows[#rows + 1] = { title = t("coordsShow", target.name), sub = t("coordsSub"), icon = "map_target", coords = true,
             run = function()
+                -- Only while the field still says these coordinates.
+                if self.entry:getInternalText() ~= text then return end
                 Select.target(target)
                 Actions.centerOn(target.x, target.y)
                 Log.step("coordinates shown", { x = cx, y = cy, z = cz })
             end,
-            menu = function(_, sx, sy, list) Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy) end }
+            menu = function(_, sx, sy, list)
+                if self.entry:getInternalText() ~= text then return end
+                Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
+            end }
         problem = nil
     end
     if problem == "pattern" then rows[#rows + 1] = { title = t("searchBad"), sub = job.detail or "" }

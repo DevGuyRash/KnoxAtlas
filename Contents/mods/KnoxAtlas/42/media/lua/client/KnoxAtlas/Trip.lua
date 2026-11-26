@@ -62,7 +62,10 @@ local function inBox(box, x, y, pad)
     return box and x >= box[1] - pad and x <= box[3] + pad and y >= box[2] - pad and y <= box[4] + pad
 end
 
-local function arrived(stop, x, y)
+-- Reaching a stop: close enough, and on its floor when the stop has one (a flat map
+-- cannot tell the roof from the cellar). `z` nil is a floor not known: not held against it.
+local function arrived(stop, x, y, z)
+    if stop.z and stop.z ~= 0 and z and math.floor(z) ~= stop.z then return false end
     local radius = Trip.env.arrive()
     if inBox(stop.box, x, y, math.min(radius, 6)) then return true end
     return Util.dist(stop.x, stop.y, x, y) <= radius
@@ -103,14 +106,20 @@ local function currentStreet(leg)
 end
 
 -- Called a few times a second. Returns the view the HUD draws, or nil.
-function Trip.update(x, y)
+function Trip.update(x, y, z)
     if not (Route.plan and Route.plan.active) then Trip.view = nil return nil end
     local stop = Route.nextStop()
     if not stop then Trip.view = nil return nil end
     local now = Trip.env.now()
-    if arrived(stop, x, y) then
-        local trace = Log.begin("trip.arrive", { stop = stop.name, at = { math.floor(x), math.floor(y) } })
-        Route.plan.stops[Route.indexOf(stop)].done = true
+    if arrived(stop, x, y, z) then
+        local trace = Log.begin("trip.arrive", { stop = stop.name, at = { math.floor(x), math.floor(y), z } })
+        local reached = Route.plan.stops[Route.indexOf(stop)]
+        reached.done = true
+        -- Getting there is not driving the road chosen for it: said, not passed over.
+        for _, v in ipairs(Route.plan.vias) do
+            if v.stop == stop.id and not v.passed and not v.lost then reached.withoutRoad = true end
+        end
+        if reached.withoutRoad then Log.step("reached without the chosen road", { stop = stop.name }) end
         local following = Route.nextStop()
         if not following then Route.plan.active = false end
         Route.dirty = true

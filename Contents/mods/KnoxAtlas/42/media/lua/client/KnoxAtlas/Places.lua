@@ -94,6 +94,8 @@ function Places.aRoute(row)
         if stop.after ~= nil and type(stop.after) ~= "number" then return nil end
         if stop.z ~= nil and (type(stop.z) ~= "number" or stop.z ~= math.floor(stop.z) or stop.z < -32 or stop.z > 31) then return nil end
         if stop.approach ~= nil and (type(stop.approach) ~= "table" or not coordinate(stop.approach.x) or not coordinate(stop.approach.y)) then return nil end
+        if stop.dwell ~= nil and not Util.whole(stop.dwell, 1, 1440) then return nil end
+        if stop.withoutRoad ~= nil and type(stop.withoutRoad) ~= "boolean" then return nil end
     end
     -- Unique ids, and rules that point at a stop that is there and could be kept.
     if not require("KnoxAtlas/Order").valid(row.stops) then return nil end
