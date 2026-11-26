@@ -704,7 +704,8 @@ end
 -- up a frame), working on the list it is given and never on Route.plan itself. The
 -- result `out` gets { order, before, after } when a shorter order was found, or `why`:
 -- "same" (none shorter), "after" (no order keeps the rules), "few" (too few to order).
-Route.ORDER_PAIRS = 400 -- pair comparisons in one step of the 2-opt passes
+Route.ORDER_PAIRS = 200 -- pair comparisons in one step of the 2-opt passes
+Route.ORDER_SLOTS = 4 -- stops placed in one step of the nearest-first order
 function Route.orderJob(stops, here)
     local out = {}
     local done, rest = {}, {}
@@ -758,7 +759,7 @@ function Route.orderJob(stops, here)
         if phase == "near" then
             -- The nearest stop whose stop to come after is already in the order; a few
             -- slots a step.
-            for _ = 1, 8 do
+            for _ = 1, Route.ORDER_SLOTS do
                 if slot > n then break end
                 if fixed[slot] then order[slot] = fixed[slot]
                 else

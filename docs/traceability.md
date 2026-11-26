@@ -2,7 +2,7 @@
 
 Every requirement in PRD section 21, its status in this build, and the evidence. Written by `tools/trace.py`; `tools/check.py` fails when a requirement has no entry. Statuses: met (built, unit tests and an in-game check), partly (built in part or without all the evidence asked for), not built, blocked (with the reason), changed (by the user's choice in docs/approved-scope.md). Blocked, changed and not built are never counted as met.
 
-Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
+Totals: 28 met, 81 partly, 0 not built, 1 blocked, 4 changed, of 114.
 
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
@@ -58,7 +58,7 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | NAV-05 | Risk evidence limits | partly | Quiet route reads danger where it can and treats unknown as half; no sighting evidence. |
 | NAV-06 | Multiple stops | met | Locks, order rules, optional stops, skip, way back, resume; unit tests; checked in the game (single player, lab). |
 | NAV-07 | Drag and equivalent reorder | partly | Drag and menu reorder with undo; keyboard and controller reorder not checked. |
-| NAV-08 | Order optimization | partly | Best order is a labelled heuristic with a preview; runs in one call (about 25 ms for 100 stops). |
+| NAV-08 | Order optimization | met | Best order is a labelled heuristic (nearest first, then 2-opt), worked out in steps and previewed before anything changes; dropped if the route changed meanwhile; unit tests; checked in the game (single player, lab) (100 stops: 126 steps, none over 1 ms, 14.6 km to 2.7 km). Not claimed optimal. |
 | NAV-09 | Approach and floor handling | partly | Approach points for vehicles; floors kept on stops; a stop on another floor is reached only on that floor (unit tests); not checked on stairs in the game. |
 | NAV-10 | Navigation surfaces | partly | Route on the full map and minimap; checked in the game (single player, lab). |
 | NAV-11 | Vehicle-relative guidance | partly | Maneuvers, follow/browse, zoom with speed; no heading-up (the map has no rotation for mods); not checked in a real drive this session. |
@@ -105,7 +105,7 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | SYS-01 | Explicit module boundaries | partly | Modules per concern (docs/developing.md); no enforced boundaries. |
 | SYS-02 | Budgeted scheduling | met | Work queue with frame budgets; pack steps measured at about half a millisecond in plain Lua 5.1. |
 | SYS-03 | No full-world tick scans | partly | No full-world scans per tick; not audited end to end. |
-| SYS-04 | Big-O correctness | partly | Hot paths bounded; best order is O(n^2) in one call. |
+| SYS-04 | Big-O correctness | partly | Hot paths bounded; best order is O(n^2) but spread over steps; not audited end to end. |
 | SYS-05 | Measured performance | partly | Measured with the mod's per-hook log (1 ms resolution) in single player and on a dedicated-server client: in steady play every hook and the tick stay at 1 to 2 ms per call. Each loader stage timed warm in the game (places, journal, revisits, travel, memory, packs): worst step 1 to 2 ms. On a cold load the logged worst frames vary from run to run (loader 14 to 138 ms, loot index 15 to 19 ms, the engine's street-file read up to 93 ms in one call) and could not be pinned on a step of KnoxAtlas when timed warm. No paired benchmarks, allocation or disk measures. |
 | SYS-06 | Bounded learning/storage | partly | Memory, journal, statistics and packs are capped; unit tests. |
 | SYS-07 | Crash-safe migrations | partly | Two copies, damaged files set aside, refuse to write over history that failed to load; unit tests; no downgrade test. |
