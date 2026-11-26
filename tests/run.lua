@@ -2260,5 +2260,68 @@ test("third review: quoted lists stay one filter; ranges read dashes; ranges and
     eq(Query.replace(Query.parse("axe saw"), 1, "ALL_OF(a, b) WITHIN building"), nil, "ALL_OF cannot replace one part")
 end)
 
+test("best order is worked out in steps and previewed only if the route did not change", function()
+    Route.clear()
+    px, py = 0, 0
+    -- On a line east of the player, listed out of order: the shortest order is by distance.
+    local xs = { 50, 10, 90, 30, 70, 20, 80, 40, 60, 100 }
+    local stops = {}
+    for k, x in ipairs(xs) do stops[k] = { name = "s" .. x, x = x, y = 0 } end
+    Route.addMany(stops, true)
+    local step, out = Route.orderJob(Route.plan.stops, { x = 0, y = 0 })
+    local steps = 1
+    while not step() do steps = steps + 1 end
+    local got = {}
+    for k, s in ipairs(out.order) do got[k] = s.name end
+    eq(table.concat(got, ","), "s10,s20,s30,s40,s50,s60,s70,s80,s90,s100")
+    eq(out.after, 100, "100 m out along the line") eq(steps > 1, true, "more than one step")
+    -- 100 stops: no step compares more pairs than allowed.
+    local many = {}
+    for k = 1, 100 do many[k] = { name = "m" .. k, x = (k * 37) % 101, y = (k * 53) % 97 } end
+    Route.addMany(many, true)
+    local calls, most, count = 0, 0, 0
+    local real = math.sqrt
+    math.sqrt = function(v) count = count + 1 return real(v) end
+    local step2 = Route.orderJob(Route.plan.stops, { x = 0, y = 0 })
+    local finished = false
+    while not finished do
+        count = 0
+        finished = step2()
+        calls = calls + 1
+        if count > most then most = count end
+    end
+    math.sqrt = real
+    -- Each pair compared asks for at most four new distances.
+    eq(most <= 4 * Route.ORDER_PAIRS + 100, true, "bounded step: " .. most) eq(calls > 10, true)
+    -- Already in order: nothing shorter.
+    Route.addMany({ { name = "a", x = 10, y = 0 }, { name = "b", x = 20, y = 0 }, { name = "c", x = 30, y = 0 } }, true)
+    local s3, o3 = Route.orderJob(Route.plan.stops, { x = 0, y = 0 })
+    while not s3() do end
+    eq(o3.why, "same") eq(o3.order, nil)
+    -- In the background: the route changed before the job ended, so nothing is shown.
+    Route.addMany(stops, true)
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    local got2, why2 = "none", nil
+    Route.previewOrder(function(p, why) got2, why2 = p, why end)
+    Route.setReturn(true)
+    while not pending() do end
+    finish()
+    eq(got2, nil) eq(why2, "changed")
+    -- Unchanged: the preview comes, and the route is not touched until it is applied.
+    Route.setReturn(false)
+    local before = Route.plan.stops[1].name
+    got2 = "none"
+    Route.previewOrder(function(p, why) got2, why2 = p, why end)
+    -- Two jobs: the order, then the preview's legs.
+    for _ = 1, 2 do
+        if got2 == "none" then while not pending() do end finish() end
+    end
+    Route.env.background = nil
+    eq(type(got2), "table") eq(Route.plan.stops[1].name, before, "a preview changes nothing")
+    eq(Route.apply(got2), true) eq(Route.plan.stops[1].name, "s10")
+    Route.clear()
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

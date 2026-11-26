@@ -275,9 +275,24 @@ end
 
 -- A change to the whole order, worked out first and shown as before and after; it is put
 -- in place only if the player says so and the route has not changed meanwhile.
-function Actions.preview(label, change, adding)
-    local ok, why = Route.preview(change, function(p)
-        if not p then Game.tell("searchFailed") return end
+-- What a preview could not show, said to the player.
+local function tellWhy(problem)
+    if problem == "changed" then Game.tell("previewStale")
+    elseif problem == "after" then Game.tell("stopOrderRule")
+    elseif problem == "same" or problem == "few" then Game.tell("orderSame")
+    else Game.tell("searchFailed") end
+end
+
+-- `start(done)` begins a preview (Route.preview, Route.previewOrder); default: `change`
+-- tried on a copy.
+function Actions.preview(label, change, adding, start)
+    start = start or function(done) return Route.preview(change, done) end
+    local ok, why = start(function(p, problem)
+        if not p then
+            Log.step("preview not shown", { label = label, why = problem })
+            tellWhy(problem)
+            return
+        end
         local shorter = p.length < p.before - 0.5
         local text = shorter and t("previewAsk", label, Game.distance(p.length), Game.distance(p.before)) or t("previewSame", label, Game.distance(p.length), Game.distance(p.before))
         -- A stop added: how much longer, by road, and in time.
@@ -435,7 +450,7 @@ Actions.routeChildren = function()
                 { id = "highways", label = t("avoidHighways"), checked = function() return Route.plan and Route.plan.avoidHighways == true end, run = function() Route.setHighways(not (Route.plan and Route.plan.avoidHighways)) end } }
         end },
         { id = "order", label = t("routeOrder"), when = function() return pendingCount() >= 3, "fewer than three stops" end, run = function()
-            return Actions.preview(t("routeOrder"), Route.optimise)
+            return Actions.preview(t("routeOrder"), nil, false, Route.previewOrder)
         end },
         { id = "reverse", label = t("routeReverse"), when = function() return pendingCount() >= 2, "fewer than two stops" end, run = function()
             return Actions.preview(t("routeReverse"), Route.reverse)
