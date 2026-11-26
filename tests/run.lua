@@ -2181,6 +2181,79 @@ test("review: a journal entry for a container without a name of its own is named
     Journal.reset()
 end)
 
+-- Trips, not legs, are the samples (TEL-07) -------------------------------------------------------------------
+test("the legs of one trip count once: their totals, as the log of the ratio", function()
+    Travel.load({})
+    -- Two legs: 100 s expected and 120 taken, 200 expected and 260 taken. The trip: 300 expected, 380 taken.
+    Travel.addLeg(100, 120, "T1") Travel.addLeg(200, 260, "T1")
+    eq(Travel.eta, nil, "nothing is a sample until the trip is over")
+    local s = Travel.finishTrip()
+    eq(s.n, 1, "two correlated legs are one piece of evidence") near(s.mean, math.log(380 / 300), 1e-12)
+    eq(Travel.finishTrip(), nil, "and it counts once")
+    -- A leg of another trip finishes the one before it, with the legs it had.
+    Travel.addLeg(100, 110, "T2") Travel.addLeg(100, 130, "T3")
+    eq(Travel.eta.n, 2) near(Travel.eta.mean, (math.log(380 / 300) + math.log(110 / 100)) / 2, 1e-12)
+    eq(Travel.pending.trip, "T3")
+    -- A leg with no trip is a trip of its own (and ends the one waiting), and a leg that is no reading is not added to any.
+    Travel.addLeg(50, 60, nil) eq(Travel.eta.n, 4) eq(Travel.pending, nil)
+    eq(Travel.addLeg(1, 1000, "T4"), nil, "a leg 1000 times longer than expected") eq(Travel.pending, nil)
+    Travel.load({})
+end)
+test("an interval needs five trips, not five legs, and is from the trips' totals", function()
+    Travel.load({})
+    -- Four trips of three legs each (twelve legs) that all ran a fifth long.
+    for trip = 1, 4 do for _ = 1, 3 do Travel.addLeg(100, 120, "T" .. trip) end end
+    Travel.finishTrip()
+    eq(Travel.eta.n, 4) eq(Travel.interval(300), nil, "four trips say nothing yet, however many legs")
+    for _ = 1, 3 do Travel.addLeg(100, 120, "T5") end
+    Travel.finishTrip()
+    local lo, hi = Travel.interval(300)
+    -- Each trip: 300 expected, 360 taken, log(1.2); the spread is held at a tenth at least; t(4) = 2.132; sqrt(1 + 1/5).
+    local w = 2.132 * 0.1 * math.sqrt(1 + 1 / 5)
+    near(lo, 300 * math.exp(math.log(1.2) - w), 1e-6) near(hi, 300 * math.exp(math.log(1.2) + w), 1e-6)
+    Travel.load({})
+end)
+test("trips driven after an interval was shown are held against it, and it widens when they leave it too often", function()
+    Travel.load({})
+    Travel.eta = { n = 5, mean = 0, m2 = 0 }
+    -- The interval for 100 s is 100 * exp(+-0.2335): 79.2 to 126.3. A trip of 100 is in it, one of 300 is not.
+    Travel.commit(100, 100)
+    eq(Travel.cover.n, 1) eq(Travel.cover.hit, 1)
+    Travel.commit(100, 300)
+    eq(Travel.cover.n, 2) eq(Travel.cover.hit, 1)
+    eq(Travel.widening(), 1, "two trips are too few to judge by")
+    -- Ten held-out trips of which six were inside: 0.9 / 0.6 = 1.5 times as wide.
+    Travel.eta, Travel.cover = { n = 5, mean = 0, m2 = 0 }, { n = 10, hit = 6 }
+    near(Travel.widening(), 1.5, 1e-12)
+    local lo, hi = Travel.interval(100)
+    local w = 2.132 * 0.1 * math.sqrt(1 + 1 / 5)
+    near(lo, 100 * math.exp(-1.5 * w), 1e-9) near(hi, 100 * math.exp(1.5 * w), 1e-9)
+    -- Eight in ten is as good as it is meant to be (nine in ten, not less than eight); two in ten is widened at most twofold.
+    Travel.cover = { n = 10, hit = 8 } eq(Travel.widening(), 1)
+    Travel.cover = { n = 10, hit = 2 } eq(Travel.widening(), 2)
+    -- Only the latest forty are held: at the limit a new one makes room by fading the rest.
+    Travel.eta, Travel.cover = { n = 5, mean = 0, m2 = 0 }, { n = 40, hit = 36 }
+    Travel.commit(100, 300)
+    eq(Travel.cover.n, 40) near(Travel.cover.hit, 36 * 39 / 40, 1e-9)
+    Travel.load({})
+end)
+test("what was kept before trips were told apart from legs is kept, not used, and a trip being driven survives a restart", function()
+    Travel.load({ { t = "eta", n = 7, mean = 0.1, m2 = 0.2 } })
+    eq(Travel.eta, nil, "samples that were legs are not trips") eq(Travel.interval(100), nil)
+    local rows = Travel.rows()
+    local legacy = nil
+    for _, r in ipairs(rows) do if r.t == "eta" then legacy = r end end
+    eq(legacy.n, 7) eq(legacy.by, nil, "written back as it was")
+    Travel.addLeg(100, 120, "T9") Travel.addLeg(100, 150, "T9")
+    Travel.cover = { n = 9, hit = 7 }
+    Travel.eta = { n = 6, mean = 0.2, m2 = 0.05 }
+    Travel.load(Travel.rows())
+    eq(Travel.pending.trip, "T9") eq(Travel.pending.legs, 2) eq(Travel.pending.a, 270) eq(Travel.eta.n, 6) eq(Travel.cover.hit, 7) eq(Travel.legacy.n, 7)
+    eq(Travel.accept({ t = "pending", trip = "T", e = 0, a = 5, legs = 1 }), nil, "a trip that expected nothing") eq(Travel.accept({ t = "cover", n = 3, hit = 4 }), nil)
+    eq(Travel.accept({ t = "eta", by = "legs", n = 3, mean = 0, m2 = 0 }), nil)
+    Travel.load({})
+end)
+
 -- Respawn interval hypotheses -------------------------------------------------------------------
 local Hypotheses = require "KnoxAtlas/Hypotheses"
 test("hypotheses: revisits narrow the interval to a range; beyond every candidate is something else, not the largest", function()

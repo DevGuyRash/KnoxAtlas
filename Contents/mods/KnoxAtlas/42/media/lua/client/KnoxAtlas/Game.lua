@@ -75,8 +75,13 @@ function Game.timeLegs(player, now)
         local finished = sameTrip and Route.plan.stops[Route.indexOf({ id = tonumber(id) }) or 0] or nil
         if finished and finished.done and not finished.skipped and legWatch.driven then
             local actual = (Game.activeMs - legWatch.start) / 1000
-            local s = require("KnoxAtlas/Travel").addLeg(legWatch.expected, actual)
-            Log.info("leg timed", { stop = finished.name, expected = Util.round(legWatch.expected), actual = Util.round(actual), samples = s and s.n })
+            -- The legs of a trip are added up and count once, when it ends (Travel.addLeg).
+            local Travel = require "KnoxAtlas/Travel"
+            local s = Travel.addLeg(legWatch.expected, actual, trip)
+            local over = true
+            for _, stop in ipairs(Route.plan.stops) do if not stop.done then over = false break end end
+            if over then s = Travel.finishTrip() or s end
+            Log.info("leg timed", { stop = finished.name, trip = trip, expected = Util.round(legWatch.expected), actual = Util.round(actual), trips = s and s.n, over = over })
         end
         legWatch = nil
     end

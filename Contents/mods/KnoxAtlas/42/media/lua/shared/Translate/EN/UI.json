@@ -201,7 +201,7 @@
   "UI_KnoxAtlas_offProposal": "You have left the planned way here %1 times",
   "UI_KnoxAtlas_offProposalHelp": "Something may be in the way. Avoid this road if possible?",
   "UI_KnoxAtlas_offDismiss": "Leave it as it is",
-  "UI_KnoxAtlas_etaRange": "(%1 to %2 by how earlier legs went)",
+  "UI_KnoxAtlas_etaRange": "(%1 to %2 by how earlier trips went)",
   "UI_KnoxAtlas_fuelMaybeShort": "Fuel may run short: %1 to %2 left in the tank",
   "UI_KnoxAtlas_fuelRangeBetween": "fuel for %1 to %2",
   "UI_KnoxAtlas_revisit_sparse": "Not enough revisits like this one to say (%1 so far)",
