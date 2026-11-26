@@ -172,7 +172,7 @@ local function runsOf(leg, order)
     end
     -- What is known of a leg changed (or it was never worked out): drawings kept of it,
     -- on either map, are stale.
-    local old, same = leg.runs, leg.runs ~= nil and leg.runsAll == all and #leg.runs == #runs
+    local old, same = leg.runs, leg.runs ~= nil and #leg.runs == #runs
     if same then
         for k, r in ipairs(runs) do
             if r.known ~= old[k].known or #r.pts ~= #old[k].pts then same = false break end
@@ -305,54 +305,10 @@ local function drawRoute(map, to, scale, mini, view)
     -- One leg a frame gets its undiscovered stretches worked out (one never worked out
     -- first, else one due a refresh), whether or not the route is drawn afresh; between
     -- refreshes the list is not even looked at.
-    rebuilt = false
-    if not (map.kaNextDue and now < map.kaNextDue) then
-        local fresh, due, nextDue = nil, nil, math.huge
-        for i, leg in ipairs(Route.legs) do
-            if not leg.direct then
-                if not (leg.runs and leg.runsAll == all) then
-                    fresh, nextDue = fresh or i, 0
-                elseif not leg.runsDone then
-                    local at = leg.runsAt + 4000 + i * 350
-                    if at <= now then due = due or i end
-                    if at < nextDue then nextDue = at end
-                end
-            end
-        end
-        local pick = fresh or due
-        if pick then runsOf(Route.legs[pick], pick) map.kaNextDue = nil
-        else map.kaNextDue = nextDue end
-    end
-    -- The same view, route, position, setting, knowledge of the stretches and second as a
-    -- frame before: its calls again. Once a second they are worked out afresh anyway.
-    local still = view and table.concat({ view, math.floor(x), math.floor(y), map.width, map.height, scale }, "|")
-    local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #Route.legs, math.floor(now / 1000),
-        MapLayer.runsRev, all and 1 or 0 }, "|")
-    if key and map.kaRouteKey == key then
-        replay(map, map.kaRouteCalls, map.kaRouteN)
-        return
-    end
-    -- Kept only once the view (not the route) has stayed the same for a frame: while it
-    -- moves (following the player) every frame is new, and keeping its calls would be wasted.
-    if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
-    map.kaLastView = still
-    map.kaNextDue = nil
-    -- First what to draw, in order (later legs under the next one); then how far apart the
-    -- dashes go for how much dashed line is on screen in this view; then the drawing.
-    local w, h = map.width, map.height
-    local ops, total = {}, 0
-    local function dash(x1, y1, x2, y2, c)
-        local ax, ay = to(x1, y1)
-        local bx, by = to(x2, y2)
-        local d = Util.dist(ax, ay, bx, by)
-        if d < 2 then return end
-        local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
-        if not t0 then return end
-        total = total + d * (t1 - t0)
-        ops[#ops + 1] = { ax, ay, bx, by, c }
-    end
     -- A leg wholly off the panel (the box around its points, as projected) is left out
-    -- before anything is worked out for it; its gaps are dashed lines, cut on their own.
+    -- before anything is worked out for it, its stretches included; its gaps are dashed
+    -- lines, cut on their own.
+    local w, h = map.width, map.height
     local function offPanel(leg)
         local b = leg.kaBox
         if not b then
@@ -370,6 +326,54 @@ local function drawRoute(map, to, scale, mini, view)
         local cx, cy = to(b[1], b[4])
         local dx, dy = to(b[3], b[4])
         return math.max(ax, bx, cx, dx) < -10 or math.min(ax, bx, cx, dx) > w + 10 or math.max(ay, by, cy, dy) < -10 or math.min(ay, by, cy, dy) > h + 10
+    end
+    rebuilt = false
+    -- The time the next leg is due holds while the legs, the setting and the view (which
+    -- legs are on the panel) stay the same.
+    local still = view and table.concat({ view, math.floor(x), math.floor(y), map.width, map.height, scale }, "|")
+    local dueFor = tostring(still) .. ":" .. tostring(Route.version) .. ":" .. tostring(Route.legSerial) .. ":" .. tostring(all)
+    if map.kaDueFor ~= dueFor then map.kaNextDue, map.kaDueFor = nil, dueFor end
+    if not (map.kaNextDue and now < map.kaNextDue) then
+        local fresh, due, nextDue = nil, nil, math.huge
+        for i, leg in ipairs(Route.legs) do
+            if not leg.direct and not offPanel(leg) then
+                if not (leg.runs and leg.runsAll == all) then
+                    fresh, nextDue = fresh or i, 0
+                elseif not leg.runsDone then
+                    local at = leg.runsAt + 4000 + i * 350
+                    if at <= now then due = due or i end
+                    if at < nextDue then nextDue = at end
+                end
+            end
+        end
+        local pick = fresh or due
+        if pick then runsOf(Route.legs[pick], pick) map.kaNextDue = nil
+        else map.kaNextDue = nextDue end
+    end
+    -- The same view, route, position, setting, knowledge of the stretches and second as a
+    -- frame before: its calls again. Once a second they are worked out afresh anyway.
+    local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #Route.legs, math.floor(now / 1000),
+        MapLayer.runsRev, all and 1 or 0 }, "|")
+    if key and map.kaRouteKey == key then
+        replay(map, map.kaRouteCalls, map.kaRouteN)
+        return
+    end
+    -- Kept only once the view (not the route) has stayed the same for a frame: while it
+    -- moves (following the player) every frame is new, and keeping its calls would be wasted.
+    if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
+    map.kaLastView = still
+    -- First what to draw, in order (later legs under the next one); then how far apart the
+    -- dashes go for how much dashed line is on screen in this view; then the drawing.
+    local ops, total = {}, 0
+    local function dash(x1, y1, x2, y2, c)
+        local ax, ay = to(x1, y1)
+        local bx, by = to(x2, y2)
+        local d = Util.dist(ax, ay, bx, by)
+        if d < 2 then return end
+        local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
+        if not t0 then return end
+        total = total + d * (t1 - t0)
+        ops[#ops + 1] = { ax, ay, bx, by, c }
     end
     for i = #Route.legs, 1, -1 do
         local leg = Route.legs[i]

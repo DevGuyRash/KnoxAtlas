@@ -541,6 +541,7 @@ function Route.apply(p)
     Route.previewing = nil
     if p.revision ~= Route.version then return false, "changed" end
     remember()
+    before = nil -- applied: nothing to take back
     -- Following or paused is as it is now, not as it was when the preview began; and
     -- stops reached and roads driven while it was worked out stay so.
     p.plan.active = Route.plan and Route.plan.active or false

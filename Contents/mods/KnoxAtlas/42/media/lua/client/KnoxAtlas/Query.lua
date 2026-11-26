@@ -423,13 +423,39 @@ local function mustHave(tree, field, out)
     return out
 end
 
--- Is field:value asked for by a condition that must hold?
-function Query.hasFilter(tree, field, value)
-    for _, node in ipairs(mustHave(tree, field)) do
-        for _, v in ipairs(node.values) do if v == value then return true end end
+-- Whether every result must meet a condition on the field: one at the top or in a group,
+-- or in every branch of an either.
+local function required(node, field)
+    if node.op == "has" then return node.field == field end
+    if node.op == "and" then
+        for _, child in ipairs(node.list) do if required(child, field) then return true end end
+        return false
+    end
+    if node.op == "or" then
+        for _, child in ipairs(node.list) do if not required(child, field) then return false end end
+        return #node.list > 0
     end
     return false
 end
+
+-- Is field:value asked for by the conditions on the field that must hold (in an either,
+-- by every branch)?
+local function asks(node, field, value)
+    if node.op == "has" and node.field == field then
+        for _, v in ipairs(node.values) do if v == value then return true end end
+        return false
+    end
+    if node.op == "and" then
+        for _, child in ipairs(node.list) do if asks(child, field, value) then return true end end
+        return false
+    end
+    if node.op == "or" and required(node, field) then
+        for _, child in ipairs(node.list) do if not asks(child, field, value) then return false end end
+        return true
+    end
+    return false
+end
+function Query.hasFilter(tree, field, value) return asks(tree, field, value) end
 
 -- Adds field:value, or takes it away where it is asked for (at the top or in a group).
 -- Another value for a field already filtered on widens that filter: cat:tool,weapon.
@@ -444,7 +470,9 @@ function Query.toggle(tree, field, value)
             into[#into + 1] = kept
             return kept
         end
-        if node.op == "and" then
+        -- Into groups, and into an either whose every branch asks for the field (so a
+        -- value added there is added to each branch, not as a condition beside it).
+        if node.op == "and" or (node.op == "or" and required(node, field)) then
             local list = {}
             for _, child in ipairs(node.list) do
                 local n = walk(child)

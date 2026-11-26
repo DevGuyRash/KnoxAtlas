@@ -2809,5 +2809,25 @@ test("noticed, last review: widening honours every condition on the field; a ref
     Game.position, Route.legs, getTimestampMs, Game.known = sp, sl, sc, sk
 end)
 
+test("noticed, last delta: legs off the panel are not even looked at; an either whose every branch asks for a kind is widened in each branch", function()
+    local q = Query.toggle(Query.parse("(kind:item axe) | (kind:item hammer)"), "kind", "building")
+    eq(Query.print(q), "kind:item,building axe | kind:item,building hammer", "each branch widened, nothing added beside")
+    eq(Query.hasFilter(q, "kind", "building"), true, "and shown ticked")
+    eq(Query.print(Query.toggle(q, "kind", "building")), "kind:item axe | kind:item hammer", "clicked again: back")
+    eq(Query.hasFilter(Query.parse("kind:item axe | hammer"), "kind", "item"), false, "a branch without it: not asked for")
+    local MapLayer = require "KnoxAtlas/ui/MapLayer"
+    local Game = require "KnoxAtlas/Game"
+    local sp, sl, sc, sk = Game.position, Route.legs, getTimestampMs, Game.known
+    Game.position = function() return 0, 0, 0 end
+    getTimestampMs = function() return 5000 end
+    local asked = 0
+    Game.known = function() asked = asked + 1 return true end
+    local map = { width = 400, height = 400, javaObject = { DrawLine = function() end, DrawTextureScaledColor = function() end } }
+    Route.legs = { { pts = { -900, 50, -700, 50, -500, 80 }, stop = { x = -500, y = 80 }, startGap = 0, endGap = 0 } }
+    for _ = 1, 3 do MapLayer.drawRoute(map, function(x, y) return x, y end, 1, false, "v") end
+    eq(asked, 0, "nothing worked out for a leg out of sight")
+    Game.position, Route.legs, getTimestampMs, Game.known = sp, sl, sc, sk
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
