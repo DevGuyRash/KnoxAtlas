@@ -918,6 +918,11 @@ function Actions.restockText(record)
         return t("restockUnknown"), status
     end
     if status.state == "off" then return nil, status end
+    -- Rules read from another build of the game than the one they were checked on: said so.
+    if status.state == "unverified" then
+        local verdict = Restock.verdict
+        return t("restock_unverified", string.match(verdict and verdict.build or "?", "^[%d%.]+") or "?"), status
+    end
     if status.state == "possible" then return t(status.unsure and "restock_maybe" or "restock_possible"), status end
     if status.state == "never" then return t("restock_never_" .. status.why), status end
     if status.state == "blocked" then return status.why == "full" and t("restock_full", tostring(status.limit)) or t("restock_untouched"), status end
@@ -933,6 +938,8 @@ function Actions.revisitText(record)
     local hours = getGameTime():getWorldAgeHours() - record.at
     local a = Revisit.advice(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
     local text = t(a.text, tostring(a.n))
+    -- Other kinds of room disagree: said, not smoothed over.
+    if a.conflict and a.text ~= "revisit_conflict" then text = text .. "  -  " .. t("revisitConflict") end
     if a.p then text = text .. "  -  " .. t("revisitPercent", tostring(a.p)) end
     -- How the forecasts have done so far, so a number can be judged.
     local r = Revisit.reliability(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
@@ -965,14 +972,32 @@ local function changeText(record)
     for _, n in pairs(record.change.removed) do removed = removed + n end
     if added > 0 then parts[#parts + 1] = t("changeAdded", tostring(added)) end
     if removed > 0 then parts[#parts + 1] = t("changeRemoved", tostring(removed)) end
+    local turned = 0
+    for _, n in pairs(record.change.became or {}) do turned = turned + n end
+    if turned > 0 then parts[#parts + 1] = t("changeBecame", tostring(turned)) end
     return table.concat(parts, ", ")
 end
 Actions.changeText = changeText
 
--- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count.
-function Actions.searchedText(state)
-    local seen, known = tostring(Memory.looked(state)), tostring((state and state.known) or 0)
-    if state and state.whole then return t("searchedOf", seen, known) end
+-- What a journal entry says happened, by its kind.
+function Actions.journalWhat(e)
+    if e.kind == "gap" then
+        if e.why == "away" then return t("journalGapAway") end
+        if e.why == "unsynced" then return t("journalGapUnsynced") end
+        if e.why == "world" then return t("journalGapWorld") end
+        return t("journalGapUnrecorded")
+    end
+    if e.kind == "transform" then return t("journalBecame", tostring(e.turned)) end
+    return t("journalCounts", tostring(e.gained), tostring(e.lost))
+end
+
+-- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
+-- and with a note when a basement was never counted.
+function Actions.searchedText(id)
+    local total = Memory.totals(id)
+    local seen, known = tostring(total.looked), tostring(total.known)
+    if total.complete then return t("searchedOf", seen, known) end
+    if total.missing > 0 then return t("searchedOfBelow", seen, known) end
     return t("searchedOfKnown", seen, known)
 end
 
@@ -1015,7 +1040,7 @@ local function doorChildren(ctx)
     local b = ctx.building
     local state = Memory.building(b.id)
     return {
-        { id = "status", info = true, label = function() return Actions.searchedText(state) end,
+        { id = "status", info = true, label = function() return Actions.searchedText(b.id) end,
             when = function() return state ~= nil and (state.known or 0) > 0, "nothing counted yet" end },
         { id = "done", label = t("markDone"), when = function() return not (state and state.done), "already marked" end, run = function() Memory.markBuilding(b.id, "done", true) end },
         { id = "undone", label = t("markNotDone"), when = function() return state ~= nil and state.done == true, "not marked" end, run = function() Memory.markBuilding(b.id, "done", nil) end },
@@ -1131,8 +1156,34 @@ function Actions.sourceState(id)
     if p.state == "ok" then return t("source_ok", tostring(p.cols.n), version) .. (p.keptFailed and ("  -  " .. t("source_keptFailed")) or "") end
     if p.state == "stale" or p.state == "older" then return t("source_" .. p.state, p.why or "", version) end
     if p.state == "quarantined" then return t("source_quarantined", p.why or "") end
+    if p.state == "unapproved" then return t("source_unapproved", p.why or "") end
+    if p.state == "incompatible" then return t("source_incompatible", p.why or "") end
     if p.state == "absent" then return t("source_absent") end
     return t("source_error", p.why or "")
+end
+
+-- The ledger of a source as lines to show: its mod, when first seen and last read, how its data may
+-- be used, its schema and what is kept of it and for how long.
+function Actions.sourceLedger(id)
+    local Packs = require "KnoxAtlas/Packs"
+    local p, l = Packs.providers[id], Packs.ledger[id]
+    local lines = {}
+    if not p or not l then return lines end
+    local now = getTimestamp()
+    local function days(at) return at and math.max(0, math.floor((now - at) / 86400)) or nil end
+    lines[#lines + 1] = t("source_ledgerFrom", l.mod or "?", l.workshop or "-", tostring(days(l.since) or "?"), tostring(days(l.read) or "?"))
+    if l.approved == "earlier" then lines[#lines + 1] = t("source_accessEarlier")
+    elseif l.approved then lines[#lines + 1] = t("source_accessAllowed", l.access or "-")
+    elseif l.access then lines[#lines + 1] = t("source_accessStated", l.access)
+    else lines[#lines + 1] = t("source_accessNone") end
+    local m = p.manifest
+    if m then
+        lines[#lines + 1] = t("source_schema", tostring(m.schema or 1), tostring(Packs.SCHEMA))
+        local keep = Packs.keepDays(m)
+        if keep == 0 then lines[#lines + 1] = t("source_keepNone")
+        else lines[#lines + 1] = t(m.retention and "source_keepStated" or "source_keepDefault", tostring(keep)) end
+    end
+    return lines
 end
 
 function Actions.sourceMenu(id)
@@ -1153,6 +1204,18 @@ function Actions.sourceMenu(id)
         rows[#rows + 1] = { id = "lineage", info = true, label = t("source_lineage", m.lineage) }
         if #m.unsupported > 0 then rows[#rows + 1] = { id = "unsupported", info = true, label = t("source_unsupported", table.concat(m.unsupported, ", ")) } end
     end
+    -- The ledger: where it came from, how its data may be used, its schema and how long a copy is kept.
+    for _, line in ipairs(Actions.sourceLedger(id)) do rows[#rows + 1] = { id = "ledger", info = true, label = line } end
+    rows[#rows + 1] = { id = "allow", label = t("source_allow"),
+        when = function()
+            local l = Packs.ledger[id]
+            return p.refused == "unapproved" and not (l and l.approved) and Game.loaded and not Work.busy("packs"), "nothing to allow"
+        end,
+        run = function()
+            Packs.approve(id, getTimestamp())
+            changed("allowed")
+            return Game.reloadPacks() and "reading"
+        end }
     rows[#rows + 1] = { id = "use", label = t("source_use"), checked = function() return not Packs.settings.off[id] end,
         when = function() return p.cols ~= nil, "nothing to use" end,
         run = function()
@@ -1170,7 +1233,8 @@ function Actions.sourceMenu(id)
     rows[#rows + 1] = { id = "forget", label = t("source_forget"),
         when = function()
             if Work.busy("packs") then return false, "packs are being read" end
-            return p.state == "absent", "its pack is installed (turn it off instead)"
+            -- A source that cannot be used (its pack is installed, but its data is not read) can have its copy and choices let go too.
+            return p.state == "absent" or p.state == "unapproved" or p.state == "incompatible", "its pack is installed and in use (turn it off instead)"
         end,
         run = function()
             Ask.confirm("source.forget", t("source_forgetAsk", (m and m.name) or id), function()

@@ -115,6 +115,47 @@ def check_game(game):
             problem(f"the game has no texture {name}")
 
 
+def method_body(listing, name):
+    """The disassembly of one method of a javap -c listing."""
+    match = re.search(r"\n  [^\n]*\b" + re.escape(name) + r"\([^\n]*\n    Code:\n(.*?)(?=\n\n|\Z)", listing, re.S)
+    return match.group(1) if match else ""
+
+
+def check_mechanics(game):
+    """Restock.MECHANICS (RSP-02) against the game's own zombie.LootRespawn: what can be seen in
+    its bytecode must agree with the table, so a game update that changes the class is noticed
+    when the jar is checked, not when a player is told the wrong thing."""
+    jar = game / "projectzomboid.jar"
+    if not jar.is_file():
+        problem(f"no {jar} to check the restock mechanics against")
+        return
+    listing = subprocess.run(["javap", "-p", "-c", "-cp", str(jar), "zombie.LootRespawn"], capture_output=True, text=True).stdout
+    if not listing:
+        problem("javap could not read zombie.LootRespawn")
+        return
+    update, chunk, area, container = (method_body(listing, n) for n in ("update", "checkChunk", "respawnInChunk", "respawnInContainer"))
+    facts = [
+        ("a client never respawns loot (update)", "GameClient.client" in update.split("\n")[0]),
+        ("an interval of 0 or less is off (checkChunk)", re.search(r"getRespawnInterval.*?istore_1\s+\d+: iload_1\s+\d+: ifgt", chunk, re.S) is not None),
+        ("no check before one interval of world age (checkChunk)", re.search(r"getWorldAgeHours.*?dcmpg\s+\d+: ifge", chunk, re.S) is not None),
+        ("hour = 7 + int(age / interval) * interval (checkChunk)", re.search(r"bipush\s+7.*?ddiv\s+\d+: d2i\s+\d+: iload_1\s+\d+: imul\s+\d+: iadd", chunk, re.S) is not None),
+        ("only TownZone, TownZones and TrailerPark (respawnInChunk)", all(f"String {z}\n" in area for z in ("TownZone", "TownZones", "TrailerPark")) and area.count("ldc") == 3),
+        ("the zone is looked up at ground level, then every level is walked (respawnInChunk)", "getGridSquare:(III)" in area and "iconst_0\n" in area and "getMinLevel" in area and "getMaxLevel" in area),
+        ("construction, seen hours and safehouse (respawnInChunk)", all(w in area for w in ("constructionPreventsLootRespawn", "seenHoursPreventLootRespawn", "safehousePreventsLootRespawn", "haveConstruction", "getHoursSinceLastSeen", "SafeHouse.getSafeHouse"))),
+        ("looted containers only, not corpses, player-built or composters (respawnInChunk)", all(w in area for w in ("isHasBeenLooted", "IsoDeadBody", "IsoThumpable", "IsoCompost")) and "ItemContainer.explored" in area),
+        ("strictly fewer than the limit (respawnInContainer)", re.search(r"maxItemsForLootRespawn.*?getValue:\(\)I\s+\d+: istore_3\s+\d+: iload_2\s+\d+: iload_3\s+\d+: if_icmplt", container, re.S) is not None),
+        ("the refill is the ordinary loot roll, and looted is cleared only when it added something (respawnInContainer)", re.search(r"fillContainer.*?if_icmpne\s+\d+\s+\d+: return.*?setHasBeenLooted:\(Z\)V", container, re.S) is not None),
+    ]
+    for what, ok in facts:
+        if not ok:
+            problem(f"Restock.MECHANICS says this, the game's LootRespawn no longer shows it: {what}")
+    # The table lists each fact once, in this order.
+    text = (LUA / "client/KnoxAtlas/Restock.lua").read_text()
+    ids = re.findall(r'\{ id = "(\w+)", rule = ', text)
+    if len(ids) != len(facts):
+        problem(f"Restock.MECHANICS has {len(ids)} facts and this check looks at {len(facts)} places")
+
+
 def check_tests(game):
     command = ["lua5.1", "tests/run.lua"] + ([str(game / "media")] if game else [])
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
@@ -133,6 +174,7 @@ def main():
     check_text()
     if args.game:
         check_game(args.game.expanduser())
+        check_mechanics(args.game.expanduser())
     check_tests(args.game.expanduser() if args.game else None)
     # Test-only data stays out of what ships: no shipped Lua may reach the lab's REPL,
     # its explorer or its test packs (REL-03).

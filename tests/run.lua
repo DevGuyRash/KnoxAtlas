@@ -215,6 +215,65 @@ test("a client that cannot know about looting does not call it untouched", funct
     eq(status({ at = 0, items = 0 }, nil, 200).state, "possible")
 end)
 
+-- Versioned restock mechanics (RSP-02): the table of what 42.22.2's zombie.LootRespawn does, checked against the build --
+test("the restock rules are verified on the build they were read from, and unverified on any other", function()
+    local options = { HoursForLootRespawn = 168, MaxItemsForLootRespawn = 5, SeenHoursPreventLootRespawn = 0, ConstructionPreventsLootRespawn = true }
+    local function check(build, client, drop)
+        return Restock.verify({ build = build, client = client, option = function(name) if name == drop then return nil end return options[name] end,
+            serverOption = function(name) return name == "SafehousePreventsLootRespawn" and true or nil end })
+    end
+    -- "42.22.2 3d39148846" is what the game gave in this build (docs/capabilities.json); anything may follow it.
+    eq(check("42.22.2 3d39148846", false).state, "verified")
+    eq(check("42.22.2 3d39148846 something else", true).state, "verified")
+    local other = check("42.23.0 3d39148846", false)
+    eq(other.state, "unverified") eq(other.why[1], "build 42.23.0 3d39148846")
+    eq(check("42.22.21 3d39148846", false).state, "unverified", "a longer number that starts with the same digits is another build")
+    eq(check("42.22.2 ffffffffff", false).why[1], "revision of 42.22.2", "the same number from another revision")
+    eq(check("42.22", false).state, "unverified")
+    local lacking = check("42.22.2 3d39148846", false, "MaxItemsForLootRespawn")
+    eq(lacking.state, "unverified") eq(lacking.why[1], "option MaxItemsForLootRespawn", "a build without an option it reads is not this build")
+    local noServer = Restock.verify({ build = "42.22.2 3d39148846", client = true, option = function(name) return options[name] end, serverOption = function() return nil end })
+    eq(noServer.why[1], "server option SafehousePreventsLootRespawn", "a multiplayer client reads the server's safehouse rule")
+    eq(Restock.verify({ build = "42.22.2 3d39148846", client = false, option = function(name) return options[name] end, serverOption = function() error("single player has no server options") end }).state, "verified")
+end)
+test("on an unverified build nothing is claimed about restocking, not even that it is off", function()
+    local r = { interval = 168, maxItems = 5, seenHours = 0, construction = true, unverified = true }
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "unverified")
+    r.interval = 0
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "unverified", "an interval of 0 is only 'off' where the table says so")
+    r.unverified = nil
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "off")
+end)
+test("the table names exactly the options the code reads, and every fact says where it was read from", function()
+    local asked = {}
+    local realOptions = getSandboxOptions
+    getSandboxOptions = function() return { getOptionByName = function(_, name) asked[#asked + 1] = name return { getValue = function() return 1 end } end } end
+    local realClient = isClient
+    isClient = function() return false end
+    Restock.verdict = nil
+    Restock.rules()
+    getSandboxOptions, isClient = realOptions, realClient
+    table.sort(asked)
+    local declared = {}
+    for _, o in ipairs(Restock.MECHANICS.options) do declared[#declared + 1] = o.name end
+    table.sort(declared)
+    eq(table.concat(asked, ","), table.concat(declared, ","), "what Restock.rules reads against what the table declares")
+    local ids = {}
+    for _, f in ipairs(Restock.MECHANICS.facts) do
+        assert(f.id and #f.rule > 20 and #f.where > 10, "a fact without its rule or its source: " .. tostring(f.id))
+        ids[#ids + 1] = f.id
+    end
+    -- The facts read from the class (javap -c zombie.LootRespawn, 42.22.2), in the order of the code.
+    eq(table.concat(ids, ","), "side,off,schedule,zone,construction,seen,safehouse,container,comparator,yield")
+    eq(Restock.MECHANICS.build, "42.22.2")
+end)
+test("the comparator in the table is the one the code applies: fewer than the limit, not at most", function()
+    -- respawnInContainer: `if (size >= max) return;`, so 4 of 5 may refill and 5 of 5 may not.
+    eq(Restock.MECHANICS.facts[9].id, "comparator")
+    eq(status({ at = 0, items = 4, looted = true }, nil, 200).state, "possible")
+    eq(status({ at = 0, items = 5, looted = true }, nil, 200).state, "blocked")
+end)
+
 -- Loot: zombie.inventory.ItemPickerJava.doRollItemInternal -------------------------
 local function build(env)
     env.modifier = env.modifier or function() return 1 end
@@ -1543,6 +1602,97 @@ test("a new history that cannot be recorded is not begun", function()
     isClient = function() return false end Store.readOnly = false
 end)
 
+-- Basements: BuildingDef.isBasement() is "the first room is below ground" and a basement is a building of its
+-- own placed under another (javap -c zombie.basements.Basements.createBasementBuildingDefs) ----------------------
+local function list(rows) return { size = function() return #rows end, get = function(_, i) return rows[i + 1] end } end
+local function defAt(x, y, z, ...)
+    local rooms = {}
+    for _, n in ipairs({ ... }) do rooms[#rooms + 1] = { getName = function() return n end, getZ = function() return z end } end
+    return { getRooms = function() return list(rooms) end, getX = function() return x end, getY = function() return y end, getX2 = function() return x + 10 end, getY2 = function() return y + 10 end }
+end
+test("a building's totals stay 'at least' until the basement under it was counted too", function()
+    Memory.reset()
+    Memory.under = { b1 = { "b1x" } }
+    Memory.markBuilding("b1", "known", 3) Memory.markBuilding("b1", "whole", true)
+    for i = 1, 3 do Memory.observe(seen({ Axe = i }, 1, { key = "k" .. i }), true) end
+    local b = { id = "b1" }
+    local total = Memory.totals("b1")
+    eq(total.complete, false, "the whole building was counted, its basement never")
+    eq(total.missing, 1) eq(total.known, 3) eq(total.looked, 3)
+    eq(Memory.progress(b), "partial", "all three looked into is not done while a basement is unknown")
+    eq(Memory.isSearched("b1"), false)
+    -- The basement is entered and counted with part of it not loaded: still not whole.
+    Memory.markBuilding("b1x", "entered", 2) Memory.markBuilding("b1x", "known", 2)
+    eq(Memory.totals("b1").missing, 1, "a basement counted part-loaded is still not counted") eq(Memory.totals("b1").known, 5, "but what was counted adds up, as at least")
+    Memory.markBuilding("b1x", "whole", true)
+    total = Memory.totals("b1")
+    eq(total.complete, true) eq(total.known, 5) eq(total.looked, 3, "none of the two in the basement looked into")
+    eq(Memory.progress(b), "partial")
+    Memory.observe(seen({ Axe = 1 }, 1, { key = "u1", building = "b1x" }), true) Memory.observe(seen({ Axe = 1 }, 1, { key = "u2", building = "b1x" }), true)
+    eq(Memory.progress(b), "done") eq(Memory.isSearched("b1"), true) eq(Memory.totals("b1").looked, 5)
+    Memory.markBuilding("b1", "below", 1)
+    eq(Memory.totals("b1").complete, false, "rooms below ground in its own definition that were not loaded") eq(Memory.progress(b), "partial")
+    Memory.markBuilding("b1", "below", nil)
+    eq(Memory.progress(b), "done")
+    Memory.markBuilding("b1", "done", true) eq(Memory.progress(b), "marked", "the player's word needs no count")
+    Memory.under = {}
+    Memory.reset()
+end)
+test("basements are found as buildings with their first room below ground and linked to the building above them", function()
+    -- Listed as the game lists them: a basement may come before the house it is under, and a neighbour's box
+    -- may hold one of its corners. The house is at 0 to 10, its basement at 2 to 12, the neighbour at 11 to 21.
+    local defs = { defAt(2, 2, -1, "basement"), defAt(0, 0, 0, "bedroom", "kitchen"), defAt(11, 0, 0, "grocery"), defAt(500, 500, -1, "basement"), defAt(100, 0, 0, "bedroom") }
+    local step = World.builder(list(defs))
+    while not step() do end
+    eq(World.basements, 2)
+    local house = World.fromDef(defs[2])
+    -- IsoMetaGrid.getBuildingAt(x, y, 0) in 42.22.2: the building with a room on that level at the tile; rooms are
+    -- the whole box here (all rooms of a def are on one level in this fixture).
+    local asked = 0
+    local function at(x, y)
+        asked = asked + 1
+        for _, d in ipairs(defs) do
+            if d:getRooms():get(0):getZ() == 0 and x >= d:getX() and x < d:getX2() and y >= d:getY() and y < d:getY2() then return d end
+        end
+        return nil
+    end
+    local link = World.linker(at)
+    while not link() do end
+    eq(#World.under[house.id], 1) eq(World.under[house.id][1], World.fromDef(defs[1]).id) eq(World.fromDef(defs[1]).over, house.id)
+    eq(World.fromDef(defs[4]).over, nil, "a basement with nothing above any of its points stays unlinked: no building is qualified by it")
+    eq(World.under[World.fromDef(defs[3]).id], nil, "the neighbour holding one corner is not given it: the middle and two corners are the house's")
+    eq(World.under[World.fromDef(defs[5]).id], nil, "a building with no basement has none listed")
+    eq(asked, 10, "five points for each of the two basements, and nothing is asked about a building above ground")
+end)
+test("a basement counted whole with nothing in it is counted; one part's extra looks do not stand in for another's", function()
+    Memory.reset()
+    Memory.under = { b1 = { "b1x" } }
+    Memory.markBuilding("b1", "known", 2) Memory.markBuilding("b1", "whole", true)
+    Memory.markBuilding("b1x", "known", 0) Memory.markBuilding("b1x", "whole", true)
+    local b = { id = "b1" }
+    -- Two containers above and an empty basement: when both are looked into, that is everything there is.
+    for i = 1, 2 do Memory.observe(seen({ Axe = i }, 1, { key = "k" .. i }), true) end
+    eq(Memory.totals("b1").missing, 0) eq(Memory.progress(b), "done")
+    -- The main floor was counted at 2 and has 3 looks (a container was added meanwhile); its basement has 2 containers, one looked into:
+    -- 4 of 4 added up is not "done".
+    Memory.reset() Memory.under = { b1 = { "b1x" } }
+    Memory.markBuilding("b1", "known", 2) Memory.markBuilding("b1", "whole", true)
+    Memory.markBuilding("b1x", "known", 2) Memory.markBuilding("b1x", "whole", true)
+    for i = 1, 3 do Memory.observe(seen({ Axe = i }, 1, { key = "k" .. i }), true) end
+    Memory.observe(seen({ Axe = 1 }, 1, { key = "u1", building = "b1x" }), true)
+    eq(Memory.totals("b1").known, 4) eq(Memory.totals("b1").looked, 4)
+    eq(Memory.progress(b), "partial", "4 looks of 4 counted, but the basement's own are 1 of 2")
+    eq(Memory.isSearched("b1"), false)
+    -- Until the basements have been linked to their buildings nothing is complete, and it says 'at least'.
+    Memory.observe(seen({ Axe = 1 }, 1, { key = "u2", building = "b1x" }), true)
+    eq(Memory.progress(b), "done", "with the basement counted and looked into, 5 of 5")
+    Memory.under, Memory.underKnown = {}, false
+    eq(Memory.totals("b1").complete, false) eq(Memory.progress(b), "partial")
+    Memory.underKnown = true
+    Memory.under = {}
+    Memory.reset()
+end)
+
 -- Work -------------------------------------------------------------------------------
 local Work = require "KnoxAtlas/Work"
 test("a job that replaces or cancels itself is neither finished nor run on", function()
@@ -2027,8 +2177,10 @@ local function lines(list)
 end
 local function manifestLine(id, lineage, version, extra)
     local m = { pack = 1, providerId = id, lineageId = lineage, version = version, license = "CC-BY-4.0", attribution = "Mapped by " .. id,
-        domains = { "places" }, builds = { "42" }, maps = { "Muldraugh, KY" } }
+        domains = { "places" }, builds = { "42" }, maps = { "Muldraugh, KY" }, access = "owner-published test data" }
     for k, v in pairs(extra or {}) do m[k] = v end
+    -- `access = false` leaves the statement out.
+    if m.access == false then m.access = nil end
     return Json.encode(m)
 end
 local function readAll(list)
@@ -2072,18 +2224,20 @@ test("a newer good pack replaces the kept copy; a bad, older or missing one does
     use, state = Packs.decide({ problem = "count", line = 9 }, nil) eq(use, nil) eq(state, "error")
     use, state = Packs.decide(nil, kept) eq(use, nil, "an uninstalled pack gives nothing") eq(state, "absent")
 end)
-local function loadPacks(packs, kept, known, damaged)
+local function loadPacks(packs, kept, known, damaged, extra)
     Packs.reset()
     Packs.applySettings(known)
     local mods = {}
     for mod in pairs(packs) do mods[#mods + 1] = mod end
     table.sort(mods)
-    local step = Packs.loadJob({ mods = mods, build = "42.22.2", maps = { "Muldraugh, KY" },
+    local env = { mods = mods, build = "42.22.2", maps = { "Muldraugh, KY" },
         open = function(mod) return packs[mod] and lines(packs[mod]) end,
         load = function(id)
             local out = { rows = kept[id], damaged = damaged and damaged[id] or false }
             return function() return true end, out
-        end })
+        end }
+    for k, v in pairs(extra or {}) do env[k] = v end
+    local step = Packs.loadJob(env)
     for _ = 1, 10000 do if step() then break end end
 end
 test("places several providers list are one; each field from the provider first for it; mirrors are not corroboration", function()
@@ -2223,6 +2377,156 @@ test("review: a pack changed in one character has another fingerprint", function
     eq(a.sum ~= b.sum, true)
 end)
 
+-- The access ledger, schema and retention of a source (SRC-03) ------------------------------------------------------
+local function keptOf(id)
+    -- What Game keeps of a provider read well, as the rows the file would hold.
+    local p = Packs.providers[id]
+    local rows, encode = Packs.cacheRows(p)
+    local out = {}
+    for i, r in ipairs(rows) do out[i] = Json.decode(Json.encode(encode(r))) end
+    return out
+end
+local DAY = 86400
+local place = '{"id":"1","name":"Shop","x":7,"y":8}'
+test("a manifest's schema, access statement and retention are checked, never guessed", function()
+    local function parse(extra) return Packs.manifest(Json.decode(manifestLine("a", "la", 1, extra))) end
+    local m = parse({ schema = 1, retention = 30 })
+    eq(m.schema, 1) eq(m.retention, 30) eq(m.access, "owner-published test data")
+    m = parse({}) eq(m.schema, 1, "no schema stated is the one this version reads") eq(m.retention, nil, "no retention stated is not zero") eq(Packs.keepDays(m), Packs.KEEP_DAYS)
+    eq(Packs.keepDays(parse({ retention = 0 })), 0)
+    eq(select(2, parse({ schema = 0 })), "schema") eq(select(2, parse({ schema = 1.5 })), "schema")
+    eq(select(2, parse({ retention = -1 })), "retention") eq(select(2, parse({ retention = 4000 })), "retention") eq(select(2, parse({ access = "  " })), "access")
+    eq(parse({ access = false }).access, nil, "an access statement may be left out")
+end)
+test("a source is refused for a schema this version cannot read, or without a basis for using its data", function()
+    local function m(extra) return Packs.manifest(Json.decode(manifestLine("a", "la", 1, extra))) end
+    eq(Packs.refuse(m({}), nil), nil)
+    local state, why = Packs.refuse(m({ schema = Packs.SCHEMA + 1 }), nil)
+    eq(state, "incompatible") assert(why:find("schema 2", 1, true), why)
+    eq(Packs.refuse(m({ schema = Packs.SCHEMA + 1, access = false }), { approved = 5 }), "incompatible", "allowing a source does not make its data readable")
+    state = Packs.refuse(m({ access = false }), nil) eq(state, "unapproved")
+    eq(Packs.refuse(m({ access = false }), {}), "unapproved")
+    eq(Packs.refuse(m({ access = false }), { approved = 123 }), nil, "allowed by the player")
+    eq(Packs.refuse(m({ access = false }), { approved = "earlier" }), nil)
+end)
+test("a pack in a newer schema is not used, and the kept copy of its older one is", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { schema = 1 }), place, '{"end":1}' } }, {}, {})
+    local kept = keptOf("alpha")
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { schema = 2 }), place, '{"end":1}' } }, { alpha = kept }, {})
+    local p = Packs.providers.alpha
+    eq(p.state, "stale") eq(p.from, "cache") eq(p.manifest.version, 1) assert(p.why:find("schema 2", 1, true), p.why)
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { schema = 2 }), place, '{"end":1}' } }, {}, {})
+    p = Packs.providers.alpha
+    eq(p.state, "incompatible") eq(p.cols, nil) eq(Packs.usable("alpha"), false) eq(#Packs.problems(), 1, "said among the sources not giving what they have")
+end)
+test("a source whose provider does not say how its data may be used waits for the player, and the choice is kept", function()
+    local pack = { A = { manifestLine("alpha", "up-a", 1, { access = false }), place, '{"end":1}' } }
+    loadPacks(pack, {}, {}, nil, { now = 1000, workshop = function() return 777 end })
+    local p = Packs.providers.alpha
+    eq(p.state, "unapproved") eq(p.cols, nil) eq(Packs.usable("alpha"), false)
+    eq(Packs.ledger.alpha.approved, nil)
+    -- The player allows it; it is read again with the choice and the ledger as saved.
+    Packs.approve("alpha", 1500)
+    local rows = Packs.settingsRows()
+    local saved
+    for _, r in ipairs(rows) do if r.id == "alpha" then saved = r end end
+    eq(saved.approved, 1500) eq(saved.since, 1000) eq(saved.workshop, "777") eq(saved.mod, "A")
+    eq(Packs.acceptSetting(saved), saved, "what is saved reads back as valid")
+    loadPacks(pack, {}, rows, nil, { now = 2000 })
+    eq(Packs.providers.alpha.state, "ok") eq(Packs.usable("alpha"), true)
+    eq(Packs.ledger.alpha.since, 1000, "first seen stays first seen") eq(Packs.ledger.alpha.read, 2000, "last read moves") eq(Packs.ledger.alpha.firstVersion, 1)
+end)
+test("a source in use before sources had a ledger counts as allowed, and says so", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { access = false }), place, '{"end":1}' } }, {}, { { id = "alpha", mod = "A", version = 1 } }, nil, { now = 5000 })
+    eq(Packs.providers.alpha.state, "ok") eq(Packs.ledger.alpha.approved, "earlier") eq(Packs.ledger.alpha.since, 5000)
+    eq(Packs.acceptSetting({ id = "x", approved = "later" }), nil) eq(Packs.acceptSetting({ id = 5 }), nil) eq(Packs.acceptSetting({ id = "x", schema = 0 }), nil)
+    eq(Packs.acceptSetting({ id = "x", retention = 5000 }), nil) eq(Packs.acceptSetting({ first = "name", ids = { "a", 3 } }), nil)
+    eq(Packs.acceptSetting({ first = "name", ids = { "a", "b" } }) ~= nil, true)
+end)
+test("a provider that allows no copy has none kept, and one that exists is not used and is emptied", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 0 }), place, '{"end":1}' } }, {}, {}, nil, { now = 100 })
+    local p = Packs.providers.alpha
+    eq(p.state, "ok") eq(p.save, nil, "nothing is written") eq(p.purge, nil)
+    -- A copy from before the provider said so: not used while the pack is broken, and let go.
+    local kept = keptOf("alpha")
+    kept[1].retention = nil
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { retention = 0 }), place, '{"end":9}' } }, { alpha = kept }, {}, nil, { now = 100 })
+    p = Packs.providers.alpha
+    eq(p.purge, true) eq(p.state, "error", "the pack is broken and the copy may not be used") eq(p.cols, nil)
+end)
+test("a kept copy is let go once its pack has been away longer than the provider allows, the source and the choices stay", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 10 }), place, '{"end":1}' } }, {}, {}, nil, { now = 1000 })
+    local kept = keptOf("alpha")
+    eq(kept[1].retention, 10, "the copy carries the provider's retention")
+    local rows = Packs.settingsRows()
+    -- Ten days and a second later: past it. The pack is not installed any more.
+    loadPacks({}, { alpha = kept }, rows, nil, { now = 1000 + 10 * DAY + 1 })
+    local p = Packs.providers.alpha
+    eq(p.state, "absent") eq(p.purge, true) eq(p.cols, nil) assert(p.why:find("dropped after 10 days", 1, true), p.why)
+    eq(Packs.ledger.alpha.expired, 1000 + 10 * DAY + 1)
+    -- On the tenth day exactly it is still kept.
+    loadPacks({}, { alpha = kept }, rows, nil, { now = 1000 + 10 * DAY })
+    eq(Packs.providers.alpha.purge, nil)
+    -- With nothing stated the limit is the default; a copy kept before the ledger starts its clock at the ledger.
+    loadPacks({ A = { manifestLine("beta", "up-b", 1), place, '{"end":1}' } }, {}, {}, nil, { now = 0 })
+    local keptBeta = keptOf("beta")
+    loadPacks({}, { beta = keptBeta }, { { id = "beta", mod = "A", version = 1 } }, nil, { now = 50 * DAY })
+    eq(Packs.providers.beta.purge, nil, "a ledger that begins now has not run out")
+    eq(Packs.ledger.beta.read, 50 * DAY)
+    loadPacks({}, { beta = keptBeta }, { { id = "beta", mod = "A", version = 1, since = 0, read = 0 } }, nil, { now = Packs.KEEP_DAYS * DAY + 1 })
+    eq(Packs.providers.beta.purge, true)
+end)
+test("the schema, access and retention a provider states are kept in the copy and in the ledger", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 3, { schema = 1, access = "own survey", retention = 45 }), place, '{"end":1}' } }, {}, {}, nil, { now = 9 })
+    local l = Packs.ledger.alpha
+    eq(l.access, "own survey") eq(l.schema, 1) eq(l.retention, 45) eq(l.since, 9) eq(l.read, 9)
+    local m = Packs.manifest(keptOf("alpha")[1])
+    eq(m.access, "own survey") eq(m.schema, 1) eq(m.retention, 45)
+end)
+
+test("a source whose copy was let go keeps its ledger and the player's choices, now and in later sessions", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 10 }), place, '{"end":1}' } }, {}, { { id = "alpha", mod = "A", off = true, since = 1000, read = 1000 } }, nil, { now = 1000 })
+    local kept = keptOf("alpha")
+    local rows = Packs.settingsRows()
+    eq(rows[1].off, true)
+    loadPacks({}, { alpha = kept }, rows, nil, { now = 1000 + 11 * DAY })
+    eq(Packs.providers.alpha.purge, true)
+    rows = Packs.settingsRows()
+    local saved
+    for _, r in ipairs(rows) do if r.id == "alpha" then saved = r end end
+    assert(saved, "the row of the source is still saved")
+    eq(saved.off, true, "turned off stays off") eq(saved.since, 1000) eq(saved.expired, 1000 + 11 * DAY) eq(saved.mod, "A") eq(Packs.acceptSetting(saved), saved)
+    -- A later session: nothing kept, no pack. Still known, still off, still not forgotten.
+    loadPacks({}, {}, rows, nil, { now = 1000 + 20 * DAY })
+    rows = Packs.settingsRows()
+    saved = nil
+    for _, r in ipairs(rows) do if r.id == "alpha" then saved = r end end
+    assert(saved and saved.off == true and saved.since == 1000, "kept across sessions")
+    -- The pack comes back: its choices are as they were.
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { retention = 10 }), place, '{"end":1}' } }, {}, rows, nil, { now = 1000 + 30 * DAY })
+    eq(Packs.settings.off.alpha, true) eq(Packs.ledger.alpha.since, 1000)
+end)
+test("a pack that is installed but cannot be read does not keep serving a copy past what the provider allows", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 10 }), place, '{"end":1}' } }, {}, {}, nil, { now = 1000 })
+    local kept, rows = keptOf("alpha"), Packs.settingsRows()
+    local broken = { A = { manifestLine("alpha", "up-a", 2, { retention = 10 }), place, '{"end":9}' } }
+    loadPacks(broken, { alpha = kept }, rows, nil, { now = 1000 + 5 * DAY })
+    eq(Packs.providers.alpha.state, "stale") eq(Packs.providers.alpha.cols ~= nil, true, "within the ten days the copy stands in")
+    loadPacks(broken, { alpha = kept }, rows, nil, { now = 1000 + 11 * DAY })
+    eq(Packs.providers.alpha.state, "error") eq(Packs.providers.alpha.cols, nil) eq(Packs.providers.alpha.purge, true, "past them it is not used and is emptied")
+end)
+test("what a source's pack stops saying is said: a copy that stands in for a pack with no access statement can still be allowed", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1), place, '{"end":1}' } }, {}, {}, nil, { now = 1 })
+    local kept = keptOf("alpha")
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { access = false }), place, '{"end":1}' } }, { alpha = kept }, {}, nil, { now = 2 })
+    local p = Packs.providers.alpha
+    eq(p.state, "stale") eq(p.refused, "unapproved", "the newer pack was refused, and the source says so")
+end)
+test("a source the player had turned off before the ledger is not counted as allowed", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { access = false }), place, '{"end":1}' } }, {}, { { id = "alpha", mod = "A", version = 1, off = true } }, nil, { now = 5 })
+    eq(Packs.ledger.alpha.approved, nil) eq(Packs.providers.alpha.state, "unapproved")
+end)
+
 -- Journal ---------------------------------------------------------------------------------
 local Journal = require "KnoxAtlas/Journal"
 test("the journal keeps changes between visits as intervals, lets old ones go, and reads back", function()
@@ -2250,6 +2554,73 @@ test("a reminder is told once when it comes due, and can be dismissed", function
     Journal.load(Journal.rows())
     eq(Journal.reminders[1].told, true, "kept as told") eq(Journal.remind("Hut", 1, 1, 5).id, 2, "ids are not given twice")
     eq(Journal.dismiss(Journal.reminders[1]), true) eq(#Journal.reminders, 1)
+    Journal.reset()
+end)
+
+-- Transformations and gaps, apart from net changes (PRD 9: "Observable changes") ---------------------------------
+test("what the game turns into something else by itself is not counted as one thing removed and another added", function()
+    -- Three ice creams before; two melted ones, nails and the axe now. Food.updateRotting swaps a rotten item for its
+    -- ReplaceOnRotten type, so two of the three are the melted ones; the third was taken.
+    local added, removed, became = Memory.settle({ Ice = 3, Axe = 1 }, { Melted = 2, Axe = 1, Nail = 4 }, { Ice = "Melted" })
+    eq(became["Ice>Melted"], 2) eq(removed.Ice, 1) eq(added.Melted, nil) eq(added.Nail, 4) eq(Util.count(became), 1)
+    -- The target must really have arrived: a removal alone is only a removal.
+    added, removed, became = Memory.settle({ Ice = 3 }, {}, { Ice = "Melted" })
+    eq(removed.Ice, 3) eq(Util.isEmpty(became), true)
+    -- More melted ones than ice creams that went: only as many as went are transformations.
+    added, removed, became = Memory.settle({ Ice = 1, Melted = 1 }, { Melted = 4 }, { Ice = "Melted" })
+    eq(became["Ice>Melted"], 1) eq(added.Melted, 2) eq(removed.Ice, nil)
+    -- Nothing declared, nothing claimed.
+    added, removed, became = Memory.settle({ Ice = 1 }, { Melted = 1 }, nil)
+    eq(removed.Ice, 1) eq(added.Melted, 1) eq(Util.isEmpty(became), true)
+end)
+test("a visit that finds only melted food is a transformation, with no new contents for the revisit model", function()
+    Memory.reset() Journal.reset()
+    Memory.observe(seen({ Ice = 2 }, 10, { becomes = { Ice = "Melted" } }), true)
+    local r, change = Memory.observe(seen({ Melted = 2 }, 50), true)
+    eq(Util.isEmpty(change.added), true) eq(Util.isEmpty(change.removed), true) eq(change.became["Ice>Melted"], 2)
+    local e = Journal.add(r, change, 50, nil)
+    eq(#Journal.entries, 1, "no change entry beside it: nothing was added or removed") eq(e.kind, "transform") eq(e.turned, 2) eq(e.since, 10) eq(e.at, 50)
+    -- A change that is both: two entries, each of its own kind.
+    Memory.observe(seen({ Ice = 1, Melted = 2 }, 60, { becomes = { Ice = "Melted" } }), true)
+    r, change = Memory.observe(seen({ Melted = 3, Nail = 1 }, 90), true)
+    Journal.add(r, change, 90, nil)
+    eq(#Journal.entries, 3) eq(Journal.entries[2].kind, "change") eq(Journal.entries[2].gained, 1) eq(Journal.entries[3].kind, "transform")
+    Journal.load(Journal.rows())
+    eq(#Journal.entries, 3, "all kinds are read back") eq(Journal.entries[3].became["Ice>Melted"], 1)
+    Memory.reset() Journal.reset()
+end)
+test("what the game declared a container's food becomes is kept with it and read back checked", function()
+    files = {} Store.open(1) Memory.reset()
+    Memory.observe(seen({ Ice = 2 }, 1, { becomes = { Ice = "Melted" } }), true)
+    Memory.save() Memory.load()
+    eq(Memory.find("10,10,0:crate:0", 10, 10).becomes.Ice, "Melted")
+    local row = { key = "k", x = 1, y = 1, type = "crate", items = { Ice = 1 }, becomes = { Ice = 5 }, at = 1 }
+    local dir = "KnoxAtlas/" .. Store.world .. "/"
+    files[dir .. "cells.txt"] = '{"cell":"0_0"}\n#end'
+    files[dir .. "seen-0_0.txt"] = Json.encode(row) .. "\n#end"
+    Memory.load()
+    eq(Memory.find("k", 1, 1).becomes, nil, "a declaration that is not type to type is not kept")
+end)
+test("a span nobody saw is a gap of its own, once, and only when it is long enough to matter", function()
+    Journal.reset()
+    eq(Journal.session(100, 100.5, true), nil, "half an hour is not a gap") eq(Journal.session(nil, 50, true), nil, "nothing stamped before: nothing known")
+    local g = Journal.session(100, 172, true)
+    eq(g.kind, "gap") eq(g.why, "away") eq(g.since, 100) eq(g.at, 172)
+    eq(Journal.session(100, 172, true), g, "the same span is not told twice")
+    eq(Journal.session(200, 400, false).why, "unrecorded", "in single player the world did not go on without you: the game ended without a save")
+    eq(Journal.gap({ why = "because", since = 1, at = 2 }, 2, nil), nil, "only the reasons the journal knows")
+    eq(Journal.gap({ why = "away", since = 5, at = 2 }, 2, nil), nil)
+    local u = Journal.gap({ why = "unsynced", since = 300, at = 305, key = "1,1,0:crate:0", x = 1, y = 1, z = 0, name = "crate" }, 305, nil)
+    eq(u.key, "1,1,0:crate:0")
+    eq(Journal.gap({ why = "unsynced", since = 300, at = 310, key = "1,1,0:crate:0", x = 1, y = 1, z = 0 }, 310, nil), u, "the same container from the same last sight is one gap")
+    -- A change whose interval spans 90 to 180 holds the first gap (100 to 172) but not the one of one container.
+    eq(#Journal.gapsWithin(90, 180), 1) eq(Journal.gapsWithin(90, 180)[1].since, 100) eq(#Journal.gapsWithin(172, 180), 0, "a gap that ended when the interval began does not touch it")
+    Journal.load(Journal.rows())
+    eq(#Journal.entries, 3, "kept") eq(Journal.entries[1].why, "away") eq(Journal.entries[2].key, "1,1,0:crate:0")
+    local rows = Journal.rows()
+    rows[#rows + 1] = { t = "gap", at = 5, since = 1, why = "nonsense" }
+    rows[#rows + 1] = { t = "transform", at = 5, since = 1, key = "k", x = 1, y = 1, became = { a = "text" } }
+    eq(Journal.accept(rows[#rows]), nil, "a transformation whose count is not a number is set aside") eq(Journal.accept(rows[#rows - 1]), nil)
     Journal.reset()
 end)
 
@@ -2290,6 +2661,175 @@ test("revisit advice is words until enough outcomes, buildings and windows, and 
     Revisit.load(rows)
     eq(select(2, Revisit.estimate(key)), 120, "kept") eq(Revisit.scope(key).nb, 1)
     eq(Revisit.observe(key, "only", 120 * 24, true), "correlated", "a building and day already counted is not counted again after a reload")
+    Revisit.reset()
+end)
+
+-- Pooling across groups, world generations and rules followed during play (RSP-09, RSP-12, DAT-02) ----------------
+-- A scope with enough evidence across buildings and windows, and groups of given outcomes, as saved rows.
+local function pooled(groups, scope)
+    local rows = { { t = "scope", id = scope or "g|sp", n = 100, brier = 0, base = 0, buildings = { "a", "b", "c", "d" }, windows = { 1, 2, 3 } } }
+    for key, sf in pairs(groups) do rows[#rows + 1] = { t = "group", key = key, s = sf[1], f = sf[2] } end
+    Revisit.load(rows)
+end
+test("a sparse group borrows from compatible groups beside it, with a prior worth a few outcomes only", function()
+    -- Three kinds of room at the same elapsed time found new contents 8, 6 and 7 times in 10. Together 21 in 30:
+    -- a Beta(1, 1) prior makes their mean (1 + 21) / (2 + 30) = 22/32 = 0.6875, worth 30 / 5 = 6 outcomes.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    local pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "pooled") near(pool.mean, 0.6875, 1e-9) near(pool.strength, 6, 1e-9) eq(pool.outcomes, 30) eq(pool.groups, 3)
+    -- Agreement check: Q = 2 * (8 - 7)^2 / (10 * 0.7 * 0.3) = 0.952 against 5.991 (chi-square, 2 degrees of freedom).
+    near(pool.q, 2 / 2.1, 1e-9)
+    local p, n = Revisit.estimate("g|sp|garage|2")
+    near(p, 0.6875, 1e-9, "no outcomes of its own: the prior's mean") eq(n, 0)
+    Revisit.groups["g|sp|garage|2"] = { s = 1, f = 1 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    -- (6 * 0.6875 + 1) / (6 + 2) = 5.125 / 8, not the (1 + 1) / (2 + 2) = 0.5 of a Beta(1, 1) prior.
+    p, n = Revisit.estimate("g|sp|garage|2")
+    near(p, 0.640625, 1e-9) eq(n, 2)
+    -- The group's own outcomes are not also the prior's: asking about a member leaves it out.
+    eq(Revisit.pool("g|sp|kitchen|2").outcomes, 22)
+    -- A group in another time bucket, mode or rules generation is not a sibling.
+    eq(Revisit.pool("g|sp|garage|3").state, "own") eq(Revisit.pool("g|mp|garage|2").state, "own") eq(Revisit.pool("h|sp|garage|2").state, "own")
+    Revisit.reset()
+end)
+test("a group that agrees with the others is pooled with them; one that does not is split off and the answer widened", function()
+    -- Siblings 8, 6 and 7 in 10 and this group 9 in 10: p-bar = 30 / 40 = 0.75, Q = (0.25 + 2.25 + 0.25 + 2.25) / 1.875 = 2.667 against 7.815.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 }, ["g|sp|garage|2"] = { 9, 1 } })
+    local pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "pooled") near(pool.q, 2.6667, 1e-3)
+    near((Revisit.estimate("g|sp|garage|2")), (6 * 0.6875 + 9) / (6 + 10), 1e-9, "(6 * 22/32 + 9) / 16")
+    -- Siblings 9, 1 and 5 in 10: p-bar = 0.5, Q = (16 + 16 + 0) / 2.5 = 12.8 against 5.991: they are not one model.
+    pooled({ ["g|sp|kitchen|2"] = { 9, 1 }, ["g|sp|bedroom|2"] = { 1, 9 }, ["g|sp|store|2"] = { 5, 5 } })
+    pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "split") near(pool.q, 12.8, 1e-9)
+    near((Revisit.estimate("g|sp|garage|2")), 0.5, 1e-9, "a split group borrows nothing")
+    eq(Revisit.advice("g|sp|garage|2").text, "revisit_conflict", "and has no estimate of its own to give yet")
+    Revisit.groups["g|sp|garage|2"] = { s = 12, f = 0 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    local a = Revisit.advice("g|sp|garage|2")
+    eq(a.conflict, true) eq(a.p, nil, "no percentage while the groups disagree, however well calibrated") eq(a.text, "revisit_likely")
+    Revisit.reset()
+end)
+test("pooling needs enough groups, outcomes, buildings and windows, and says words, never a percentage, for what it borrowed", function()
+    -- One sibling only: nothing is borrowed.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    -- Two siblings with 4 outcomes between them: not enough.
+    pooled({ ["g|sp|kitchen|2"] = { 3, 1 }, ["g|sp|bedroom|2"] = { 0, 0 } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    -- Enough outcomes from one building and one window: a crowd in one place is one piece of evidence.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    Revisit.scores["g|sp"].buildings, Revisit.scores["g|sp"].nb, Revisit.scores["g|sp"].nw = { a = true }, 1, 1
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    Revisit.scores["g|sp"].nb, Revisit.scores["g|sp"].nw = 4, 3
+    local a = Revisit.advice("g|sp|garage|2")
+    eq(a.text, "revisit_pooled_likely") eq(a.pooled, true) eq(a.n, 30) eq(a.p, nil, "words only: the numbers are the others'")
+    -- What a group borrowed is there only while it has little of its own: its own ten outcomes speak for themselves.
+    Revisit.groups["g|sp|garage|2"] = { s = 8, f = 2 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    eq(Revisit.advice("g|sp|garage|2").text, "revisit_likely")
+    Revisit.reset()
+end)
+test("pooled groups are the same after saving and loading, and a let-go group leaves its parent", function()
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    local rows = Revisit.rows()
+    Revisit.load(rows)
+    near(Revisit.pool("g|sp|garage|2").mean, 0.6875, 1e-9)
+    local most = Revisit.MOST_GROUPS
+    Revisit.MOST_GROUPS = 3
+    -- A fourth group under other rules makes room by letting go of one of those: the other-scope one first.
+    Revisit.observe("h|sp|kitchen|2", "bx", 1, true)
+    Revisit.MOST_GROUPS = most
+    local left = 0
+    for _ in pairs(Revisit.members["g|sp|*|2"] or {}) do left = left + 1 end
+    eq(left, 2, "the group that was let go is no longer anyone's sibling")
+    Revisit.reset()
+end)
+test("a changed world starts a new generation, apart from the old, and unknown is not a change", function()
+    Revisit.reset()
+    local rules = { interval = 168, maxItems = 5, seenHours = 0 }
+    eq(Revisit.generation(rules), "168/5/0", "generation 0 keeps the key evidence was kept under before")
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY", seed = "abc", cells = "0,0,5,5" })), "first")
+    Revisit.observe(Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30), "b1", 100, true)
+    local old = Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30)
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY", seed = "abc", cells = "0,0,5,5" })), "same")
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY" })), "same", "a multiplayer client cannot read the seed: not known is not changed")
+    eq(Revisit.world.seed, "abc", "and what was known stays known")
+    local result, changed = Revisit.noteWorld({ maps = "Muldraugh, KY;Riverside, KY", seed = "abc" })
+    eq(result, "changed") eq(table.concat(changed, ","), "maps") eq(Revisit.worldEpoch, 1)
+    eq(Revisit.generation(rules), "168/5/0/w1")
+    local new = Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30)
+    eq(select(2, Revisit.estimate(new)), 0, "the new generation starts with nothing") eq(select(2, Revisit.estimate(old)), 1, "and the old one is kept, not deleted")
+    result, changed = Revisit.noteWorld({ maps = "Muldraugh, KY;Riverside, KY", seed = "other" })
+    eq(result, "changed") eq(changed[1], "seed") eq(Revisit.generation(rules), "168/5/0/w2")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.worldEpoch, 2, "kept") eq(Revisit.world.seed, "other") eq(select(2, Revisit.estimate(old)), 1)
+    eq(Revisit.accept({ t = "world", epoch = -1 }), nil) eq(Revisit.accept({ t = "world", epoch = 1, maps = 5 }), nil)
+    Revisit.reset()
+    eq(Revisit.worldEpoch, 0, "starting over is a new history")
+end)
+test("a container seen under another world generation is a new baseline, not a change", function()
+    Memory.reset()
+    Memory.observe(seen({ Axe = 1 }, 10), true)
+    local r, change, old, rebased = Memory.observe(seen({ Nail = 5 }, 50, { epoch = 1 }), true)
+    eq(change, nil) eq(rebased, true) eq(r.epoch, 1) eq(r.change, nil) eq(old.items.Axe, 1)
+    r, change, old, rebased = Memory.observe(seen({ Nail = 7 }, 90, { epoch = 1 }), true)
+    eq(rebased, false) eq(change.added.Nail, 2, "compared again from the visit after")
+    Memory.reset()
+end)
+test("a change in the loot rules, during play or between sessions, is noticed and separates evidence", function()
+    Revisit.reset()
+    local rules = { interval = 168, maxItems = 5, seenHours = 0, construction = true, safehouse = false }
+    eq((Revisit.noteRules(rules)), "first")
+    eq((Revisit.noteRules(rules)), "same")
+    eq((Revisit.noteRules({ interval = 168, maxItems = 5, seenHours = 0, safehouse = false })), "same", "an option that cannot be read now is not a change")
+    local result, changed = Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = true, safehouse = false })
+    eq(result, "changed") eq(table.concat(changed, ","), "interval") eq(Revisit.rulesEpoch, 0, "the interval is in a group's key already")
+    eq(Revisit.generation({ interval = 72, maxItems = 5, seenHours = 0 }), "72/5/0")
+    result, changed = Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = false })
+    eq(result, "changed") eq(changed[1], "construction") eq(Revisit.rulesEpoch, 1, "what the construction rule says is not in the key: a generation of its own")
+    eq(Revisit.generation({ interval = 72, maxItems = 5, seenHours = 0 }), "72/5/0/r1")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.rulesEpoch, 1) eq(Revisit.rulesSeen.construction, false) eq((Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = false })), "same", "a change between sessions is noticed against what was kept")
+    eq((Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = true })), "changed")
+    eq(Revisit.rulesEpoch, 2)
+    eq(Revisit.accept({ t = "rules", epoch = 1, construction = "yes" }), nil)
+    Revisit.reset()
+end)
+test("every change of the loot rules, A to B and back to A, is a new serial; a changed world does not throw away what was weighed about the interval", function()
+    Revisit.reset()
+    local a = { interval = 168, maxItems = 5, seenHours = 0, construction = true, safehouse = false }
+    local b = { interval = 72, maxItems = 5, seenHours = 0, construction = true, safehouse = false }
+    eq((Revisit.noteRules(a)), "first") eq(Revisit.rulesSerial, 0)
+    eq((Revisit.noteRules(b)), "changed") eq(Revisit.rulesSerial, 1)
+    eq((Revisit.noteRules(a)), "changed") eq(Revisit.rulesSerial, 2, "the same numbers again are not the same time")
+    eq((Revisit.noteRules(a)), "same") eq(Revisit.rulesSerial, 2)
+    Revisit.load(Revisit.rows())
+    eq(Revisit.rulesSerial, 2, "kept")
+    Revisit.reset()
+    Revisit.weigh(100, true) Revisit.weigh(100, true)
+    local n = Revisit.hypo.n
+    Revisit.noteWorld({ maps = "A" }) Revisit.noteWorld({ maps = "B" })
+    eq(Revisit.hypo.n, n, "what was weighed is kept: the interval is a rule of the server, not of how the world was generated")
+    Revisit.reset()
+end)
+test("a generation that is no longer used does not leave its scores behind, nor an empty parent", function()
+    Revisit.reset()
+    local most = Revisit.MOST_GROUPS
+    Revisit.MOST_GROUPS = 2
+    Revisit.observe("old|sp|kitchen|2", "b1", 1, true)
+    Revisit.observe("new|sp|kitchen|2", "b1", 30, true)
+    eq(Revisit.scores["old|sp"] ~= nil, true) eq(Revisit.members["old|sp|*|2"] ~= nil, true)
+    -- A third group: past the most, the one of the other generation goes, and with it its scope and parent.
+    Revisit.observe("new|sp|bedroom|2", "b2", 60, false)
+    Revisit.MOST_GROUPS = most
+    eq(Revisit.groups["old|sp|kitchen|2"], nil) eq(Revisit.scores["old|sp"], nil) eq(Revisit.members["old|sp|*|2"], nil)
+    eq(Revisit.scores["new|sp"] ~= nil, true, "the scope being used keeps its scores") eq(Revisit.scores["new|sp"].n, 3 - 1)
+    -- A scope with scores but no group left in a saved file is not read back.
+    local rows = Revisit.rows()
+    rows[#rows + 1] = { t = "scope", id = "stray|sp", n = 5, brier = 1, base = 1, buildings = { "x" }, windows = { 1 } }
+    Revisit.load(rows)
+    eq(Revisit.scores["stray|sp"], nil) eq(Revisit.scores["new|sp"] ~= nil, true)
     Revisit.reset()
 end)
 
@@ -2359,6 +2899,101 @@ test("review: a journal entry for a container without a name of its own is named
     Journal.reset()
     Journal.add({ key = "c", x = 1, y = 1, type = "crate" }, { at = 2, since = 1, added = {}, removed = {} }, 2, nil)
     eq(Journal.recent(1)[1].name, "crate")
+    Journal.reset()
+end)
+
+-- Trips, not legs, are the samples (TEL-07) -------------------------------------------------------------------
+test("the legs of one trip count once: their totals, as the log of the ratio", function()
+    Travel.load({})
+    -- Two legs: 100 s expected and 120 taken, 200 expected and 260 taken. The trip: 300 expected, 380 taken.
+    Travel.addLeg(100, 120, "T1") Travel.addLeg(200, 260, "T1")
+    eq(Travel.eta, nil, "nothing is a sample until the trip is over")
+    local s = Travel.finishTrip()
+    eq(s.n, 1, "two correlated legs are one piece of evidence") near(s.mean, math.log(380 / 300), 1e-12)
+    eq(Travel.finishTrip(), nil, "and it counts once")
+    -- A leg of another trip finishes the one before it, with the legs it had.
+    Travel.addLeg(100, 110, "T2") Travel.addLeg(100, 130, "T3")
+    eq(Travel.eta.n, 2) near(Travel.eta.mean, (math.log(380 / 300) + math.log(110 / 100)) / 2, 1e-12)
+    eq(Travel.pending.trip, "T3")
+    -- A leg with no trip is a trip of its own (and ends the one waiting), and a leg that is no reading is not added to any.
+    Travel.addLeg(50, 60, nil) eq(Travel.eta.n, 4) eq(Travel.pending, nil)
+    eq(Travel.addLeg(1, 1000, "T4"), nil, "a leg 1000 times longer than expected") eq(Travel.pending, nil)
+    Travel.load({})
+end)
+test("an interval needs five trips, not five legs, and is from the trips' totals", function()
+    Travel.load({})
+    -- Four trips of three legs each (twelve legs) that all ran a fifth long.
+    for trip = 1, 4 do for _ = 1, 3 do Travel.addLeg(100, 120, "T" .. trip) end end
+    Travel.finishTrip()
+    eq(Travel.eta.n, 4) eq(Travel.interval(300), nil, "four trips say nothing yet, however many legs")
+    for _ = 1, 3 do Travel.addLeg(100, 120, "T5") end
+    Travel.finishTrip()
+    local lo, hi = Travel.interval(300)
+    -- Each trip: 300 expected, 360 taken, log(1.2); the spread is held at a tenth at least; t(4) = 2.132; sqrt(1 + 1/5).
+    local w = 2.132 * 0.1 * math.sqrt(1 + 1 / 5)
+    near(lo, 300 * math.exp(math.log(1.2) - w), 1e-6) near(hi, 300 * math.exp(math.log(1.2) + w), 1e-6)
+    Travel.load({})
+end)
+test("trips driven after an interval was shown are held against it, and it widens when they leave it too often", function()
+    Travel.load({})
+    Travel.eta = { n = 5, mean = 0, m2 = 0 }
+    -- The interval for 100 s is 100 * exp(+-0.2335): 79.2 to 126.3. A trip of 100 is in it, one of 300 is not.
+    Travel.commit(100, 100)
+    eq(Travel.cover.n, 1) eq(Travel.cover.hit, 1)
+    Travel.commit(100, 300)
+    eq(Travel.cover.n, 2) eq(Travel.cover.hit, 1)
+    eq(Travel.widening(), 1, "two trips are too few to judge by")
+    -- Ten held-out trips of which six were inside: 0.9 / 0.6 = 1.5 times as wide.
+    Travel.eta, Travel.cover = { n = 5, mean = 0, m2 = 0 }, { n = 10, hit = 6 }
+    near(Travel.widening(), 1.5, 1e-12)
+    local lo, hi = Travel.interval(100)
+    local w = 2.132 * 0.1 * math.sqrt(1 + 1 / 5)
+    near(lo, 100 * math.exp(-1.5 * w), 1e-9) near(hi, 100 * math.exp(1.5 * w), 1e-9)
+    -- Eight in ten is as good as it is meant to be (nine in ten, not less than eight); two in ten is widened at most twofold.
+    Travel.cover = { n = 10, hit = 8 } eq(Travel.widening(), 1)
+    Travel.cover = { n = 10, hit = 2 } eq(Travel.widening(), 2)
+    -- Only the latest forty are held: at the limit a new one makes room by fading the rest.
+    Travel.eta, Travel.cover = { n = 5, mean = 0, m2 = 0 }, { n = 40, hit = 36 }
+    Travel.commit(100, 300)
+    eq(Travel.cover.n, 40) near(Travel.cover.hit, 36 * 39 / 40, 1e-9)
+    Travel.load({})
+end)
+test("what was kept before trips were told apart from legs is kept, not used, and a trip being driven survives a restart", function()
+    Travel.load({ { t = "eta", n = 7, mean = 0.1, m2 = 0.2 } })
+    eq(Travel.eta, nil, "samples that were legs are not trips") eq(Travel.interval(100), nil)
+    local rows = Travel.rows()
+    local legacy = nil
+    for _, r in ipairs(rows) do if r.t == "eta" then legacy = r end end
+    eq(legacy.n, 7) eq(legacy.by, nil, "written back as it was")
+    Travel.addLeg(100, 120, "T9") Travel.addLeg(100, 150, "T9")
+    Travel.cover = { n = 9, hit = 7 }
+    Travel.eta = { n = 6, mean = 0.2, m2 = 0.05 }
+    Travel.load(Travel.rows())
+    eq(Travel.pending.trip, "T9") eq(Travel.pending.legs, 2) eq(Travel.pending.a, 270) eq(Travel.eta.n, 6) eq(Travel.cover.hit, 7) eq(Travel.legacy.n, 7)
+    eq(Travel.accept({ t = "pending", trip = "T", e = 0, a = 5, legs = 1 }), nil, "a trip that expected nothing") eq(Travel.accept({ t = "cover", n = 3, hit = 4 }), nil)
+    eq(Travel.accept({ t = "eta", by = "legs", n = 3, mean = 0, m2 = 0 }), nil)
+    Travel.load({})
+end)
+
+test("the widening of an interval is judged by the interval it widened, not by its own result", function()
+    Travel.load({})
+    -- Ten held-out trips, six inside: widened 1.5 times. A trip of 135 s against 100 s expected is outside the plain
+    -- interval (100 * exp(0.2335) = 126.3 s) and inside the widened one (100 * exp(0.3503) = 141.95 s): it is a miss.
+    Travel.eta, Travel.cover = { n = 5, mean = 0, m2 = 0 }, { n = 10, hit = 6 }
+    local lo, hi = Travel.interval(100)
+    near(hi, 141.95, 0.01) near(select(2, Travel.interval(100, true)), 126.3, 0.05)
+    Travel.commit(100, 135)
+    eq(Travel.cover.n, 11) eq(Travel.cover.hit, 6, "a miss of the plain interval, so the widening is not talked out of by itself")
+    Travel.load({})
+end)
+test("a gap still going on is extended, and a gap row naming a container without its place is not read", function()
+    Journal.reset()
+    local g = Journal.gap({ why = "unsynced", since = 300, at = 305, key = "1,1,0:crate:0", x = 1, y = 1, z = 0 }, 305, nil)
+    eq(Journal.gap({ why = "unsynced", since = 300, at = 400, key = "1,1,0:crate:0", x = 1, y = 1, z = 0 }, 400, nil), g)
+    eq(g.at, 400, "the span runs to the latest time it could still not be seen") eq(#Journal.entries, 1)
+    eq(Journal.accept({ t = "gap", at = 9, since = 1, why = "unsynced", key = "k" }), nil, "no place: not a gap of the whole world")
+    eq(Journal.accept({ t = "gap", at = 9, since = 1, why = "unsynced", key = "k", x = 1, y = 1 }) ~= nil, true)
+    eq(Journal.accept({ t = "gap", at = 9, since = 1, why = "away" }) ~= nil, true, "the whole world: no key")
     Journal.reset()
 end)
 
@@ -3936,6 +4571,29 @@ test("lab find: a whole item ID matches only that item; part of one matches ever
     eq((Query.eval(whole, rec({ "base.saw_flint" }))), false, "not the flint saw")
     eq((Query.eval(whole, rec({ "base.sawflylarva" }))), false, "nor a caterpillar")
     eq((Query.eval(part, rec({ "base.saw_flint" }))), true) eq((Query.eval(part, rec({ "base.sawflylarva" }))), true)
+end)
+test("the game checks the rules and the world, says so once, and a changed mod folder or version is a change of the manifest", function()
+    local Game = require "KnoxAtlas/Game"
+    Revisit.reset()
+    local value = { HoursForLootRespawn = 168, MaxItemsForLootRespawn = 5, SeenHoursPreventLootRespawn = 0, ConstructionPreventsLootRespawn = true }
+    local told = {}
+    local s1, s2, s3, s4 = getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText
+    getSandboxOptions = function() return { getOptionByName = function(_, name) return value[name] ~= nil and { getValue = function() return value[name] end } or nil end } end
+    getSpecificPlayer = function() return {} end
+    HaloTextHelper = { addBadText = function(_, text) told[#told + 1] = text end }
+    getText = function(key, ...) return key end
+    eq(Game.checkRules("test"), "first") eq(Game.checkRules("test"), "same") eq(#told, 0)
+    value.MaxItemsForLootRespawn = 8
+    eq(Game.checkRules("test"), "changed") eq(#told, 1) eq(told[1], "UI_KnoxAtlas_rulesChanged")
+    eq(Game.checkRules("test"), "same") eq(#told, 1, "told once, not on every check")
+    getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText = s1, s2, s3, s4
+    Revisit.reset()
+    -- A manifest from before the layout was kept: that part is not a change.
+    local now = { game = "42.22.2 x", atlas = "2.2.1", mods = "A;B", layout = "A:42:1.0;B:common:2" }
+    eq(#Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "A;B" }, now), 0)
+    eq(table.concat(Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "A;B", layout = "A:42:1.0;B:42:2" }, now), ","), "layout", "a mod now read from another version folder")
+    eq(table.concat(Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "B;A", layout = now.layout }, now), ","), "mods", "the same mods in another load order")
+    eq(#Game.manifestChanges(nil, now), 0)
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

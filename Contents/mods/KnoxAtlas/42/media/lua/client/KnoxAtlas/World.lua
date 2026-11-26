@@ -3,7 +3,7 @@
 -- disk: about 10,000 buildings and 86,000 rooms index in under half a second.
 local Names = require "KnoxAtlas/Names"
 local Util = require "KnoxAtlas/Util"
-local World = { ready = false, buildings = {}, byRoom = {}, rooms = {}, frequency = {}, count = 0, byId = {} }
+local World = { ready = false, buildings = {}, byRoom = {}, rooms = {}, frequency = {}, count = 0, byId = {}, under = {}, basements = 0 }
 
 local function nameOf(b)
     local best, bestDf = nil, nil
@@ -23,6 +23,7 @@ end
 
 function World.reset()
     World.ready, World.buildings, World.byRoom, World.rooms, World.frequency, World.count, World.byId = false, {}, {}, {}, {}, 0, {}
+    World.under, World.basements = {}, 0
 end
 
 -- `list` behaves like a Java ArrayList of BuildingDef.
@@ -50,6 +51,13 @@ function World.builder(list)
             local x, y, x2, y2 = def:getX(), def:getY(), def:getX2(), def:getY2()
             local b = { index = #World.buildings + 1, id = tostring(x) .. "," .. tostring(y) .. "," .. tostring(x2) .. "," .. tostring(y2),
                 x = x, y = y, x2 = x2, y2 = y2, cx = (x + x2) / 2, cy = (y + y2) / 2, rooms = rooms, roomCount = n, minZ = level }
+            -- BuildingDef.isBasement() in 42.22.2 is "the first room is below ground" (javap -c). A
+            -- basement is a building of its own (Basements.createBasementBuildingDefs), put
+            -- under another one; nothing in the def says which.
+            if defs:get(0):getZ() < 0 then
+                b.basement = true
+                World.basements = World.basements + 1
+            end
             World.buildings[b.index] = b
             World.byId[b.id] = b
             for name in pairs(rooms) do
@@ -61,6 +69,44 @@ function World.builder(list)
                     World.rooms[#World.rooms + 1] = name
                 end
                 list2[#list2 + 1] = b.index
+            end
+        end
+        return false
+    end
+end
+
+-- Which building each basement lies under, as a job. `at(x, y)` gives the building def that has a
+-- room on the ground floor at a tile, or nil: IsoMetaGrid.getBuildingAt(x, y, 0), which asks the
+-- chunk's rooms at that level. (The two-argument getBuildingAt takes the first building whose
+-- bounding box holds the tile, a basement included, so it is not used.) A basement is probed at its
+-- middle and just inside its four corners and goes under the building most of those land in; one
+-- with nothing above any of them stays unlinked, and no building is qualified by it.
+-- World.under[id] lists the ids of the basements under the building `id`.
+function World.linker(at)
+    local i = 1
+    World.under = {}
+    return function()
+        for _ = 1, 20 do
+            local b = World.buildings[i]
+            if not b then return true end
+            i = i + 1
+            if b.basement then
+                local probes = { { b.cx, b.cy }, { b.x + 1, b.y + 1 }, { b.x2 - 1, b.y + 1 }, { b.x + 1, b.y2 - 1 }, { b.x2 - 1, b.y2 - 1 } }
+                local votes, best, bestVotes = {}, nil, 0
+                for _, p in ipairs(probes) do
+                    local above = World.fromDef(at(math.floor(p[1]), math.floor(p[2])))
+                    if above and not above.basement then
+                        votes[above.id] = (votes[above.id] or 0) + 1
+                        -- The first to reach the most votes keeps the lead: the middle's building on a tie.
+                        if votes[above.id] > bestVotes then best, bestVotes = above, votes[above.id] end
+                    end
+                end
+                if best then
+                    local list = World.under[best.id]
+                    if not list then list = {} World.under[best.id] = list end
+                    list[#list + 1] = b.id
+                    b.over = best.id
+                end
             end
         end
         return false

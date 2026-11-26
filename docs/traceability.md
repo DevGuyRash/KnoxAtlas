@@ -13,7 +13,7 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | DEP-05 | Lifecycle recovery | partly | World data survives reload in single player (lab); joining a dedicated server works (lab); reconnect, restart and update not tested. |
 | DEP-06 | Build and platform scope | partly | Claims are for 42.22.2 on Linux only; no other build or platform was run. |
 | DAT-01 | Game-first extraction | met | Items, rooms, buildings, roads and loot are read from the running game; checked in the game (single player, lab). |
-| DAT-02 | Active configuration | partly | Active mods, sandbox loot rules and map are read; changes mid-session are not followed. |
+| DAT-02 | Active configuration | partly | Active mods in load order with each one's version folder and version, sandbox loot rules and the map are read from the game; the loot rules are checked on load and every ten seconds, and a change starts a new generation of evidence and is said (unit tests; not checked in the game). Overrides are taken as the game resolved them (the runtime tables), not compared. |
 | DAT-03 | Universal catalog | partly | Items, places, streets, saved places, routes, vehicles, settings, listed places, sources and crafting recipes (the crafting and building lists, by name, category, what they make and need) in one search; a recipe is found with nothing known of where its items are; unit tests; recipes and tags not yet checked in the game. Vehicle definitions and other kinds of definition are not indexed. |
 | DAT-04 | Safe discovery | met | No server scripts are run; packs are data only (Packs.lua); unit tests. |
 | DAT-05 | Incremental invalidation | partly | A manifest of game version, KnoxAtlas version and active mods is compared on each load; changes are logged and said. The index itself is rebuilt each session in the background, not by partition. |
@@ -23,7 +23,7 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | DAT-09 | Coverage visibility | partly | Unknown values, hidden results and sources not in use are counted in search; unit tests. |
 | SRC-01 | Extensible source registry | met | Provider registry from Workshop snapshot packs, per-provider on/off and per-field precedence; unit tests; checked in the game (single player, lab). |
 | SRC-02 | Real adapter breadth | blocked | No real permitted provider pack exists; only test packs (lab/packs). Three independent providers not met. |
-| SRC-03 | Rights and access ledger | partly | Licence, attribution and lineage shown per source; a source whose pack is no longer installed can have what is kept of it forgotten (unit tests; the write checked in the game); no access ledger or retention policy. |
+| SRC-03 | Rights and access ledger | partly | Per source: licence, attribution, lineage and a ledger (mod and Workshop item, first seen, last read, access basis or the player's allowing, schema, retention) in its menu; a source in a schema this version cannot read, or with no access basis and not allowed, is not used; retention is enforced (no copy, or a copy emptied past it); forgetting what is kept (unit tests; not checked in the game). |
 | SRC-04 | Field-level mixing | met | Shared keys merge places; disagreements kept; saved places untouched; unit tests; checked in the game (single player, lab). |
 | SRC-05 | Lineage deduplication | met | Same lineage counts once when saying how many agree; unit tests. |
 | SRC-06 | Refresh controls | changed | Workshop delivery replaces live refresh (approved-scope.md): read on load and on request only. |
@@ -79,28 +79,28 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | MEM-03 | Post-action baseline | partly | The player's own transfers move the baseline; automation not covered. |
 | MEM-04 | Remembered item search | met | Remembered contents searched with age; checked in the game (single player, lab). |
 | MEM-05 | Identity continuity | partly | Containers no longer there are marked gone; moved containers not followed. |
-| MEM-06 | Unknown completeness | partly | Building counts say 'at least' when not all was loaded; no basement handling. |
-| MEM-07 | Change journal | partly | Journal of changes between visits as intervals with retention; unit tests; no synchronisation gaps or transformations. |
+| MEM-06 | Unknown completeness | partly | Building counts say 'at least' when not all was loaded and while a basement (a building of its own, linked to the building above by position) was never counted, or rooms below ground in its own definition were not loaded (unit tests; the link and the survey not checked in the game). |
+| MEM-07 | Change journal | partly | Journal of net changes between visits as intervals with retention, of transformations (food the game turns into another item, taken to be so only when the target is there) and of gaps (away, unrecorded, unsynchronised, world changed) as separate entries (unit tests; not checked in the game, and in multiplayer an unsynchronised container is only noticed after six seconds). |
 | MEM-08 | Private controls | partly | Exclusions, notes, saved places, reminders and retention; unit tests. |
 | RSP-01 | Direct settings first | met | Loot rules read from sandbox options and the game's code (Restock.lua); unit tests. |
-| RSP-02 | Versioned mechanics | partly | Rules follow 42.22.2 LootRespawn; no version table. |
+| RSP-02 | Versioned mechanics | partly | Restock.MECHANICS tables the comparator, schedule, zones, eligibility and exceptions of 42.22.2's LootRespawn with where each was read; checked against the running build and its options at start (another build: unverified, nothing claimed) and against the jar by tools/check.py --game (unit tests; not checked in the game, nor against a non-admin client on controlled server settings). |
 | RSP-03 | Threshold versus yield | partly | Threshold (max items) and roll are said apart in text. |
 | RSP-04 | Interval-aware timing | partly | Tick windows from the interval; unknown phase in MP said as unsure. |
 | RSP-05 | Contamination | partly | Multiplayer evidence kept apart from single player; no other-player detection. |
 | RSP-06 | Correlation control | met | One outcome per building per day; unit tests. |
 | RSP-07 | Bounded hypotheses | partly | Where the loot rules cannot be read, a fixed set of intervals, 'no respawn' and 'something else' are weighed by revisits and said as a range, never the largest candidate by default; unit tests. Not visible in single player, where the rules are read. |
 | RSP-08 | Revisit model | partly | Revisit model on new contents seen, worded as revisits, not restock; unit tests. |
-| RSP-09 | Scoped pooling | partly | Groups by rules generation, mode, room kind and time; no pooling across groups. |
+| RSP-09 | Scoped pooling | partly | Groups by rules generation, mode, room kind and time; a sparse group borrows a prior from the groups beside it (other room kinds, same generation, mode and time bucket) only with enough across buildings and days and while they agree (Cochran's Q); disagreement splits it off and withholds a percentage (unit tests). No pooling across rules generations, modes or servers, and no wider server-wide prior. |
 | RSP-10 | Prospective calibration | partly | Prequential Brier against a constant baseline, with reliability bins per scope, saved and shown in the revisit text; unit tests; not seen in the game with real revisits. |
 | RSP-11 | Abstention and wording | met | Words until 100 outcomes, 20 buildings, 5 windows and beating the baseline; unit tests. |
-| RSP-12 | Rule/profile changes | partly | A change of loot rules starts a new generation; world generation changes not detected. |
+| RSP-12 | Rule/profile changes | partly | A change of loot rules, of what the construction or safehouse rule says, or of the world (maps; in single player the saved seed and bounds) starts a new generation of evidence and containers seen under another are not compared with; saved places and routes are never touched (unit tests; not checked in the game). A multiplayer client cannot read the seed, so a change only it would show is not detected. |
 | TEL-01 | Actual vehicle reads | partly | Engine, tires, tow and load read (javap-checked); not exercised in a drive this session. |
 | TEL-02 | Unit-aware clocks | partly | Active time leaves pauses out and counts game speed; MP clock not modelled. |
 | TEL-03 | Two ETA meanings | met | Expected time and steady-speed time with their assumptions; planned stays at stops are said apart (plus N at stops); unit tests; checked in the game (single player, lab). |
 | TEL-04 | Fuel contamination | partly | Refills, vehicle or tow changes and fuel lost standing still restart learning; not exercised in a drive. |
 | TEL-05 | Context and pooling | partly | Contexts by vehicle, tow and heavy load, falling back to the vehicle; unit tests. |
 | TEL-06 | Correct bounded moments | met | Welford moments with documented forgetting checked against hand-worked values; unit tests. |
-| TEL-07 | Calibrated route uncertainty | partly | Interval from how earlier legs went after five; legs not split by correlation. |
+| TEL-07 | Calibrated route uncertainty | partly | The legs of a trip count once (the log of the ratio of their totals); the interval needs five trips and is widened up to twofold when the trips driven after it was shown leave it too often (unit tests, values worked by hand; not checked in a real drive). |
 | TEL-08 | Anomaly proposals | partly | Leaving the planned way three times near one place proposes avoiding it; unit tests. |
 | SYS-01 | Explicit module boundaries | partly | Modules per concern (docs/developing.md); no enforced boundaries. |
 | SYS-02 | Budgeted scheduling | met | Work queue with frame budgets; pack steps measured at about half a millisecond in plain Lua 5.1. |

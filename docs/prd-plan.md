@@ -23,9 +23,9 @@ The status after 2.1.0, from an independent review of all 114 requirements: 18 m
 
 ## Stage D: memory, inference and vehicles
 
-12. **Memory.** *Journal and reminders done (PR 45); synchronisation gaps and basements not.* A journal of changes, notes, bookmarks, reminders, retention choices, container identity across replacement. MEM-01 to MEM-08.
-13. **Restock inference.** *Revisit model with its gate done (PRs 46, 48); no mechanics hypotheses.* Hypotheses, revisit predictions and calibration, held back as words until the evidence passes the PRD's gate. RSP-04 to RSP-12.
-14. **Vehicles and travel.** *Done (PRs 47, 48); not checked in a real drive.* Condition, load and tow; fuel contamination; bounded statistics and calibrated uncertainty; anomaly proposals. TEL-01 to TEL-08.
+12. **Memory.** *Journal and reminders done (PR 45); basements, transformations and synchronisation gaps added after, not checked in the game.* A journal of changes, notes, bookmarks, reminders, retention choices, container identity across replacement. MEM-01 to MEM-08.
+13. **Restock inference.** *Revisit model with its gate done (PRs 46, 48); pooling across room kinds, world and rules generations and the version table of the restock mechanics added after, not checked in the game; no mechanics hypotheses.* Hypotheses, revisit predictions and calibration, held back as words until the evidence passes the PRD's gate. RSP-04 to RSP-12.
+14. **Vehicles and travel.** *Done (PRs 47, 48); trips, not legs, are the samples of the time interval; not checked in a real drive.* Condition, load and tow; fuel contamination; bounded statistics and calibrated uncertainty; anomaly proposals. TEL-01 to TEL-08.
 
 ## Stage E: qualification
 
