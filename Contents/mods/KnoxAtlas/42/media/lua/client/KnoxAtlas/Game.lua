@@ -241,8 +241,9 @@ local function loader()
             Options.loadWorld()
             stage = 1.5
         elseif stage == 1.5 then
-            Places.load()
-            stage = 1.7
+            -- Saved places, a line a step.
+            step = step or Places.loadJob()
+            if step() then stage, step = 1.7, nil end
         elseif stage == 1.7 then
             local file = files[f]
             if not file then

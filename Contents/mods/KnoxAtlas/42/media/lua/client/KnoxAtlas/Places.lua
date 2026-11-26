@@ -124,36 +124,69 @@ function Places.aRoute(row)
     return row
 end
 
-function Places.load()
-    Places.list, Places.routes, Places.nextId = {}, {}, 1
-    for _, row in ipairs(Store.load("places", aPlace) or {}) do
-        Places.list[#Places.list + 1] = row
-        if row.id and row.id >= Places.nextId then Places.nextId = row.id + 1 end
-    end
-    -- An id is never given twice, even after the place that had it is gone: a collection
-    -- may still point at it.
-    local kept = (Store.load("ids") or {})[1]
-    if kept and type(kept.next) == "number" and kept.next > Places.nextId then Places.nextId = kept.next end
-    Places.routes = Store.load("routes", function(row) return type(row.name) == "string" and Places.aRoute(row) or nil end) or {}
-    Places.collections = Store.load("collections", function(row)
-        if type(row.name) ~= "string" or type(row.members) ~= "table" then return nil end
-        for _, m in ipairs(row.members) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then return nil end end
-        return row
-    end) or {}
-    Places.progress = {}
-    for _, row in ipairs(Store.load("trips", function(row) return type(row.name) == "string" and type(row.done) == "table" and type(row.skipped) == "table" and row or nil end) or {}) do
-        local passed = nil
-        if type(row.passed) == "table" then
-            passed = {}
-            for _, p in ipairs(row.passed) do
-                if type(p) == "table" and type(p.stop) == "number" and type(p.x) == "number" and type(p.y) == "number" then passed[#passed + 1] = p end
+-- The files saved places are kept in, each with what makes a row usable and what to do
+-- with the rows once read.
+local function files()
+    return {
+        { "places", aPlace, function(rows)
+            Places.list, Places.nextId = {}, 1
+            for _, row in ipairs(rows) do
+                Places.list[#Places.list + 1] = row
+                if row.id and row.id >= Places.nextId then Places.nextId = row.id + 1 end
             end
+        end },
+        -- An id is never given twice, even after the place that had it is gone: a
+        -- collection may still point at it.
+        { "ids", nil, function(rows)
+            local kept = rows[1]
+            if kept and type(kept.next) == "number" and kept.next > Places.nextId then Places.nextId = kept.next end
+        end },
+        { "routes", function(row) return type(row.name) == "string" and Places.aRoute(row) or nil end, function(rows) Places.routes = rows end },
+        { "collections", function(row)
+            if type(row.name) ~= "string" or type(row.members) ~= "table" then return nil end
+            for _, m in ipairs(row.members) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then return nil end end
+            return row
+        end, function(rows) Places.collections = rows end },
+        { "trips", function(row) return type(row.name) == "string" and type(row.done) == "table" and type(row.skipped) == "table" and row or nil end, function(rows)
+            Places.progress = {}
+            for _, row in ipairs(rows) do
+                local passed = nil
+                if type(row.passed) == "table" then
+                    passed = {}
+                    for _, p in ipairs(row.passed) do
+                        if type(p) == "table" and type(p.stop) == "number" and type(p.x) == "number" and type(p.y) == "number" then passed[#passed + 1] = p end
+                    end
+                end
+                Places.progress[row.name] = { done = row.done, skipped = row.skipped, passed = passed }
+            end
+        end },
+        { "searches", function(row) return type(row.name) == "string" and type(row.query) == "string" and row or nil end, function(rows) Places.searches = rows end },
+        { "folders", function(row) return type(row.folder) == "string" and row or nil end, function(rows)
+            Places.hiddenFolders = {}
+            for _, row in ipairs(rows) do Places.hiddenFolders[row.folder] = true end
+        end },
+    }
+end
+
+-- Everything saved, as a job: one file after another, a line a step.
+function Places.loadJob()
+    local list, f, step, out = files(), 1, nil, nil
+    Places.list, Places.routes, Places.collections, Places.searches, Places.progress, Places.hiddenFolders, Places.nextId = {}, {}, {}, {}, {}, {}, 1
+    return function()
+        local file = list[f]
+        if not file then return true end
+        if not step then step, out = Store.loadJob(file[1], file[2]) end
+        if step() then
+            file[3](out.rows or {})
+            f, step = f + 1, nil
         end
-        Places.progress[row.name] = { done = row.done, skipped = row.skipped, passed = passed }
+        return false
     end
-    Places.searches = Store.load("searches", function(row) return type(row.name) == "string" and type(row.query) == "string" and row or nil end) or {}
-    Places.hiddenFolders = {}
-    for _, row in ipairs(Store.load("folders", function(row) return type(row.folder) == "string" and row or nil end) or {}) do Places.hiddenFolders[row.folder] = true end
+end
+
+function Places.load()
+    local step = Places.loadJob()
+    while not step() do end
 end
 
 -- Export and import ------------------------------------------------------------------

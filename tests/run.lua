@@ -1994,5 +1994,18 @@ test("renaming a saved route renames the trip being followed on it, for saving a
     eq(Route.plan.name, "Jog", "undo keeps the name it has now")
 end)
 
+test("revisit pairs past the most kept: the first counted go first, never the window being counted", function()
+    Revisit.reset()
+    local saved = Revisit.MOST_SEEN
+    Revisit.MOST_SEEN = 3
+    Revisit.observe("g|sp|k|1", "a", 0, true) Revisit.observe("g|sp|k|1", "b", 24, true) Revisit.observe("g|sp|k|1", "c", 48, true)
+    Revisit.observe("g|sp|k|1", "d", 72, true)
+    eq(Revisit.seenCount, 3, "kept to the most") eq(Revisit.seen["a@0"], nil, "the first counted went") eq(Revisit.seen["d@3"], true)
+    for _, b in ipairs({ "e", "f", "g" }) do Revisit.observe("g|sp|k|1", b, 72, true) end
+    eq(Revisit.observe("g|sp|k|1", "e", 73, true), "correlated", "pairs of the window being counted are kept, past the most if need be")
+    Revisit.MOST_SEEN = saved
+    Revisit.reset()
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
