@@ -249,6 +249,41 @@ function Game.save(why)
     Log.debug("save", { why = why, cells = cells, ms = getTimestampMs() - began })
 end
 
+-- Writes what the player made to a file, after saying what will be in it: names and
+-- notes are theirs, and a file can be passed on.
+local EXPORT = "export.txt"
+local IMPORT = "import.txt"
+function Game.exportPlaces()
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local rows = Places.exportRows()
+    local places, routes, collections = 0, 0, 0
+    for _, r in ipairs(rows) do
+        if r.t == "place" then places = places + 1 elseif r.t == "route" then routes = routes + 1 elseif r.t == "collection" then collections = collections + 1 end
+    end
+    Ask.confirm("places.export", getText("UI_KnoxAtlas_exportAsk", tostring(places), tostring(routes), tostring(collections), "Zomboid/Lua/KnoxAtlas/" .. EXPORT), function()
+        local ok = Store.writeFile(EXPORT, rows)
+        Log.info("store", { what = "exported", ok = ok, rows = #rows })
+        if not ok then Game.tell("exportFailed") end
+        return ok
+    end)
+end
+
+-- Reads Zomboid/Lua/KnoxAtlas/import.txt, says what it would add, and adds it on yes.
+function Game.importPlaces()
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local rows, why = Store.readFile(IMPORT, 20000)
+    if not rows then
+        Ask.confirm("places.import", getText(why == "missing" and "UI_KnoxAtlas_importMissing" or "UI_KnoxAtlas_importTooLong", "Zomboid/Lua/KnoxAtlas/" .. IMPORT), function() end)
+        return
+    end
+    local plan = Places.importPlan(rows)
+    if plan.notOurs then Ask.confirm("places.import", getText("UI_KnoxAtlas_importNotOurs"), function() end) return end
+    Ask.confirm("places.import", getText("UI_KnoxAtlas_importAsk", tostring(#plan.places), tostring(#plan.routes), tostring(#plan.collections), tostring(plan.already), tostring(plan.bad)), function()
+        Places.importApply(plan)
+        return true
+    end)
+end
+
 -- Puts the history of this world away and begins an empty one.
 function Game.startOver()
     if not Game.loaded then return false end

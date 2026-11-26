@@ -3,14 +3,15 @@
 local Log = require "KnoxAtlas/Log"
 local Ask = {}
 
-function Ask.text(intent, title, default, fn)
+-- `empty` allows an empty answer (clearing a note).
+function Ask.text(intent, title, default, fn, empty)
     local trace = Log.begin(intent, { asked = title, default = default })
     Log.current = trace.parent -- other things may happen while it is open
     local w, h = 360, 150
     local box = ISTextBox:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, title, default or "", nil,
         function(_, button)
             local value = string.gsub(string.gsub(button.parent.entry:getText(), "^%s+", ""), "%s+$", "")
-            if button.internal ~= "OK" or value == "" then
+            if button.internal ~= "OK" or (value == "" and not empty) then
                 trace:finish(false, "cancelled")
                 return
             end
@@ -18,7 +19,7 @@ function Ask.text(intent, title, default, fn)
             local ok = Log.guard("ask:" .. intent, fn, value)
             trace:finish(ok, ok and "done" or "failed", { entered = value })
         end, 0)
-    box.noEmpty = true
+    box.noEmpty = not empty
     box:initialise()
     box:addToUIManager()
     box:setAlwaysOnTop(true)

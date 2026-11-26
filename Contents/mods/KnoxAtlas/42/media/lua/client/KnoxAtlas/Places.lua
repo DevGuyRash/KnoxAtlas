@@ -2,15 +2,69 @@
 local Store = require "KnoxAtlas/Store"
 local Log = require "KnoxAtlas/Log"
 local Util = require "KnoxAtlas/Util"
-local Places = { list = {}, routes = {}, collections = {}, searches = {}, nextId = 1, dirty = false }
+local Places = { list = {}, routes = {}, collections = {}, searches = {}, nextId = 1, dirty = false, hiddenFolders = {} }
+
+-- How long a name, note or tag may be, and how many tags a place has.
+local LONGEST, TAGS = 200, 12
 
 Places.icons = { "map_star", "map_house", "map_lock", "map_apple", "map_medcross", "map_gun", "map_hammer", "map_fuel", "map_wrench", "map_book", "map_skull", "map_question", "map_x" }
 Places.colors = { { id = "white", 1, 1, 1 }, { id = "yellow", 1, 0.82, 0.25 }, { id = "green", 0.45, 0.85, 0.45 }, { id = "blue", 0.45, 0.7, 1 }, { id = "red", 1, 0.42, 0.38 } }
 
+-- A saved place as read from a file, or nil if it makes no sense. Anything optional that
+-- is wrong is dropped rather than the place.
 local function aPlace(row)
-    if type(row.x) ~= "number" or type(row.y) ~= "number" or type(row.name) ~= "string" then return nil end
+    if type(row.x) ~= "number" or type(row.y) ~= "number" or type(row.name) ~= "string" or row.name == "" then return nil end
+    if row.x < 0 or row.y < 0 or row.x > 100000 or row.y > 100000 then return nil end
+    row.name = string.sub(row.name, 1, LONGEST)
     if type(row.id) ~= "number" then row.id = nil end
+    if type(row.z) ~= "number" or row.z < -32 or row.z > 32 then row.z = 0 end
+    if type(row.note) ~= "string" then row.note = nil else row.note = string.sub(row.note, 1, LONGEST * 5) end
+    if type(row.folder) ~= "string" or row.folder == "" then row.folder = nil else row.folder = string.sub(row.folder, 1, LONGEST) end
+    if type(row.tags) ~= "table" then row.tags = nil
+    else
+        local tags = {}
+        for _, tag in ipairs(row.tags) do if type(tag) == "string" and #tags < TAGS then tags[#tags + 1] = string.sub(tag, 1, LONGEST) end end
+        row.tags = #tags > 0 and tags or nil
+    end
+    if row.hidden ~= true then row.hidden = nil end
+    if type(row.icon) ~= "string" then row.icon = "map_star" end
+    if type(row.color) ~= "string" then row.color = "yellow" end
     return row
+end
+Places.aPlace = aPlace
+
+-- "a, B ,a" -> { "a", "b" }: lower case, trimmed, each once.
+function Places.tagsFrom(text)
+    local out, seen = {}, {}
+    for piece in string.gmatch(text or "", "[^,]+") do
+        local tag = string.lower(Util.trim(piece))
+        if tag ~= "" and not seen[tag] and #out < TAGS then
+            seen[tag] = true
+            out[#out + 1] = string.sub(tag, 1, LONGEST)
+        end
+    end
+    return out
+end
+
+function Places.folders()
+    local seen, out = {}, {}
+    for _, place in ipairs(Places.list) do
+        if place.folder and not seen[place.folder] then seen[place.folder] = true out[#out + 1] = place.folder end
+    end
+    table.sort(out, function(a, b) return string.lower(a) < string.lower(b) end)
+    return out
+end
+
+-- Drawn on the map: not hidden itself, nor its folder.
+function Places.shown(place)
+    return not place.hidden and not (place.folder and Places.hiddenFolders[place.folder])
+end
+
+function Places.setFolderShown(folder, shown)
+    Places.hiddenFolders[folder] = not shown or nil
+    local rows = {}
+    for name in pairs(Places.hiddenFolders) do rows[#rows + 1] = { folder = name } end
+    Store.save("folders", rows)
 end
 
 function Places.aRoute(row)
@@ -40,6 +94,76 @@ function Places.load()
         return row
     end) or {}
     Places.searches = Store.load("searches", function(row) return type(row.name) == "string" and type(row.query) == "string" and row or nil end) or {}
+    Places.hiddenFolders = {}
+    for _, row in ipairs(Store.load("folders", function(row) return type(row.folder) == "string" and row or nil end) or {}) do Places.hiddenFolders[row.folder] = true end
+end
+
+-- Export and import ------------------------------------------------------------------
+
+local function copy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, inner in pairs(v) do out[k] = copy(inner) end
+    return out
+end
+
+-- Everything the player made, as rows to write: { t = "place" | "route" | "collection", ... }.
+function Places.exportRows()
+    local rows = { { t = "knoxatlas", format = 1 } }
+    for _, p in ipairs(Places.list) do local r = copy(p) r.t = "place" rows[#rows + 1] = r end
+    for _, r0 in ipairs(Places.routes) do local r = copy(r0) r.t = "route" rows[#rows + 1] = r end
+    for _, c in ipairs(Places.collections) do local r = copy(c) r.t = "collection" rows[#rows + 1] = r end
+    return rows
+end
+
+local function samePlace(a, b) return a.name == b.name and math.abs(a.x - b.x) <= 1 and math.abs(a.y - b.y) <= 1 end
+
+-- What importing rows would do, without doing it: { places, routes, collections } to add,
+-- how many are already here, and how many make no sense.
+function Places.importPlan(rows)
+    local plan = { places = {}, routes = {}, collections = {}, already = 0, bad = 0 }
+    if type(rows[1]) ~= "table" or rows[1].t ~= "knoxatlas" then plan.notOurs = true return plan end
+    for i = 2, #rows do
+        local row = rows[i]
+        local t = row.t
+        row.t = nil
+        if t == "place" then
+            local p = aPlace(row)
+            if not p then plan.bad = plan.bad + 1
+            else
+                local here = false
+                for _, q in ipairs(Places.list) do if samePlace(p, q) then here = true break end end
+                if here then plan.already = plan.already + 1 else plan.places[#plan.places + 1] = p end
+            end
+        elseif t == "route" then
+            local r = type(row.name) == "string" and Places.aRoute(row)
+            if not r then plan.bad = plan.bad + 1
+            elseif Places.findRoute(r.name) then plan.already = plan.already + 1
+            else plan.routes[#plan.routes + 1] = r end
+        elseif t == "collection" then
+            local ok = type(row.name) == "string" and type(row.members) == "table"
+            for _, m in ipairs(ok and row.members or {}) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then ok = false end end
+            if not ok then plan.bad = plan.bad + 1
+            elseif Places.find(Places.collections, row.name) then plan.already = plan.already + 1
+            else plan.collections[#plan.collections + 1] = row end
+        else plan.bad = plan.bad + 1 end
+    end
+    return plan
+end
+
+function Places.importApply(plan)
+    for _, p in ipairs(plan.places) do
+        p.id = Places.nextId
+        Places.nextId = Places.nextId + 1
+        Places.list[#Places.list + 1] = p
+    end
+    for _, r in ipairs(plan.routes) do Places.routes[#Places.routes + 1] = r end
+    for _, c in ipairs(plan.collections) do Places.collections[#Places.collections + 1] = c end
+    Util.sortBy(Places.routes, function(r) return string.lower(r.name) end)
+    Util.sortBy(Places.collections, function(r) return string.lower(r.name) end)
+    Store.save("collections", Places.collections)
+    Places.save()
+    Log.step("imported", { places = #plan.places, routes = #plan.routes, collections = #plan.collections, already = plan.already, bad = plan.bad })
 end
 
 -- Kept by name, newest replacing an older one of the same name.

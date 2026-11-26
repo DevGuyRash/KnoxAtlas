@@ -1015,6 +1015,38 @@ test("a picked saved place is not mistaken for another made since with the same 
 end)
 test("a picked item is kept by its ID, not its name, which changes with the language", function()
     index() eq(Picked.entry(Search.run("sledgehammer", 0, 0, 5)[1]).key, "item:Base.Sledge")
+-- Saved places ---------------------------------------------------------------------------
+test("saved places keep notes, tags, folders and floors, and are found by them", function()
+    index() files = {} Store.open(1) Places.load()
+    local p = Places.add("Main base", 10, 10, 0)
+    Places.change(p, "note", "Generator in the shed") Places.change(p, "tags", Places.tagsFrom(" Base, food ,base,  ")) Places.change(p, "folder", "Homes") Places.change(p, "z", 1)
+    eq(table.concat(p.tags, ","), "base,food", "lower case, trimmed, each once")
+    Places.load() local q = Places.list[1]
+    eq(q.note, "Generator in the shed") eq(q.folder, "Homes") eq(q.z, 1) eq(#q.tags, 2)
+    eq(titles("tag:food")[1], "Main base") eq(titles("folder:homes")[1], "Main base") eq(titles("generator")[1], "Main base")
+    eq(Search.run("generator", 0, 0, 5)[1].why[1], "note")
+    Places.setFolderShown("Homes", false) eq(Places.shown(q), false) Places.load() eq(Places.shown(Places.list[1]), false, "remembered")
+    Places.setFolderShown("Homes", true) Places.change(Places.list[1], "hidden", true) eq(Places.shown(Places.list[1]), false)
+end)
+test("a saved place that makes no sense is left out; one with a bad extra keeps the rest", function()
+    eq(Places.aPlace({ name = "x" }), nil) eq(Places.aPlace({ name = "", x = 1, y = 1 }), nil) eq(Places.aPlace({ name = "x", x = -5, y = 1 }), nil)
+    local p = Places.aPlace({ name = string.rep("n", 300), x = 1, y = 2, z = 99, tags = { "a", 7, "b" }, note = 5, folder = "" })
+    eq(#p.name, 200) eq(p.z, 0) eq(table.concat(p.tags, ","), "a,b") eq(p.note, nil) eq(p.folder, nil)
+end)
+test("an export can be imported elsewhere, says what it adds, and adds nothing twice", function()
+    index() files = {} Store.open(1) Places.load()
+    Places.add("Stash", 10, 10, 0) Places.saveRoute("Run", { stops = { { id = 1, name = "Stash", x = 10, y = 10 } }, vias = {}, avoid = {} })
+    Places.saveCollection("Tools", { { key = "item:Hammer", kind = "item", id = "Hammer", title = "Hammer" } })
+    eq(Store.writeFile("export.txt", Places.exportRows()), true)
+    worldName = "Other" files["KnoxAtlas/import.txt"] = files["KnoxAtlas/export.txt"] .. "\n{\"t\":\"place\",\"name\":\"broken\"}"
+    Store.open(1) Places.load() eq(#Places.list, 0)
+    local plan = Places.importPlan((Store.readFile("import.txt")))
+    eq(#plan.places, 1) eq(#plan.routes, 1) eq(#plan.collections, 1) eq(plan.bad, 1)
+    Places.importApply(plan) Places.load()
+    eq(#Places.list, 1) eq(#Places.routes, 1) eq(#Places.collections, 1)
+    plan = Places.importPlan((Store.readFile("import.txt"))) eq(plan.already, 3) eq(#plan.places, 0, "nothing twice")
+    eq(Places.importPlan({ { name = "x" } }).notOurs, true)
+    worldName = "Test"
 end)
 
 -- Log ----------------------------------------------------------------------------------
