@@ -243,7 +243,10 @@ function SearchBox:showChips(job, text)
     local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
     local list, rev = self.list, self.rev
     local function apply(out) self:setQuery(out, text, rev) end
-    local function menu(rows) Menus.open(rows, { surface = "results", focus = list }, getMouseX(), getMouseY()) end
+    -- While a chip's menu is open, the panel it came from stays.
+    local function menu(rows)
+        self.menuOpen = Menus.open(rows, { surface = "results", focus = list }, getMouseX(), getMouseY())
+    end
     -- An ALL_OF query is one chip, even when it found nothing: back to plain conditions,
     -- the other scope, or one part taken out.
     if tree and tree.op == "allof" then
@@ -526,7 +529,9 @@ function SearchBox:prerender()
     self.bar:setWidth(w)
     local barH = self:syncBar()
     -- Shown for a search, or while the field is being typed in (an empty one offers + Filter).
-    local show = #self.list.rows > 0 and (Util.trim(self.lastText) ~= "" or self.entry:isFocused())
+    -- (and while the mouse is on the panel, so a click on + Filter is not lost when the
+    -- field gives up focus).
+    local show = #self.list.rows > 0 and (Util.trim(self.lastText) ~= "" or self.entry:isFocused() or (self.panel:isVisible() and self.panel:isMouseOver()) or (self.menuOpen and Menus.isOpen()))
     if show then
         local h = math.min(self.list.total + 8, self.map.height * 0.6)
         self.panel:setX(self.x)
