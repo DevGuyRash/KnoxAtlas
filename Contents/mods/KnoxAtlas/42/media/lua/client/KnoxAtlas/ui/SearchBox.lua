@@ -168,7 +168,7 @@ function SearchBox:pick(result, how)
 end
 
 function SearchBox:firstRow()
-    for i, row in ipairs(self.list.rows) do if row.result then return i end end
+    for i, row in ipairs(self.list.rows) do if row.result or row.coords then return i end end
     return 0
 end
 
@@ -214,9 +214,14 @@ local WHY_TEXT = {
 }
 
 -- Puts a changed query back in the field; the search follows from there.
-function SearchBox:setQuery(tree, from)
-    -- Chips belong to the results on show; once the field says something else they are stale.
-    if from ~= self.entry:getInternalText() then return end
+function SearchBox:setQuery(tree, from, rev)
+    -- Chips belong to the results on show; once the field has changed since (even back to
+    -- the same words) their menus are stale and do nothing.
+    if from ~= self.entry:getInternalText() or (rev and rev ~= self.rev) then
+        Log.step("query edit dropped", { why = "the field changed since the menu was opened", from = from })
+        Game.tell("filterStale")
+        return
+    end
     local text = Query.print(tree)
     self.entry:setText(text)
     self.entry:focus()
@@ -228,16 +233,17 @@ end
 local SUGGEST = 5
 function SearchBox:showChips(job, text)
     local tree, chips = job.tree, {}
-    if not tree or job.problem then self.chips:setChips({}) return end
     local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
-    local list = self.list
-    local function apply(out) self:setQuery(out, text) end
+    local list, rev = self.list, self.rev
+    local function apply(out) self:setQuery(out, text, rev) end
     local function menu(rows) Menus.open(rows, { surface = "results", focus = list }, getMouseX(), getMouseY()) end
-    -- An ALL_OF query is one chip: back to plain conditions, or the other scope.
-    if tree.op == "allof" then
+    -- An ALL_OF query is one chip, even when it found nothing: back to plain conditions,
+    -- the other scope, or one part taken out.
+    if tree and tree.op == "allof" then
         self.chips:setChips({ { text = t("flt_allOfChip_" .. tree.scope), active = true, run = function() menu(FilterMenu.allOf(tree, apply)) end } })
         return
     end
+    if not tree or job.problem then self.chips:setChips({}) return end
     -- Every condition in use, words too, each with its menu: remove, leave out, either.
     for _, part in ipairs(Query.parts(tree)) do
         chips[#chips + 1] = { text = part.text, active = true, run = function() menu(FilterMenu.part(tree, part, apply)) end }
@@ -331,7 +337,7 @@ function SearchBox:show(text, job, began)
     local cx, cy, cz = Util.parseCoords(text)
     if cx then
         local target = Targets.coords(cx, cy, cz)
-        rows[#rows + 1] = { title = t("coordsGo", target.name), sub = t("coordsSub"), icon = "map_target",
+        rows[#rows + 1] = { title = t("coordsShow", target.name), sub = t("coordsSub"), icon = "map_target", coords = true,
             run = function()
                 Select.target(target)
                 Actions.centerOn(target.x, target.y)
@@ -484,7 +490,10 @@ function SearchBox:prerender()
 
     local text = self.entry:getInternalText()
     local now = getTimestampMs()
-    if text ~= self.pendingText then self.pendingText, self.pendingAt = text, now end
+    if text ~= self.pendingText then
+        self.pendingText, self.pendingAt = text, now
+        self.rev = (self.rev or 0) + 1
+    end
     if not Game.ready and (self:isTyping() or Util.trim(text) ~= "") then
         -- Someone is waiting for the index.
         Game.hurry = now
@@ -500,14 +509,19 @@ function SearchBox:prerender()
     elseif text ~= self.lastText and now - self.pendingAt >= Options.get("delay") or self.waiting then
         self.waiting = false
         self.lastText = text
-        if Util.trim(text) == "" then self.list:setRows({})
+        if Util.trim(text) == "" then
+            -- An empty field still offers + Filter, to build a search by clicking.
+            self.list:setRows({ { title = t("searchStart"), sub = t("searchStartHelp") } })
+            self.shownFor = text
+            self:showChips({ tree = { op = "and", list = {} }, facets = {}, labels = {} }, text)
         else Log.guard("search:run", self.runSearch, self, text) end
     end
     self.bar:setX(self.x)
     self.bar:setY(self:getBottom() + 2)
     self.bar:setWidth(w)
     local barH = self:syncBar()
-    local show = Util.trim(self.lastText) ~= "" and #self.list.rows > 0
+    -- Shown for a search, or while the field is being typed in (an empty one offers + Filter).
+    local show = #self.list.rows > 0 and (Util.trim(self.lastText) ~= "" or self.entry:isFocused())
     if show then
         local h = math.min(self.list.total + 8, self.map.height * 0.6)
         self.panel:setX(self.x)

@@ -617,7 +617,28 @@ local coordsGo = { id = "coordsGo", icon = "map_target", label = function() retu
     end }
 Actions.coordsGo = coordsGo
 
-Actions.map = { coordsHere, pickedMenu, followAgain, coordsGo, remindHere, goHere, addStops, detour, stopMenu, approach, areaSoft, areaHard, areaRemove, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
+-- A waypoint straight from coordinates: where, then a name; saved and shown.
+local coordsSave = { id = "coordsSave", icon = "map_star", label = function() return t("coordsSaveMenu") end,
+    when = function(ctx)
+        if ctx.surface ~= "map" then return false, "only on the map" end
+        return Game.loaded, "still loading"
+    end,
+    run = function(ctx)
+        local default = ctx.x and (tostring(math.floor(ctx.x)) .. ", " .. tostring(math.floor(ctx.y))) or ""
+        Ask.text("map.coordsSave", t("coordsAsk"), default, function(text)
+            local x, y, z = Util.parseCoords(text)
+            if not x then Game.tell("coordsBad") return end
+            Ask.text("map.coordsName", t("placeNameAsk"), tostring(x) .. ", " .. tostring(y), function(name)
+                local place = Places.add(name, x + 0.5, y + 0.5, z or 0, "map_star")
+                if not place then Game.tell("saveFailed") return end
+                Select.target(Targets.saved(place))
+                Actions.centerOn(place.x, place.y)
+            end)
+        end)
+        return "asked"
+    end }
+
+Actions.map = { coordsHere, pickedMenu, followAgain, coordsGo, coordsSave, remindHere, goHere, addStops, detour, stopMenu, approach, areaSoft, areaHard, areaRemove, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
     when = function(ctx)
         if not ctx.target then return false, "no target" end
         if not Game.loaded then return false, "still loading" end
