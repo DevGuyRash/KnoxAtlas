@@ -216,8 +216,14 @@ function FilterMenu.add(tree, job, apply)
                 end
                 return #out > 0 and table.concat(out, " ") or nil
             end),
-            typed("exact", t("flt_exact"), t("flt_exactAsk"), function(v) return '"' .. string.gsub(v, '"', "") .. '"' end),
-            typed("leaveOut", t("flt_leaveOut"), t("flt_leaveOutAsk"), function(v) return 'NOT "' .. string.gsub(v, '"', "") .. '"' end),
+            typed("exact", t("flt_exact"), t("flt_exactAsk"), function(v)
+                local w = Util.trim((string.gsub(tostring(v), '"', "")))
+                return w ~= "" and ('"' .. w .. '"') or nil
+            end),
+            typed("leaveOut", t("flt_leaveOut"), t("flt_leaveOutAsk"), function(v)
+                local w = Util.trim((string.gsub(tostring(v), '"', "")))
+                return w ~= "" and ('NOT "' .. w .. '"') or nil
+            end),
             typed("pattern", t("flt_pattern"), t("flt_patternAsk"), function(v) return "/" .. pattern(v) .. "/" end),
         }
     end }

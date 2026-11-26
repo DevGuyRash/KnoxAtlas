@@ -340,8 +340,12 @@ end
 -- (it sees the copy as Route.plan). `done(preview)` gets { plan, legs, length, before,
 -- revision } or nil when the change does nothing. Legs that nothing changed for are
 -- reused. Route.apply puts a preview in place only if the route has not changed since.
-function Route.preview(change, done)
+Route.previewSerial = 0
+function Route.preview(change, done, serial)
     if not Route.exists() then return false, "no route" end
+    -- Each preview asked for is numbered; one finishing after a newer one was asked for
+    -- is for an older question and is dropped.
+    if not serial then Route.previewSerial = Route.previewSerial + 1 serial = Route.previewSerial end
     local saved, trial = Route.plan, copy(Route.plan)
     quiet = true
     Route.plan = trial
@@ -431,6 +435,11 @@ function Route.preview(change, done)
             done(nil, "changed")
             return
         end
+        if serial ~= Route.previewSerial then
+            Log.step("route preview dropped", { why = "a newer preview was asked for" })
+            done(nil, "superseded")
+            return
+        end
         for _, l in ipairs(p.legs) do
             p.length = p.length + l.length + l.startGap + l.endGap
             -- A leg without roads (not ready, none near) is measured in a straight line.
@@ -489,7 +498,7 @@ function Route.newTrip() return Util.uid() end
 
 local function ensure()
     if not Route.plan then
-        Route.plan = { stops = {}, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = Route.objective or "fast", avoidHighways = Route.avoidHighways or false, nextId = 1, active = false, trip = Route.newTrip() }
+        Route.plan = { stops = {}, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = Route.objective or "fast", avoidHighways = Route.avoidHighways or false, nextId = 1, active = false, trip = Route.newTrip(), floorsKnown = true }
     end
     return Route.plan
 end
@@ -872,6 +881,8 @@ end
 function Route.previewOrder(done)
     if not Route.exists() then return false, "no route" end
     local version = Route.version
+    Route.previewSerial = Route.previewSerial + 1
+    local serial = Route.previewSerial
     local px, py = Route.env.position()
     -- On a copy of the list: the job never sees later edits, and they make it stale.
     local list = {}
@@ -880,11 +891,17 @@ function Route.previewOrder(done)
     local function finished()
         Log.step("best order worked out", { why = out.why, before = out.before and Util.round(out.before), after = out.after and Util.round(out.after), stops = #list })
         if Route.version ~= version then done(nil, "changed") return end
+        if serial ~= Route.previewSerial then
+            Log.step("best order dropped", { why = "a newer preview was asked for" })
+            done(nil, "superseded")
+            return
+        end
         if not out.order then done(nil, out.why) return end
-        local ok, why = Route.preview(function() return applyOrder(Route.plan, out) end, done)
+        local ok, why = Route.preview(function() return applyOrder(Route.plan, out) end, done, serial)
         if not ok then done(nil, why) end
     end
-    if Route.env.background then Route.env.background(step, finished, function() done(nil, "failed") end, "routeOrder")
+    -- The same key as other previews: asking for another stops this one.
+    if Route.env.background then Route.env.background(step, finished, function() done(nil, "failed") end, "routePreview")
     else
         while not step() do end
         finished()
@@ -1231,6 +1248,8 @@ function Route.restoreDraft(i)
     if not d then return false end
     table.remove(Route.drafts, i)
     Route.Drafts.dirty = true
+    -- Progress on a saved route's trip is kept for taking up again, as when loading another.
+    if Route.onLeave then Route.onLeave(Route.plan) end
     if Route.plan then Route.keepDraft(Route.plan, "replaced") end
     remember()
     Route.plan = copy(d)
@@ -1241,19 +1260,48 @@ function Route.restoreDraft(i)
     return true
 end
 
--- Drafts as a file of their own, a draft a line (Game.KEPT): read a line a step on
--- load, written when the game saves. `valid(row)` is set by Game (Places.aRoute).
+-- Drafts as a file of their own (Game.KEPT): a line for each draft without its stops,
+-- then a line for each stop, so no line is long to write or read. Read a line a step on
+-- load; written in steps by the regular save and when the game saves. `valid(plan)` is
+-- set by Game (Places.aRoute), and each draft put together is checked with it.
 Route.Drafts = { dirty = false }
 function Route.Drafts.accept(row)
-    if Route.Drafts.valid and Route.Drafts.valid(row) then return row end
+    if row.t == "draft" and type(row.i) == "number" and type(row.plan) == "table" then return row end
+    if row.t == "stop" and type(row.i) == "number" and type(row.s) == "table" then return row end
     return nil
 end
 function Route.Drafts.load(rows)
     Route.drafts = {}
-    for _, d in ipairs(rows) do if #Route.drafts < Route.DRAFTS then Route.drafts[#Route.drafts + 1] = d end end
+    local byI, order = {}, {}
+    for _, row in ipairs(rows) do
+        if row.t == "draft" and not byI[row.i] then
+            byI[row.i] = row.plan
+            row.plan.stops = {}
+            order[#order + 1] = row.i
+        elseif row.t == "stop" and byI[row.i] then
+            local stops = byI[row.i].stops
+            stops[#stops + 1] = row.s
+        end
+    end
+    local dropped = 0
+    for _, i in ipairs(order) do
+        local plan = byI[i]
+        if #Route.drafts < Route.DRAFTS and Route.Drafts.valid and Route.Drafts.valid(plan) then Route.drafts[#Route.drafts + 1] = plan
+        else dropped = dropped + 1 end
+    end
+    if dropped > 0 then Log.warn("drafts", { what = "not loaded", dropped = dropped, why = "did not read as a route, or more than " .. Route.DRAFTS }) end
     Route.Drafts.dirty = false
 end
-function Route.Drafts.rows() return Route.drafts end
+function Route.Drafts.rows()
+    local rows = {}
+    for i, d in ipairs(Route.drafts) do
+        local head = {}
+        for k, v in pairs(d) do if k ~= "stops" then head[k] = v end end
+        rows[#rows + 1] = { t = "draft", i = i, plan = head }
+        for _, s in ipairs(d.stops) do rows[#rows + 1] = { t = "stop", i = i, s = s } end
+    end
+    return rows
+end
 function Route.Drafts.reset() Route.Drafts.load({}) end
 
 -- Seconds to cover a distance at the pace learned from this player.

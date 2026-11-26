@@ -2,7 +2,7 @@
 
 Every requirement in PRD section 21, its status in this build, and the evidence. Written by `tools/trace.py`; `tools/check.py` fails when a requirement has no entry. Statuses: met (built, unit tests and an in-game check), partly (built in part or without all the evidence asked for), not built, blocked (with the reason), changed (by the user's choice in docs/approved-scope.md). Blocked, changed and not built are never counted as met.
 
-Totals: 28 met, 81 partly, 0 not built, 1 blocked, 4 changed, of 114.
+Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
@@ -23,7 +23,7 @@ Totals: 28 met, 81 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | DAT-09 | Coverage visibility | partly | Unknown values, hidden results and sources not in use are counted in search; unit tests. |
 | SRC-01 | Extensible source registry | met | Provider registry from Workshop snapshot packs, per-provider on/off and per-field precedence; unit tests; checked in the game (single player, lab). |
 | SRC-02 | Real adapter breadth | blocked | No real permitted provider pack exists; only test packs (lab/packs). Three independent providers not met. |
-| SRC-03 | Rights and access ledger | partly | Licence, attribution and lineage shown per source; a source not in use can have what is kept of it forgotten (unit tests); no access ledger or retention policy. |
+| SRC-03 | Rights and access ledger | partly | Licence, attribution and lineage shown per source; a source whose pack is no longer installed can have what is kept of it forgotten (unit tests; the write checked in the game); no access ledger or retention policy. |
 | SRC-04 | Field-level mixing | met | Shared keys merge places; disagreements kept; saved places untouched; unit tests; checked in the game (single player, lab). |
 | SRC-05 | Lineage deduplication | met | Same lineage counts once when saying how many agree; unit tests. |
 | SRC-06 | Refresh controls | changed | Workshop delivery replaces live refresh (approved-scope.md): read on load and on request only. |
@@ -63,7 +63,7 @@ Totals: 28 met, 81 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | NAV-10 | Navigation surfaces | partly | Route on the full map and minimap; checked in the game (single player, lab). |
 | NAV-11 | Vehicle-relative guidance | partly | Maneuvers, follow/browse, zoom with speed; no heading-up (the map has no rotation for mods); not checked in a real drive this session. |
 | NAV-12 | Reroute control | partly | Reroute after leaving the route for a while, not every frame; unit tests. |
-| NAV-13 | Arrival semantics | met | Arrival and done are kept apart from skipping; a stop reached without passing the road chosen for it is marked and said so; unit tests; checked in the game (single player, lab) (the road choice made by hand, not driven). |
+| NAV-13 | Arrival semantics | partly | Arrival and done are kept apart from skipping; a stop reached without driving the road chosen for it is marked and said so, for that trip only; unit tests; the mark seen in the game with a road choice made by hand; not checked in a real drive. |
 | NAV-14 | Disconnected and unknown routes | partly | Straight-line legs say why (no road, avoided, inside an area). |
 | NAV-15 | Individual row/leg editing | partly | Stop rules and one-leg recalculation; only order changes are previewed. |
 | NAV-16 | Explicit road traversal | partly | Must use, one way by heading, prefer, avoid if possible, never, per stretch between junctions; no part-intervals. |

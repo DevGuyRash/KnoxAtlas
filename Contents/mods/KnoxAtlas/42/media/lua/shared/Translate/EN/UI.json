@@ -236,6 +236,7 @@
   "UI_KnoxAtlas_previewSame": "%1 would not make the route shorter (%2 instead of %3). Apply it anyway?",
   "UI_KnoxAtlas_previewStale": "The route changed while that was worked out; nothing was applied",
   "UI_KnoxAtlas_orderSame": "No shorter order was found",
+  "UI_KnoxAtlas_orderFew": "Too few stops can move to change the order",
   "UI_KnoxAtlas_floorAny": "Any floor (not known)",
   "UI_KnoxAtlas_stopRecalc": "Work out this leg again",
   "UI_KnoxAtlas_stopRecalcOn": "Work out every leg from here on",

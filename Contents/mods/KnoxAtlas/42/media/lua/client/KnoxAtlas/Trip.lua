@@ -115,7 +115,9 @@ local function trackVias(leg, at, arriving, off)
         if span then
             -- Being past it is not enough: it has to have been driven on (and being beside
             -- it, off the road, is not being on it).
-            if at > span[1] + 1 and at < span[2] and (off or 0) <= OFF_DRIVE then leg.onVia = i end
+            -- At arrival only an earlier sample counts: where the player stands now may be
+            -- beside the road, having come another way.
+            if not arriving and at > span[1] + 1 and at < span[2] and (off or 0) <= OFF_DRIVE then leg.onVia = i end
             if not v.passed and leg.onVia == i and (at >= span[2] - 4 or arriving) then
                 v.passed = true
                 Route.dirty = true

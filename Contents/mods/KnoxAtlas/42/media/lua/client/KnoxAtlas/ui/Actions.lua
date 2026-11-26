@@ -285,7 +285,9 @@ end
 local function tellWhy(problem)
     if problem == "changed" then Game.tell("previewStale")
     elseif problem == "after" then Game.tell("stopOrderRule")
-    elseif problem == "same" or problem == "few" then Game.tell("orderSame")
+    elseif problem == "superseded" then return
+    elseif problem == "same" then Game.tell("orderSame")
+    elseif problem == "few" then Game.tell("orderFew")
     elseif problem == "full" then Game.tell("routeIsFull")
     else Game.tell("searchFailed") end
 end
@@ -312,7 +314,7 @@ function Actions.preview(label, change, adding, start)
         if p.unsure then text = text .. " " .. t("previewUnsure") end
         Ask.confirm("route.preview", text, function()
             local applied, problem = Route.apply(p)
-            if not applied and problem == "changed" then Game.tell("previewStale") end
+            if not applied and (problem == "changed" or problem == "gone") then Game.tell("previewStale") end
             return applied
         end)
     end)
@@ -673,7 +675,7 @@ local coordsSave = { id = "coordsSave", icon = "map_star", label = function() re
             local x, y, z = Util.parseCoords(text)
             if not x then Game.tell("coordsBad") return end
             Ask.text("map.coordsName", t("placeNameAsk"), tostring(x) .. ", " .. tostring(y), function(name)
-                local place = Places.add(name, x + 0.5, y + 0.5, z or 0, "map_star")
+                local place = Places.add(name, x + 0.5, y + 0.5, z, "map_star")
                 if not place then Game.tell("saveFailed") return end
                 Select.target(Targets.saved(place))
                 Actions.centerOn(place.x, place.y)

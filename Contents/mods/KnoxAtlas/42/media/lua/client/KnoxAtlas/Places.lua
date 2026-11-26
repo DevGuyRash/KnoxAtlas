@@ -98,6 +98,12 @@ function Places.aRoute(row)
         if stop.dwell ~= nil and not Util.whole(stop.dwell, 1, 1440) then return nil end
         if stop.withoutRoad ~= nil and type(stop.withoutRoad) ~= "boolean" then return nil end
     end
+    -- Before floors could be not known, every stop without one was given the ground floor
+    -- (0): in such a plan, 0 is read as not known, so arrival is not held to it.
+    if row.floorsKnown ~= true then
+        for _, stop in ipairs(row.stops) do if stop.z == 0 then stop.z = nil end end
+        row.floorsKnown = true
+    end
     -- Unique ids, and rules that point at a stop that is there and could be kept.
     if not require("KnoxAtlas/Order").valid(row.stops) then return nil end
     for _, stop in ipairs(row.stops) do if stop.back then stop.locked = true end end

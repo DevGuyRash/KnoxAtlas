@@ -343,6 +343,15 @@ local function saveSoon()
     Work.add("save", step, function()
         saving = nil
         savePrefs()
+        -- Recent plans, in steps, when they changed: a crash loses at most a couple of minutes.
+        if Route.Drafts.dirty and not Work.busy("draftsSave") then
+            local dstep, dout = Store.saveJob("drafts", Route.Drafts.rows())
+            Route.Drafts.dirty = false
+            Work.add("draftsSave", dstep, function()
+                if not dout.ok then Route.Drafts.dirty = true return end
+                if Route.Drafts.fromPrefs then Route.Drafts.fromPrefs = nil end
+            end, function() Route.Drafts.dirty = true end)
+        end
         Log.debug("save", { why = "periodic", cells = result.written })
     end, function()
         saving = nil

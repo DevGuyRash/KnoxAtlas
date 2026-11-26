@@ -2376,12 +2376,20 @@ test("fourth review: recent plans keep a plan once, and come back as they were",
     eq(Route.drafts[1].stops[1].name, "C")
     eq(Route.restoreDraft(1), true)
     eq(Route.plan.stops[1].name, "C") eq(Route.plan.stops[1].done, true, "a reached stop stays reached")
-    -- Kept as a file of their own, a draft a line, each checked like a saved route.
+    -- Kept as a file of their own, a line per draft and per stop, each draft put together
+    -- and checked like a saved route.
+    local before, names = #Route.drafts, {}
+    for i, d in ipairs(Route.drafts) do names[i] = #d.stops .. ":" .. d.stops[1].name end
     local rows = Route.Drafts.rows()
     local back = {}
     for _, r in ipairs(rows) do back[#back + 1] = Route.Drafts.accept(r) end
     eq(#back, #rows) eq(Route.Drafts.accept({ stops = "nonsense" }), nil)
-    Route.Drafts.load(back) eq(#Route.drafts, #rows)
+    eq(#rows > before, true, "a stop a line")
+    Route.Drafts.load(back) eq(#Route.drafts, before)
+    for i, d in ipairs(Route.drafts) do eq(#d.stops .. ":" .. d.stops[1].name, names[i]) end
+    -- A draft whose stops do not read as a route is left out, not loaded half.
+    Route.Drafts.load({ { t = "draft", i = 1, plan = {} }, { t = "stop", i = 1, s = { name = "x" } } })
+    eq(#Route.drafts, 0)
     Route.clear() Route.drafts = {}
 end)
 test("fourth review: a range on its own stays a range; ranges with signs and dots; numbers that read back", function()
@@ -2453,6 +2461,51 @@ test("fifth review: signs after a dash, numbers too long to be numbers, one pair
     eq(FilterMenu.rangeText("weight", "1--5"), nil)
     eq(Query.parse("weight=" .. string.rep("9", 309)), nil, "infinity is not a weight")
     eq(Util.parseCoords("([10835,10144])"), nil, "brackets inside brackets")
+end)
+
+test("sixth review: coming from beside the road is not driving it; old plans' floor 0; the newest preview wins; blank phrases", function()
+    town2() px, py = 100, 10 now = 0
+    Route.goTo({ name = "End", x = 300, y = 110 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.start() Route.calculate("test")
+    for _, p in ipairs({ { 292, 135 }, { 292, 116 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py, 0) end
+    eq(Route.plan.stops[1].done, true) eq(Route.plan.vias[1].passed, nil, "came from the south, off any road")
+    eq(Route.plan.stops[1].withoutRoad, true)
+    local old = Places.aRoute({ name = "Old", stops = { { id = 1, name = "a", x = 1, y = 1, z = 0 }, { id = 2, name = "b", x = 2, y = 2, z = 2 } } })
+    eq(old.stops[1].z, nil, "an old plan's 0 was the default for not known") eq(old.stops[2].z, 2)
+    local new = Places.aRoute({ name = "New", floorsKnown = true, stops = { { id = 1, name = "a", x = 1, y = 1, z = 0 } } })
+    eq(new.stops[1].z, 0, "a plan made since: 0 is the ground floor")
+    -- Shorter order asked for, then Reverse: the order's preview is dropped, Reverse is shown.
+    local xs = { 50, 10, 90, 30, 70 }
+    local stops = {}
+    for k, x in ipairs(xs) do stops[k] = { name = "s" .. x, x = x, y = 0 } end
+    Route.addMany(stops, true)
+    local jobs = {}
+    Route.env.background = function(st, fin) jobs[#jobs + 1] = { st, fin } end
+    local orderGot, orderWhy, revGot = "none", nil, "none"
+    Route.previewOrder(function(p, w) orderGot, orderWhy = p, w end)
+    Route.preview(Route.reverse, function(p) revGot = p end)
+    local function run(j) while not j[1]() do end j[2]() end
+    run(jobs[2]) run(jobs[1])
+    if jobs[3] then run(jobs[3]) end
+    Route.env.background = nil
+    eq(type(revGot), "table", "the newer question is answered") eq(orderGot, nil) eq(orderWhy, "superseded")
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    eq(FilterMenu.rangeText("floor", "-3--1"), "floor>=-3 floor<=-1")
+    eq(FilterMenu.rangeText("floor", "2--1"), "floor>=-1 floor<=2")
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local saved, Game, told = Ask.text, require "KnoxAtlas/Game", {}
+    local savedTell = Game.tell
+    Game.tell = function(k) told[#told + 1] = k end
+    Ask.text = function(_, _, _, cb) cb("   ") end
+    local applied = 0
+    local rows = FilterMenu.add(Query.parse("axe"), { facets = {}, labels = {} }, function() applied = applied + 1 end)
+    for _, r in ipairs(rows) do
+        if r.id == "words" then for _, c in ipairs(r.children()) do if c.id == "exact" or c.id == "leaveOut" or c.id == "word" then c.run() end end end
+    end
+    Ask.text, Game.tell = saved, savedTell
+    eq(applied, 0, "nothing but spaces is not a phrase") eq(told[1], "filterBad", "and the player is told")
+    Route.clear()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
