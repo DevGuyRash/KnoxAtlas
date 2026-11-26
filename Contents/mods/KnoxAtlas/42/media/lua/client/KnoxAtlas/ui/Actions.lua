@@ -736,6 +736,11 @@ function Actions.restockText(record)
         return t("restockUnknown"), status
     end
     if status.state == "off" then return nil, status end
+    -- Rules read from another build of the game than the one they were checked on: said so.
+    if status.state == "unverified" then
+        local verdict = Restock.verdict
+        return t("restock_unverified", string.match(verdict and verdict.build or "?", "^[%d%.]+") or "?"), status
+    end
     if status.state == "possible" then return t(status.unsure and "restock_maybe" or "restock_possible"), status end
     if status.state == "never" then return t("restock_never_" .. status.why), status end
     if status.state == "blocked" then return status.why == "full" and t("restock_full", tostring(status.limit)) or t("restock_untouched"), status end

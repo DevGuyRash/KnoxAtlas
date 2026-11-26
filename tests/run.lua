@@ -215,6 +215,65 @@ test("a client that cannot know about looting does not call it untouched", funct
     eq(status({ at = 0, items = 0 }, nil, 200).state, "possible")
 end)
 
+-- Versioned restock mechanics (RSP-02): the table of what 42.22.2's zombie.LootRespawn does, checked against the build --
+test("the restock rules are verified on the build they were read from, and unverified on any other", function()
+    local options = { HoursForLootRespawn = 168, MaxItemsForLootRespawn = 5, SeenHoursPreventLootRespawn = 0, ConstructionPreventsLootRespawn = true }
+    local function check(build, client, drop)
+        return Restock.verify({ build = build, client = client, option = function(name) if name == drop then return nil end return options[name] end,
+            serverOption = function(name) return name == "SafehousePreventsLootRespawn" and true or nil end })
+    end
+    -- "42.22.2 3d39148846" is what the game gave in this build (docs/capabilities.json); anything may follow it.
+    eq(check("42.22.2 3d39148846", false).state, "verified")
+    eq(check("42.22.2 3d39148846 something else", true).state, "verified")
+    local other = check("42.23.0 3d39148846", false)
+    eq(other.state, "unverified") eq(other.why[1], "build 42.23.0 3d39148846")
+    eq(check("42.22.21 3d39148846", false).state, "unverified", "a longer number that starts with the same digits is another build")
+    eq(check("42.22.2 ffffffffff", false).why[1], "revision of 42.22.2", "the same number from another revision")
+    eq(check("42.22", false).state, "unverified")
+    local lacking = check("42.22.2 3d39148846", false, "MaxItemsForLootRespawn")
+    eq(lacking.state, "unverified") eq(lacking.why[1], "option MaxItemsForLootRespawn", "a build without an option it reads is not this build")
+    local noServer = Restock.verify({ build = "42.22.2 3d39148846", client = true, option = function(name) return options[name] end, serverOption = function() return nil end })
+    eq(noServer.why[1], "server option SafehousePreventsLootRespawn", "a multiplayer client reads the server's safehouse rule")
+    eq(Restock.verify({ build = "42.22.2 3d39148846", client = false, option = function(name) return options[name] end, serverOption = function() error("single player has no server options") end }).state, "verified")
+end)
+test("on an unverified build nothing is claimed about restocking, not even that it is off", function()
+    local r = { interval = 168, maxItems = 5, seenHours = 0, construction = true, unverified = true }
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "unverified")
+    r.interval = 0
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "unverified", "an interval of 0 is only 'off' where the table says so")
+    r.unverified = nil
+    eq(status({ at = 0, items = 0, looted = true }, nil, 999, r).state, "off")
+end)
+test("the table names exactly the options the code reads, and every fact says where it was read from", function()
+    local asked = {}
+    local realOptions = getSandboxOptions
+    getSandboxOptions = function() return { getOptionByName = function(_, name) asked[#asked + 1] = name return { getValue = function() return 1 end } end } end
+    local realClient = isClient
+    isClient = function() return false end
+    Restock.verdict = nil
+    Restock.rules()
+    getSandboxOptions, isClient = realOptions, realClient
+    table.sort(asked)
+    local declared = {}
+    for _, o in ipairs(Restock.MECHANICS.options) do declared[#declared + 1] = o.name end
+    table.sort(declared)
+    eq(table.concat(asked, ","), table.concat(declared, ","), "what Restock.rules reads against what the table declares")
+    local ids = {}
+    for _, f in ipairs(Restock.MECHANICS.facts) do
+        assert(f.id and #f.rule > 20 and #f.where > 10, "a fact without its rule or its source: " .. tostring(f.id))
+        ids[#ids + 1] = f.id
+    end
+    -- The facts read from the class (javap -c zombie.LootRespawn, 42.22.2), in the order of the code.
+    eq(table.concat(ids, ","), "side,off,schedule,zone,construction,seen,safehouse,container,comparator,yield")
+    eq(Restock.MECHANICS.build, "42.22.2")
+end)
+test("the comparator in the table is the one the code applies: fewer than the limit, not at most", function()
+    -- respawnInContainer: `if (size >= max) return;`, so 4 of 5 may refill and 5 of 5 may not.
+    eq(Restock.MECHANICS.facts[9].id, "comparator")
+    eq(status({ at = 0, items = 4, looted = true }, nil, 200).state, "possible")
+    eq(status({ at = 0, items = 5, looted = true }, nil, 200).state, "blocked")
+end)
+
 -- Loot: zombie.inventory.ItemPickerJava.doRollItemInternal -------------------------
 local function build(env)
     env.modifier = env.modifier or function() return 1 end

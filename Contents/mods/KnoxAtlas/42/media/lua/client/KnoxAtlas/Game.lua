@@ -16,6 +16,7 @@ local Trip = require "KnoxAtlas/Trip"
 local Watch = require "KnoxAtlas/Watch"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Options = require "KnoxAtlas/Options"
+local Restock = require "KnoxAtlas/Restock"
 local Game = { ready = false }
 
 function Game.player() return getSpecificPlayer(0) end
@@ -334,6 +335,7 @@ function Game.load(done)
         Game.loaded, Game.loading = true, false
         if Memory.total > Memory.LIMIT then Work.add("tidy", Memory.tidyJob()) end
         if Store.readOnly then Game.tell("readOnly") end
+        if Restock.verdict and Restock.verdict.state ~= "verified" then Game.tell("restockUnverified") end
         if Game.ready and Route.exists() then Route.calculate("loaded") end
         Log.info("player", { state = Snap.state() })
         if done then done() end
@@ -604,6 +606,9 @@ local SETTLE_MS = 12000
 function Game.start()
     Game.loadAt = getTimestampMs() + (isClient() and SETTLE_MS or 0)
     Game.loaded, Game.loading = false, false
+    -- The restock rules in Restock.MECHANICS were read from one build; this is the one running.
+    local verdict = Restock.check()
+    Log.info("restock", { what = "rules checked against this build", state = verdict.state, why = verdict.why, build = verdict.build, table = Restock.MECHANICS.build })
     Game.buildIndex()
 end
 
