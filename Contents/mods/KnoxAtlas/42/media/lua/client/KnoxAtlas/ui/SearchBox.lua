@@ -401,11 +401,12 @@ function SearchBox:show(text, job, began)
         end
         rows[#rows + 1] = row
     end
-    if not problem and #results > 1 then
-        table.insert(rows, 1, { title = t("pickShown", tostring(#results)), icon = "map_checkmark", run = function()
-            local entries = {}
-            for _, r in ipairs(results) do if r.kind ~= "search" and r.kind ~= "collection" then entries[#entries + 1] = Picked.entry(r) end end
-            Picked.addAll(entries, total == #results and { query = text, total = total } or nil)
+    -- Only what can be picked is counted: sources, settings and saved searches are not.
+    local pickable = {}
+    for _, r in ipairs(results) do local e = Picked.entry(r) if e then pickable[#pickable + 1] = e end end
+    if not problem and #pickable > 1 then
+        table.insert(rows, 1, { title = t("pickShown", tostring(#pickable)), icon = "map_checkmark", run = function()
+            Picked.addAll(pickable, total == #results and #pickable == #results and { query = text, total = total } or nil)
         end })
         if total > #results then
             table.insert(rows, 2, { title = t("pickAll", tostring(total)), icon = "map_checkmark", run = function() self:pickAll(text, total) end })
