@@ -968,6 +968,258 @@ test("a saved route is a copy and reloads unstarted", function()
     Places.load() Route.load(Places.routes[1]) eq(names(), "A") eq(Route.plan.active, false)
 end)
 
+-- Part of a stretch in the plan, the leg and the trip (NAV-16) --------------------------------
+local function mainPart(x1, x2, heading)
+    return { x1 = x1, y1 = 100, x2 = x2, y2 = 100 }, heading
+end
+test("a chosen part of a stretch is what the leg drives, and only that part is ticked off", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    local edge = Roads.at(200, 100, 10)
+    local part, heading = mainPart(150, 250, "E")
+    eq(Route.chooseRoad(edge, "use", heading, part), true)
+    local leg = Route.legs[1]
+    eq(leg.direct, nil)
+    -- From x=130: 20 east to the part, its 100, 50 more to the junction at x=300, 10 up B St.
+    near(leg.length, 20 + 100 + 50 + 10, 1)
+    near(leg.viaSpans[1][2] - leg.viaSpans[1][1], 100, 0.5, "the part, not the stretch")
+    eq(Route.roadChoice(edge), "use") eq(select(3, Route.roadChoice(edge)).x2, 250)
+    -- Driving: the part is ticked off at its end, not before and not at the stretch's end.
+    Route.start()
+    local ticked = {}
+    for _, p in ipairs({ { 140, 100 }, { 170, 100 }, { 200, 100 }, { 240, 100 }, { 262, 100 }, { 298, 100 } }) do
+        now = now + 1000 px, py = p[1], p[2]
+        Trip.update(px, py, 0)
+        ticked[#ticked + 1] = Route.plan.vias[1].passed and "y" or "n"
+    end
+    eq(table.concat(ticked), "nnnnyy", "ticked once its end was reached having been on it, not before")
+end)
+test("a part shorter than the steps between samples is still driven when the player passed through it", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 190, y1 = 100, x2 = 196, y2 = 100 })
+    Route.start()
+    for _, p in ipairs({ { 140, 100 }, { 170, 100 }, { 186, 100 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py, 0) end
+    eq(Route.plan.vias[1].passed, nil, "before it")
+    -- A quarter of a second later the car is 14 tiles on: the part lay between the two samples.
+    now = now + 250 px, py = 200, 100 Trip.update(px, py, 0)
+    eq(Route.plan.vias[1].passed, true, "driven")
+    -- A jump no vehicle makes (a teleport) is not driving through it.
+    town2() px, py, now = 130, 100, 0
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 190, y1 = 100, x2 = 196, y2 = 100 })
+    Route.start()
+    now = 1000 px, py = 140, 100 Trip.update(px, py, 0)
+    now = 1250 px, py = 260, 100 Trip.update(px, py, 0)
+    eq(Route.plan.vias[1].passed, nil, "not by being somewhere past it")
+end)
+test("a part whose points are no longer on the road is kept and shown as lost, never moved to another road", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 150, y1 = 100, x2 = 250, y2 = 100 })
+    eq(#Route.lostRoads(), 0)
+    -- The map changed: the same stretch is found, but the points lie 60 tiles off it.
+    Route.plan.vias[1].part = { x1 = 150, y1 = 160, x2 = 250, y2 = 160 }
+    Route.calculate("test")
+    eq(#Route.lostRoads(), 1, "shown") eq(#Route.plan.vias, 1, "and kept")
+    eq(Route.legs[1].missing, true, "the leg says it is without the chosen road")
+    -- Two points too close to be a part of it are lost too.
+    Route.plan.vias[1].part = { x1 = 200, y1 = 100, x2 = 201, y2 = 100 }
+    Route.calculate("test") eq(#Route.lostRoads(), 1)
+    -- A refused part (off the stretch) changes nothing.
+    local undos = #Route.undo
+    eq(Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 150, y1 = 160, x2 = 250, y2 = 160 }), false)
+    eq(#Route.undo, undos, "and is not remembered for undo")
+    Route.clear() Route.resetUndo()
+end)
+test("a saved route keeps the part of a stretch it was given, and a damaged part is refused", function()
+    local plan = { stops = { { id = 1, name = "A", x = 1, y = 1 } }, vias = { { key = { street = "Main St", x = 200, y = 100 }, stop = 1, heading = "E", part = { x1 = 150, y1 = 100, x2 = 250, y2 = 100 } } }, avoid = {} }
+    local back = Places.aRoute(Json.decode(Json.encode(plan)))
+    eq(back ~= nil and back.vias[1].part.x2, 250)
+    for _, bad in ipairs({ "text", { x1 = 1, y1 = 1, x2 = 1, y2 = 1 }, { x1 = 1, y1 = 1, x2 = "a", y2 = 1 }, { x1 = 1, y1 = 1 } }) do
+        plan.vias[1].part = bad
+        eq(Places.aRoute(Json.decode(Json.encode(plan))), nil)
+    end
+end)
+
+-- Scoped edits and recalculation (NAV-15, NAV-17) ----------------------------------------------------
+local function previewOf(change)
+    local got = nil
+    Route.preview(change, function(p) got = p end)
+    return got
+end
+test("a preview says whether the change moves anything on the road or in the order", function()
+    town2() px, py, now, driving = 100, 10, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+    local one, two = Route.plan.stops[1], Route.plan.stops[2]
+    -- Rules that only describe a stop or the trip leave every leg depending on what it did.
+    eq(previewOf(function() return Route.setRule(one, "locked", true) end).unchanged, true, "a lock")
+    eq(previewOf(function() return Route.setRule(one, "optional", true) end).unchanged, true, "optional")
+    eq(previewOf(function() return Route.setRule(one, "dwell", 15) end).unchanged, true, "a stay")
+    eq(previewOf(function() return Route.setRule(one, "z", 2) end).unchanged, true, "a floor")
+    eq(previewOf(function() return Route.setRule(two, "after", one.id) end).unchanged, true, "only after a stop it already follows")
+    -- What moves a leg or the order does not.
+    eq(previewOf(function() return Route.removeStop(two) end).unchanged, false, "a stop removed")
+    eq(previewOf(function() return Route.chooseRoad(Roads.at(200, 100, 10), "use") end).unchanged, false, "a road to use")
+    eq(previewOf(function() return Route.moveStop(two, 1) end).unchanged, false, "the order")
+    eq(previewOf(function() return Route.setReturn(true) end).unchanged, false, "a way back")
+    eq(previewOf(function() return Route.addArea(200, 100, 50, true) end).unchanged, false, "an area")
+    eq(previewOf(function() return Route.setRule(one, "approach", { x = 200, y = 0 }) end).unchanged, false, "somewhere else to leave the vehicle")
+    -- Nothing was touched by any of them.
+    eq(names(), "One,Two") eq(one.locked, nil) eq(#Route.plan.vias, 0) eq(#Route.undo, 2, "only going there and adding a stop were remembered")
+    -- An unchanged one applied is still one change, undone in one step.
+    local p = previewOf(function() return Route.setRule(one, "locked", true) end)
+    eq(Route.apply(p), true) eq(Route.plan.stops[1].locked, true) eq(#Route.undo, 3)
+    Route.undoLast() eq(Route.plan.stops[1].locked, nil)
+    -- An area is removed from a copy by what it is, not by being the same table.
+    Route.addArea(200, 100, 50, true)
+    p = previewOf(function() return Route.removeArea(Route.plan.areas[1]) end)
+    eq(p ~= nil and #p.plan.areas, 0)
+    Route.clear() Route.resetUndo()
+end)
+test("approach only keeps the way to the chosen road and the road, works out the way in again, and says what it kept", function()
+    town2() px, py, now, driving = 100, 50, 0, true
+    Route.clear() Route.resetUndo()
+    -- Goal in the middle of Back St; Later is down A St, away from where the way in changes.
+    Route.goTo({ name = "Goal", x = 200, y = 0 }) Route.addStop({ name = "Later", x = 100, y = 10 }, "last")
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E")
+    local first, second = Route.legs[1], Route.legs[2]
+    -- A St down 50, Main St 200, B St up 100, Back St 100 west.
+    near(first.length, 50 + 200 + 100 + 100, 1)
+    local kept = {}
+    for i = 1, 6 do kept[i] = first.pts[i] end
+    -- B St is shut. Approach only: the way up B St is replaced, the road and the way to it are not.
+    Route.plan.avoid[1] = Roads.keyOf(Roads.at(300, 50, 10))
+    local told = nil
+    Route.onApproach = function(stop, why) told = { stop = stop.name, why = why } end
+    local ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    Route.onApproach = nil
+    eq(ok, true) eq(info.whole, false, "something was kept") eq(info.street, "Main St", "kept up to the end of Main St")
+    local leg = Route.legs[1]
+    eq(leg ~= first, true, "a new leg") eq(Route.legs[2], second, "the next stop's leg is the one it was")
+    for i = 1, 6 do eq(leg.pts[i], kept[i], "the way to the road is as it was") end
+    -- 50 + 200 kept; then back west along Main St 200, up A St 100, east along Back St 100.
+    near(leg.length, 50 + 200 + 200 + 100 + 100, 1)
+    eq(leg.viaSpans[1][2], first.viaSpans[1][2], "the road is where it was")
+    eq(told ~= nil and told.stop, "Goal") eq(told.why, nil)
+    local streets = {}
+    for _, r in ipairs(leg.roads) do streets[#streets + 1] = r.street.name end
+    eq(table.concat(streets, ","), "A St,Main St,A St,Back St", "its roads in order")
+    near(leg.pts[#leg.pts - 1], 200, 0.5) near(leg.pts[#leg.pts], 0, 0.5)
+    eq(leg.edges[Roads.at(300, 50, 10).id], nil, "the shut stretch is not on it")
+    -- No way in from the road kept (the goal's own stretch is shut): the leg is not left with
+    -- the old way, which may be through what is shut; the whole leg is worked out and says what is wrong.
+    Route.plan.avoid = { Roads.keyOf(Roads.at(200, 0, 10)) }
+    local message = "none"
+    Route.onApproach = function(stop, why) message = why end
+    ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    Route.onApproach = nil
+    eq(ok, true) eq(info.whole, false) eq(message, "no way in from the road kept")
+    eq(Route.legs[1].direct, true) eq(Route.legs[1].why, "avoided roads")
+    -- A road kept for it that is now never to be driven is not kept: the whole leg is worked out and that is said.
+    Route.plan.avoid = {}
+    Route.calculate("test")
+    Route.plan.avoid = { Roads.keyOf(Roads.at(100, 25, 10)) }
+    ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    eq(ok, true) eq(info.whole, true) eq(info.blocked, true)
+    -- A leg with no road chosen has no road to keep up to: its whole leg is the approach.
+    Route.plan.avoid = {}
+    Route.calculate("test")
+    ok, info = Route.recalculateApproach(Route.plan.stops[2])
+    eq(ok, true) eq(info.whole, true) eq(info.blocked, nil)
+    Route.clear() Route.resetUndo()
+end)
+test("the time and distance to every stop still to go, each time meaning apart and the stays apart from both", function()
+    town2() px, py, now, driving = 100, 10, 0, true
+    Route.clear() Route.resetUndo()
+    local pace = Route.pace.drive
+    Route.pace.drive = 11
+    Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+    Route.setRule(Route.plan.stops[1], "dwell", 10)
+    -- A St up 10, Back St 200, B St down 10 is 220 tiles in three roads; then 80 more down B St, one road.
+    local list = Route.etas(nil, 10)
+    eq(#list, 2)
+    near(list[1].distance, 220, 1) near(list[2].distance, 300, 1)
+    -- 11 tiles a second and three seconds a turn (four turns by the second stop).
+    near(list[1].expected, 220 / 11 + 3 * 3, 0.5) near(list[2].expected, 300 / 11 + 4 * 3, 0.5)
+    -- At the steady speed of 10 tiles a second: distance over speed, turns not counted.
+    near(list[1].steady, 22, 0.1) near(list[2].steady, 30, 0.1)
+    eq(list[1].stay, 0) eq(list[2].stay, 600, "ten minutes at the first stop come before the second")
+    eq(Route.etas(nil, 1)[1].steady, nil, "no steady speed under two tiles a second")
+    -- While following, the first leg is what is left of it.
+    near(Route.etas(120, nil)[1].distance, 120, 0.01) near(Route.etas(120, nil)[2].distance, 200, 1)
+    Route.pace.drive = pace
+    Route.clear() Route.resetUndo()
+end)
+test("the best leg for a road is the one it costs least to add it to, previewed like any change", function()
+    town2() px, py, now, driving = 100, 90, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "One", x = 100, y = 5 }) Route.addStop({ name = "Two", x = 300, y = 5 }, "last")
+    Route.setObjective("short")
+    local main = Roads.at(200, 100, 10)
+    local got, why = nil, nil
+    Route.previewBestVia(main, {}, function(p, w) got, why = p, w end)
+    assert(got, tostring(why))
+    -- Shortest ways, by hand: on the way to One (85 as it is) the road costs 10 down, the
+    -- 200 of it, then 100 up B St, 200 along Back St and 5 down A St: 515, 430 more. On the
+    -- way from One to Two (210 as it is): 95 down A St, 200, 95 up B St: 390, 180 more.
+    eq(got.stop.name, "Two") eq(got.tried, 2) eq(got.reordered, false)
+    near(got.before, 85 + 210, 1) near(got.length, 85 + 390, 1)
+    eq(#got.plan.vias, 1) eq(got.plan.vias[1].stop, got.stop.id)
+    eq(#Route.plan.vias, 0, "nothing has changed until it is applied")
+    eq(names(), "One,Two")
+    eq(Route.apply(got), true) eq(Route.plan.vias[1].stop, got.stop.id)
+    Route.undoLast() eq(#Route.plan.vias, 0, "one undo takes it back")
+    -- The road is a part of the stretch, in a direction: kept as given.
+    local part = { x1 = 150, y1 = 100, x2 = 250, y2 = 100 }
+    got = nil
+    Route.previewBestVia(main, { heading = "E", part = part }, function(p) got = p end)
+    eq(got.plan.vias[1].part.x2, 250) eq(got.plan.vias[1].heading, "E")
+    -- Changed meanwhile: dropped, never applied over the newer route.
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    got, why = "none", nil
+    Route.previewBestVia(main, {}, function(p, w) got, why = p, w end)
+    Route.setReturn(true)
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(got, nil) eq(why, "changed")
+    -- With the order: the stops are tried in a shorter order (the straight-line heuristic), said so.
+    Route.clear() Route.resetUndo() Route.setObjective("short")
+    Route.addMany({ { name = "C", x = 300, y = 5 }, { name = "A", x = 100, y = 5 }, { name = "B", x = 200, y = 5 } }, true)
+    got = nil
+    Route.previewBestVia(main, { reorder = true }, function(p) got = p end)
+    assert(got) eq(got.reordered, true) eq(got.tried, 3)
+    local order = {}
+    for i, s in ipairs(got.plan.stops) do order[i] = s.name end
+    eq(table.concat(order, ","), "A,B,C", "the order the heuristic found")
+    eq(names(), "C,A,B", "the route itself is as it was")
+    Route.clear() Route.resetUndo()
+end)
+test("a part is chosen from one point to another, in the order they were given, or either way", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    local edge = Roads.at(200, 100, 10)
+    eq(Route.choosePart(edge, 150, 100, 250, 100, false), true)
+    eq(Route.plan.vias[1].heading, "E") eq(Route.plan.vias[1].part.x1, 150)
+    eq(Route.choosePart(edge, 250, 100, 150, 100, false), true)
+    eq(Route.plan.vias[1].heading, "W") eq(Route.plan.vias[1].part.x1, 250)
+    eq(#Route.plan.vias, 1, "a choice for the stretch replaces the one before")
+    eq(Route.choosePart(edge, 150, 100, 250, 100, true), true)
+    eq(Route.plan.vias[1].heading, nil, "either way")
+    -- Too close to be a part of it: refused, and the choice before stays.
+    eq(Route.choosePart(edge, 200, 100, 201, 100, false), false)
+    eq(Route.plan.vias[1].part.x1, 150)
+    Route.clear() Route.resetUndo()
+end)
+
 -- Memory -----------------------------------------------------------------------------
 local function seen(items, at, extra)
     local n = 0

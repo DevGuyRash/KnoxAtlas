@@ -108,8 +108,14 @@ end
 
 -- Ticks off the chosen roads of a leg the player has driven: on it for a while, then
 -- near its end. Arriving while on it counts too: the stop can be reached (inside the
--- arrival radius) before the road's end is.
+-- arrival radius) before the road's end is. A chosen part of a stretch counts when that
+-- part was driven (its span is the part, not the whole stretch), and a short one that lies
+-- between two samples counts when the player was on the route before it and is past it now
+-- by a step a vehicle could have made: proximity to it, or to its end, never does.
+local STEP = 60
 local function trackVias(leg, at, arriving, off)
+    local onRoute = (off or 0) <= OFF_DRIVE
+    local before = leg.prevOn and leg.prevAt or nil
     for i, v in ipairs(leg.vias or {}) do
         local span = leg.viaSpans and leg.viaSpans[i]
         if span then
@@ -117,14 +123,16 @@ local function trackVias(leg, at, arriving, off)
             -- it, off the road, is not being on it).
             -- At arrival only an earlier sample counts: where the player stands now may be
             -- beside the road, having come another way.
-            if not arriving and at > span[1] + 1 and at < span[2] and (off or 0) <= OFF_DRIVE then leg.onVia = i end
+            if not arriving and at > span[1] + 1 and at < span[2] and onRoute then leg.onVia = i end
+            if not arriving and onRoute and before and before <= span[1] + 1 and at >= span[2] - 4 and at - before <= STEP then leg.onVia = i end
             if not v.passed and leg.onVia == i and (at >= span[2] - 4 or arriving) then
                 v.passed = true
                 Route.dirty = true
-                Log.step("chosen road driven", { road = v.key, at = Util.round(at), arriving = arriving or nil })
+                Log.step("chosen road driven", { road = v.key, part = v.part, at = Util.round(at), arriving = arriving or nil })
             end
         end
     end
+    if not arriving then leg.prevAt, leg.prevOn = at, onRoute end
 end
 
 -- Called a few times a second. Returns the view the HUD draws, or nil.
@@ -186,6 +194,8 @@ function Trip.update(x, y, z)
     else
         Trip.offSince = nil
     end
+    -- Off the route, the last sample on it says nothing of what lies between.
+    if isOff or leg.waiting then leg.prevOn = false end
     if not isOff and not leg.waiting then trackVias(leg, at, false, off) end
     local turn = nil
     for _, t in ipairs(Trip.turns) do if t.at > at + 3 then turn = t break end end
