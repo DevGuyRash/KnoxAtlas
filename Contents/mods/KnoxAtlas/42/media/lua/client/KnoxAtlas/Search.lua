@@ -699,6 +699,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         index = house(index)
         map[index] = 1 - (1 - (map[index] or 0)) * (1 - chance)
     end
+    local mergeKeys, mi = nil, 1
     local function buildings()
         local part = parts[p]
         if not part then stage = ({ area = "areagrid", trip = "trip" })[tree.scope] or "rank" return end
@@ -707,9 +708,23 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         wheres[p] = wheres[p] or {}
         seenAt[p] = seenAt[p] or {}
         if not seenList then
-            if not where then where = Search.whereJob(group, x, y, nil, 1) end
-            if not where.step() then return end
-            for index, chance in pairs(where.chances) do merge(wheres[p], index, chance) end
+            if not where then where, mergeKeys = Search.whereJob(group, x, y, nil, 1), nil end
+            if not mergeKeys then
+                if not where.step() then return end
+                -- The chances are merged a few hundred a step: a common item can be likely
+                -- in thousands of buildings.
+                mergeKeys, mi = {}, 1
+                for index in pairs(where.chances) do mergeKeys[#mergeKeys + 1] = index end
+                return
+            end
+            for _ = 1, 300 do
+                local index = mergeKeys[mi]
+                if not index then break end
+                mi = mi + 1
+                merge(wheres[p], index, where.chances[index])
+            end
+            if mergeKeys[mi] then return end
+            mergeKeys = nil
             seenList, sl = {}, 1
             for _, t in ipairs(group.types) do for _, record in pairs(Memory.byItem[t] or {}) do seenList[#seenList + 1] = record end end
             return
@@ -1016,7 +1031,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             keysOf[gp] = gkeys
             return
         end
-        for _ = 1, 100 do
+        for _ = 1, 40 do
             local index = gkeys[gi]
             if not index then gp, gkeys = gp + 1, nil return end
             gi = gi + 1
@@ -1035,45 +1050,64 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         end
     end
     local ap, ai = nil, 1
+    -- Where the ranking is within one building, so a step can stop after a fixed number of
+    -- buildings looked at (one comparison each) and go on from there: in a dense town one
+    -- building can have hundreds near it.
+    local at = nil -- { index, a, cx, cy, k, cell (1..9), pos, best, bestD, chance, apart }
+    local AREA_LOOKS = 300
     local function arearank()
         if not ap then
             ap = 1
             for k = 2, #parts do if #keysOf[k] < #keysOf[ap] then ap = k end end
             return
         end
-        for _ = 1, 10 do
-            local index = keysOf[ap][ai]
-            if not index then stage = "done" return end
-            ai = ai + 1
-            local a = World.buildings[index]
-            if not hiddenSet[index] then
-                local chance, apart = 1, 0
-                local cx, cy = math.floor(a.cx / radius), math.floor(a.cy / radius)
-                for k = 1, #parts do
-                    local best, bestD = 0, 0
-                    for dx = -1, 1 do
-                        for dy = -1, 1 do
-                            local cell = grids[k][cellKey(cx + dx, cy + dy)]
-                            for _, other in ipairs(cell or {}) do
-                                local b = World.buildings[other]
-                                local d = Util.dist(a.cx, a.cy, b.cx, b.cy)
-                                if d <= radius then
-                                    local c = wheres[k][other]
-                                    if c > best or (c == best and d < bestD) then best, bestD = c, d end
-                                end
-                            end
+        local budget = AREA_LOOKS
+        while budget > 0 do
+            if not at then
+                local index = keysOf[ap][ai]
+                if not index then stage = "done" return end
+                ai = ai + 1
+                if not hiddenSet[index] then
+                    local a = World.buildings[index]
+                    at = { index = index, a = a, cx = math.floor(a.cx / radius), cy = math.floor(a.cy / radius),
+                        k = 1, cell = 1, pos = 1, best = 0, bestD = 0, chance = 1, apart = 0 }
+                end
+                budget = budget - 1
+            else
+                local a = at.a
+                -- The nine cells around it: dx, dy from -1 to 1.
+                local list = grids[at.k][cellKey(at.cx + (at.cell - 1) % 3 - 1, at.cy + math.floor((at.cell - 1) / 3) - 1)]
+                local other = list and list[at.pos]
+                if other then
+                    at.pos = at.pos + 1
+                    budget = budget - 1
+                    local b = World.buildings[other]
+                    local d = Util.dist(a.cx, a.cy, b.cx, b.cy)
+                    if d <= radius then
+                        local c = wheres[at.k][other]
+                        if c > at.best or (c == at.best and d < at.bestD) then at.best, at.bestD = c, d end
+                    end
+                elseif at.cell < 9 then
+                    at.cell, at.pos = at.cell + 1, 1
+                else
+                    -- This part is done for this building.
+                    if at.best <= 0 then
+                        at = nil -- a part not near: not a result
+                    else
+                        at.chance = at.chance * at.best
+                        if at.bestD > at.apart then at.apart = at.bestD end
+                        if at.k < #parts then
+                            at.k, at.cell, at.pos, at.best, at.bestD = at.k + 1, 1, 1, 0, 0
+                        else
+                            local index, chance, apart = at.index, at.chance, at.apart
+                            local d = Util.dist(x, y, a.cx, a.cy)
+                            add("building", (d + 60 + apart) / (chance + 0.01), function()
+                                local seen, newest = seenIn(index)
+                                return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest }
+                            end)
+                            at = nil
                         end
                     end
-                    if best <= 0 then chance = nil break end
-                    chance = chance * best
-                    if bestD > apart then apart = bestD end
-                end
-                if chance then
-                    local d = Util.dist(x, y, a.cx, a.cy)
-                    add("building", (d + 60 + apart) / (chance + 0.01), function()
-                        local seen, newest = seenIn(index)
-                        return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest }
-                    end)
                 end
             end
         end
