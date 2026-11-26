@@ -213,6 +213,13 @@ local WHY_TEXT = {
     weight = function(result) return result.group.weight and t("why_weight", string.format("%.2f", result.group.weight)) end,
 }
 
+-- What an empty field shows: how to start, and + Filter.
+function SearchBox:showStart(text)
+    self.list:setRows({ { title = t("searchStart"), sub = t("searchStartHelp") } })
+    self.shownFor = text
+    self:showChips({ tree = { op = "and", list = {} }, facets = {}, labels = {} }, text)
+end
+
 -- Puts a changed query back in the field; the search follows from there.
 function SearchBox:setQuery(tree, from, rev)
     -- Chips belong to the results on show; once the field has changed since (even back to
@@ -509,13 +516,11 @@ function SearchBox:prerender()
     elseif text ~= self.lastText and now - self.pendingAt >= Options.get("delay") or self.waiting then
         self.waiting = false
         self.lastText = text
-        if Util.trim(text) == "" then
-            -- An empty field still offers + Filter, to build a search by clicking.
-            self.list:setRows({ { title = t("searchStart"), sub = t("searchStartHelp") } })
-            self.shownFor = text
-            self:showChips({ tree = { op = "and", list = {} }, facets = {}, labels = {} }, text)
+        if Util.trim(text) == "" then self:showStart(text)
         else Log.guard("search:run", self.runSearch, self, text) end
     end
+    -- An empty field being typed in offers + Filter, to build a search by clicking.
+    if Util.trim(text) == "" and self.entry:isFocused() and #self.list.rows == 0 then self:showStart(text) end
     self.bar:setX(self.x)
     self.bar:setY(self:getBottom() + 2)
     self.bar:setWidth(w)
