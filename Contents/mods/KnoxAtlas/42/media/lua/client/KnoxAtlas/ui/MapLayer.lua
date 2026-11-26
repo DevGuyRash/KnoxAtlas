@@ -295,8 +295,8 @@ local function drawRoute(map, to, scale, mini, view)
     -- The same view, route, position and second as a frame before: its calls again, unless
     -- a leg's undiscovered stretches are due to be worked out (one a frame, as before).
     -- Once a second they are worked out afresh anyway (settings, colours).
-    local key = view and table.concat({ view, Route.version, Route.legSerial or 0, #Route.legs, math.floor(x), math.floor(y),
-        math.floor(now / 1000), map.width, map.height, scale }, "|")
+    local still = view and table.concat({ view, math.floor(x), math.floor(y), map.width, map.height, scale }, "|")
+    local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #Route.legs, math.floor(now / 1000) }, "|")
     if key and map.kaRouteKey == key then
         -- A leg due an update gets it now (one a frame, as when drawing); only if what is
         -- known of it changed is the route drawn afresh.
@@ -325,10 +325,10 @@ local function drawRoute(map, to, scale, mini, view)
             return
         end
     end
-    -- Kept only once the view has stayed the same for a frame: while it moves (following
-    -- the player) every frame is new, and keeping its calls would be wasted.
-    if key and map.kaLastKey == key then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
-    map.kaLastKey = key
+    -- Kept only once the view (not the route) has stayed the same for a frame: while it
+    -- moves (following the player) every frame is new, and keeping its calls would be wasted.
+    if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
+    map.kaLastView = still
     rebuilt = false
     -- First what to draw, in order (later legs under the next one); then how far apart the
     -- dashes go for how much dashed line is on screen in this view; then the drawing.
