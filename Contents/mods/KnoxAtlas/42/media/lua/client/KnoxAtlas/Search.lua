@@ -114,6 +114,8 @@ function Search.lowerAll(list)
     return out
 end
 
+-- Every call passes all six arguments: Kahlua can leave a stale value in a parameter
+-- that is left out (see the engine traps in docs/developing.md).
 local function otherRecord(kind, text, extra, ids, pending, more)
     local record = { text = text, ids = ids, more = more }
     record.field = function(name)
@@ -284,7 +286,7 @@ function Search.job(text, x, y, limit, env)
                 room = World.rooms[r]
                 if not room then return true end
                 r = r + 1
-                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room }, { room }, { count = true }))
+                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room }, { room }, { count = true }, nil))
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
                 list, i, known = World.byRoom[room], 1, 0
@@ -293,7 +295,7 @@ function Search.job(text, x, y, limit, env)
                 local index = list[i]
                 if not index then
                     local id, n = room, known
-                    local ok, score, why = Query.eval(tree, otherRecord("place", string.lower(Names.room(id)), { id = id, count = n }, { id }))
+                    local ok, score, why = Query.eval(tree, otherRecord("place", string.lower(Names.room(id)), { id = id, count = n }, { id }, nil, nil))
                     take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n } end)
                     room = nil
                     return false
@@ -312,7 +314,7 @@ function Search.job(text, x, y, limit, env)
                 if not street then return true end
                 s = s + 1
                 if not named[street.name] then
-                    local ok, score, why = Query.eval(tree, otherRecord("street", street.lower))
+                    local ok, score, why = Query.eval(tree, otherRecord("street", street.lower, nil, nil, nil, nil))
                     if ok == true or ok == nil then
                         -- Any stretch of a street the player has seen will do: the middle,
                         -- or else the first there is.
@@ -366,7 +368,7 @@ function Search.job(text, x, y, limit, env)
                         else
                             -- No category given is not known, not "none".
                             local z = c.z[at] ~= false and c.z[at] or nil
-                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) }, floor = z }, nil, { cat = not c.cat[at] or nil, floor = z == nil or nil })
+                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) }, floor = z }, nil, { cat = not c.cat[at] or nil, floor = z == nil or nil }, nil)
                         end
                         local px, py = v and v.x or c.x[at], v and v.y or c.y[at]
                         if env.along and fields.along then

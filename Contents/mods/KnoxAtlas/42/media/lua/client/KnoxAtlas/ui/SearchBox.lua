@@ -384,9 +384,11 @@ function SearchBox:show(text, job, began)
         if result.kind == "item" then
             row.script = result.group.script
             -- Why it is here: its kind, then what matched, then what is known about it.
-            local parts = { Items.categoryName(result.group) or t("kind_item") }
+            local parts, said = { Items.categoryName(result.group) or t("kind_item") }, {}
+            -- Each reason once: a range is two conditions on the same field.
             for _, why in ipairs(result.why or {}) do
-                local text = WHY_TEXT[why] and WHY_TEXT[why](result)
+                local text = not said[why] and WHY_TEXT[why] and WHY_TEXT[why](result)
+                said[why] = true
                 if text then parts[#parts + 1] = text end
             end
             if result.newest then parts[#parts + 1] = t("seenAgo", Actions.ago(getGameTime():getWorldAgeHours() - result.newest)) end
@@ -398,9 +400,10 @@ function SearchBox:show(text, job, began)
             if result.d then row.right = Game.distance(result.d) end
         else
             row.icon = result.kind == "saved" and result.place.icon or KIND_ICON[result.kind]
-            local parts = { t("kind_" .. result.kind) }
+            local parts, said = { t("kind_" .. result.kind) }, {}
             for _, why in ipairs(result.why or {}) do
-                local text = WHY_TEXT[why] and why ~= "weight" and WHY_TEXT[why](result)
+                local text = not said[why] and WHY_TEXT[why] and why ~= "weight" and WHY_TEXT[why](result)
+                said[why] = true
                 if text then parts[#parts + 1] = text end
             end
             row.sub = table.concat(parts, "  -  ")
