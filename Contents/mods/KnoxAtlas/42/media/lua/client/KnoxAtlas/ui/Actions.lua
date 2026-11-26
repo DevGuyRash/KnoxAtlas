@@ -283,7 +283,12 @@ local renameVehicle = { id = "renameVehicle", label = function() return t("renam
         return "asked for a name"
     end }
 
-Actions.map = { goHere, addStops, stopMenu, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
+-- With a controller there is no bar to click: picks are reached from the map's menu.
+local pickedMenu = { id = "picked", icon = "map_checkmark", label = function() return t("pickedCount", tostring(Picked.count())) end,
+    when = function() return Picked.count() > 0, "nothing picked" end,
+    children = function() return { { id = "list", label = t("pickedList"), run = function() Select.picked() end }, unpack(Actions.picked) } end }
+
+Actions.map = { pickedMenu, goHere, addStops, stopMenu, editPlace, aboutBuilding, renameVehicle, forgetVehicle, road, { id = "savePoint", icon = "map_star", label = function() return t("savePlace") end,
     when = function(ctx)
         if not ctx.target then return false, "no target" end
         if not Game.loaded then return false, "still loading" end
@@ -440,9 +445,9 @@ Actions.picked = {
     { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() if not ready() then return false, "index not ready" end return anyPlace() end, run = function() return Actions.routePicked(true) end },
     { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() if not (ready() and Route.exists()) then return false, "no route" end return anyPlace() end, run = function() return Actions.routePicked(false) end },
     { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
-        local members, query = Picked.copy(), Picked.snapshot and Picked.snapshot.query
+        local members, snapshot = Picked.copy(), Picked.snapshot
         Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)
-            local function save() if not Places.saveCollection(name, members, query) then Game.tell("saveFailed") end end
+            local function save() if not Places.saveCollection(name, members, snapshot and snapshot.query, snapshot and snapshot.total) then Game.tell("saveFailed") end end
             if Places.find(Places.collections, name) then Ask.confirm("collection.replace", t("replaceAsk", name), save) else save() end
         end)
         return "asked for a name"
@@ -458,10 +463,9 @@ Actions.picked = {
     end },
 }
 
--- A saved collection: picks its members again and shows them.
+-- A saved collection: its members join what is picked, and the picks are shown.
 function Actions.openCollection(collection)
-    Picked.clear()
-    Picked.addAll(collection.members, collection.query and { query = collection.query, total = #collection.members })
+    Picked.addAll(collection.members, collection.query and { query = collection.query, total = collection.total or #collection.members })
     Select.picked()
 end
 
@@ -486,6 +490,17 @@ end
 -- language its names are in.
 function Actions.fingerprint()
     return { mods = KnoxAtlas.activeMods(), game = getCore():getVersion(), language = tostring(Translator.getLanguage()) }
+end
+
+-- Was a saved search made with what is running now? Mod order does not matter.
+function Actions.sameMade(made)
+    if not made then return true end
+    local now = Actions.fingerprint()
+    local a, b = {}, {}
+    for i, m in ipairs(made.mods or {}) do a[i] = m end
+    for i, m in ipairs(now.mods) do b[i] = m end
+    table.sort(a) table.sort(b)
+    return table.concat(a, ",") == table.concat(b, ",") and made.game == now.game and made.language == now.language
 end
 
 -- Saves what is in the search field under a name.

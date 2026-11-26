@@ -29,6 +29,10 @@ function Places.load()
         Places.list[#Places.list + 1] = row
         if row.id and row.id >= Places.nextId then Places.nextId = row.id + 1 end
     end
+    -- An id is never given twice, even after the place that had it is gone: a collection
+    -- may still point at it.
+    local kept = (Store.load("ids") or {})[1]
+    if kept and type(kept.next) == "number" and kept.next > Places.nextId then Places.nextId = kept.next end
     Places.routes = Store.load("routes", function(row) return type(row.name) == "string" and Places.aRoute(row) or nil end) or {}
     Places.collections = Store.load("collections", function(row)
         if type(row.name) ~= "string" or type(row.members) ~= "table" then return nil end
@@ -79,8 +83,8 @@ function Places.find(list, name)
 end
 
 -- members: picked entries (see Picked.lua); query: the search they came from, if any.
-function Places.saveCollection(name, members, query)
-    return keep(Places.collections, "collections", { name = name, members = members, query = query }, "collection")
+function Places.saveCollection(name, members, query, total)
+    return keep(Places.collections, "collections", { name = name, members = members, query = query, total = total }, "collection")
 end
 function Places.removeCollection(name) return drop(Places.collections, "collections", name, "collection") end
 
@@ -93,6 +97,7 @@ function Places.removeSearch(name) return drop(Places.searches, "searches", name
 
 function Places.save()
     Places.dirty = false
+    Store.save("ids", { { next = Places.nextId } })
     local ok = Store.save("places", Places.list)
     return Store.save("routes", Places.routes) and ok
 end

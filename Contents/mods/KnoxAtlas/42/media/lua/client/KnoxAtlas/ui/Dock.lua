@@ -282,17 +282,29 @@ local WHY = { ["no road nearby"] = "whyNoRoad", ["no connected road"] = "whyNoWa
 local KIND_ICON = { item = "map_question", place = "map_skyscraper", street = "map_arroweast", saved = "map_star", vehicle = "map_steeringwheel", route = "map_target",
     building = "map_skyscraper", container = "map_lock", fixture = "map_lock", search = "map_question", collection = "map_star" }
 
--- Everything picked, each with a tick to let it go, in the order picked.
+-- Everything picked, each with a tick to let it go, in the order picked; the first few
+-- hundred, past which a list is no help.
+local MOST_ROWS = 200
 local function pickedView(sel)
     local rows, x, y = {}, Game.position()
     local found = {}
     for _, f in ipairs(sel.found or {}) do found[f.entry.key] = f end
-    for _, e in ipairs(Picked.list) do
+    for i, e in ipairs(Picked.list) do
+        if i > MOST_ROWS then
+            rows[#rows + 1] = { title = t("andMore", tostring(#Picked.list - MOST_ROWS)) }
+            break
+        end
         local f = found[e.key]
         local target = f and f.target
         local group = e.kind == "item" and Items.byType[e.id]
+        -- Until it is worked out, nothing is said about where it is.
+        local where = ""
+        if f and not target then
+            local placed = e.kind == "saved" or e.kind == "container" or e.kind == "vehicle" or e.kind == "building"
+            where = "  -  " .. (placed and t("pickedGone") or t("pickedNotOne"))
+        end
         local row = { title = e.title, icon = not group and KIND_ICON[e.kind] or nil, script = group and group.script or nil,
-            sub = t("kind_" .. e.kind) .. (target and "" or ("  -  " .. t("pickedNotOne"))),
+            sub = t("kind_" .. e.kind) .. where,
             right = target and Game.distance(Util.dist(x, y, target.x, target.y)) or nil,
             tick = { on = function() return Picked.has(e.key) end, flip = function() Picked.remove(e.key) end } }
         if target then

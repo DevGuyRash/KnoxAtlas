@@ -138,6 +138,7 @@ function SearchBox:pick(result, how)
         Actions.centerOn(result.x, result.y)
     elseif result.kind == "search" then
         -- A saved search is put back in the field, so it can be changed before it runs.
+        if not Actions.sameMade(result.search.made) then Game.tell("searchOtherMods") end
         self.entry:setText(result.search.query)
         self.entry:focus()
         trace:finish(true, "query restored")
@@ -237,31 +238,47 @@ function SearchBox:pickAll(text, total)
     if total > MOST then Game.tell("pickTooMany", tostring(MOST)) return end
     local x, y = Game.position()
     local clears = Picked.clears
-    local job = Search.job(text, x, y, total, { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours() })
-    Work.now("pickAll", job.step, function()
+    local job = Search.job(text, x, y, total, { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours(), collect = true })
+    -- The search, then its results made into picks a few at a time.
+    local entries, i, searching = {}, 1, true
+    Work.now("pickAll", function()
+        if searching then
+            if job.step() then searching = false end
+            return false
+        end
+        for _ = 1, 50 do
+            local r = job.results[i]
+            if not r then return true end
+            if r.kind ~= "search" and r.kind ~= "collection" then entries[#entries + 1] = Picked.entry(r) end
+            i = i + 1
+        end
+        return false
+    end, function()
         if Picked.clears ~= clears or self.shownFor ~= text then return end
         if job.total ~= total then Game.tell("pickChanged") return end
-        local entries = {}
-        for _, r in ipairs(job.results) do entries[#entries + 1] = Picked.entry(r) end
         Picked.addAll(entries, { query = text, total = job.total })
     end)
 end
 
--- The bar under the field while anything is picked.
+-- One chip under the field while anything is picked: how many (and how many the results
+-- on show leave out), opening the list where everything else is. After clearing, a
+-- chip to bring them back.
 function SearchBox:syncBar()
     local n = Picked.count()
-    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. tostring(Route.exists()) .. self.lastText
-    if n == 0 then
+    local back = n == 0 and Picked.cleared and #Picked.cleared.list or 0
+    if n == 0 and back == 0 then
         if self.bar:isVisible() then self.bar:setVisible(false) end
         return 0
     end
+    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. self.lastText
     if stamp ~= self.barStamp then
         self.barStamp = stamp
-        local hidden = Util.trim(self.lastText) ~= "" and self.shown and Picked.hiddenBy(self.shown) or 0
-        local chips = { { text = hidden > 0 and t("pickedHidden", tostring(n), tostring(hidden)) or t("pickedCount", tostring(n)), strong = true, run = function() Select.picked() end } }
-        for _, action in ipairs(Actions.picked) do
-            local ok = not action.when or action.when({})
-            if ok then chips[#chips + 1] = { text = action.label(), run = function() Menus.run(action, { surface = "picked" }) end } end
+        local chips
+        if n > 0 then
+            local hidden = Util.trim(self.lastText) ~= "" and self.shown and Picked.hiddenBy(self.shown) or 0
+            chips = { { text = hidden > 0 and t("pickedHidden", tostring(n), tostring(hidden)) or t("pickedCount", tostring(n)), strong = true, run = function() Select.picked() end } }
+        else
+            chips = { { text = t("pickedBack", tostring(back)), run = function() Picked.bringBack() end } }
         end
         self.bar:setChips(chips)
     end
@@ -286,8 +303,11 @@ function SearchBox:show(text, job, began)
     self.shown = results
     for _, result in ipairs(results) do
         local row = { title = result.title, result = result, run = function() self:pick(result, "mouse") end }
-        local entry = Picked.entry(result)
-        row.tick = { on = function() return Picked.has(entry.key) end, flip = function() Picked.toggle(entry) end }
+        -- A saved search or collection is opened, not picked.
+        if result.kind ~= "search" and result.kind ~= "collection" then
+            local entry = Picked.entry(result)
+            row.tick = { on = function() return Picked.has(entry.key) end, flip = function() Picked.toggle(entry) end }
+        end
         if result.kind == "item" then
             row.script = result.group.script
             -- Why it is here: its kind, then what matched, then what is known about it.
@@ -318,8 +338,7 @@ function SearchBox:show(text, job, began)
             elseif result.kind == "search" then
                 row.sub = result.search.query
                 -- Made with other mods, another version or language, the same words may mean other things.
-                local made, now = result.search.made, Actions.fingerprint()
-                if made and (table.concat(made.mods or {}, ",") ~= table.concat(now.mods, ",") or made.game ~= now.game or made.language ~= now.language) then row.right = t("otherMods") end
+                if not Actions.sameMade(result.search.made) then row.right = t("otherMods") end
                 row.menu = function(_, sx, sy, list) Menus.open(Actions.savedSearch(result.search), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "collection" then
                 row.right = t("membersCount", tostring(#result.collection.members))
@@ -338,8 +357,8 @@ function SearchBox:show(text, job, began)
     if not problem and #results > 1 then
         table.insert(rows, 1, { title = t("pickShown", tostring(#results)), icon = "map_checkmark", run = function()
             local entries = {}
-            for _, r in ipairs(results) do entries[#entries + 1] = Picked.entry(r) end
-            Picked.addAll(entries, { query = text, total = #entries })
+            for _, r in ipairs(results) do if r.kind ~= "search" and r.kind ~= "collection" then entries[#entries + 1] = Picked.entry(r) end end
+            Picked.addAll(entries, total == #results and { query = text, total = total } or nil)
         end })
         if total > #results then
             table.insert(rows, 2, { title = t("pickAll", tostring(total)), icon = "map_checkmark", run = function() self:pickAll(text, total) end })

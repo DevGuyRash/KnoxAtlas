@@ -1,10 +1,11 @@
 -- Results the player has ticked, kept across searches until they are cleared. Each is a
--- small record that can be saved, so a collection keeps working in a later session:
+-- small record that can be saved, so a collection can be opened in a later session; what
+-- it points at is checked again then (Select.resolve):
 --   { key, kind, title, x?, y?, id? }
 -- kind = item | place | street | saved | vehicle | route | building | container | fixture
 local Util = require "KnoxAtlas/Util"
 local Log = require "KnoxAtlas/Log"
-local Picked = { list = {}, byKey = {}, version = 0, snapshot = nil, clears = 0 }
+local Picked = { list = {}, byKey = {}, version = 0, snapshot = nil, clears = 0, cleared = nil }
 
 -- The record for a search result.
 function Picked.entry(result)
@@ -20,8 +21,7 @@ function Picked.entry(result)
     elseif kind == "building" then e.id = result.building.id
     elseif kind == "container" then e.id = result.record.key
     elseif kind == "fixture" then e.id = result.room .. "/" .. result.container
-    elseif kind == "search" then e.id = result.search.name
-    elseif kind == "collection" then e.id = result.collection.name end
+    end
     e.key = kind .. ":" .. tostring(e.id)
     return e
 end
@@ -48,6 +48,8 @@ function Picked.toggle(e)
         return false
     end
     put(e)
+    -- Picked by hand, the picks are no longer exactly what one search gave.
+    Picked.snapshot = nil
     changed("added", 1)
     return true
 end
@@ -57,25 +59,39 @@ function Picked.remove(key)
     if not e then return false end
     Picked.byKey[key] = nil
     table.remove(Picked.list, Util.indexOf(Picked.list, e))
+    Picked.snapshot = nil
     changed("removed", 1)
     return true
 end
 
--- Many at once. `snapshot` says what they came from ({ query, total }), so a later
--- change in the data cannot quietly swap what was chosen.
+-- Many at once. `snapshot` ({ query, total }) records the search they came from while
+-- the picks are exactly its results; any other change forgets it.
 function Picked.addAll(entries, snapshot)
-    local n = 0
+    local empty, n = #Picked.list == 0, 0
     for _, e in ipairs(entries) do if put(e) then n = n + 1 end end
-    if snapshot then Picked.snapshot = snapshot end
+    Picked.snapshot = empty and snapshot or nil
     changed("added", n)
     return n
 end
 
+-- Clearing keeps the list once, so it can be brought back.
 function Picked.clear()
     local n = #Picked.list
+    if n > 0 then Picked.cleared = { list = Picked.list, snapshot = Picked.snapshot } end
     Picked.list, Picked.byKey, Picked.snapshot = {}, {}, nil
     Picked.clears = Picked.clears + 1
     changed("cleared", n)
+end
+
+function Picked.bringBack()
+    local was = Picked.cleared
+    if not was then return 0 end
+    Picked.cleared = nil
+    local n = 0
+    for _, e in ipairs(was.list) do if put(e) then n = n + 1 end end
+    Picked.snapshot = #Picked.list == n and was.snapshot or nil
+    changed("brought back", n)
+    return n
 end
 
 -- Of the picked ones, how many are not among `results` (left out by the search now shown).

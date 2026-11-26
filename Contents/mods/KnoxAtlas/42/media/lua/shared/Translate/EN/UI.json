@@ -297,5 +297,9 @@
   "UI_KnoxAtlas_found_zombies": "on zombies",
   "UI_KnoxAtlas_found_vehicles": "in vehicles",
   "UI_KnoxAtlas_found_bags": "inside bags",
-  "UI_KnoxAtlas_found_fixtures": "only in some fixtures"
+  "UI_KnoxAtlas_found_fixtures": "only in some fixtures",
+  "UI_KnoxAtlas_pickedList": "The list",
+  "UI_KnoxAtlas_pickedBack": "Bring back %1 picked",
+  "UI_KnoxAtlas_searchOtherMods": "That search was saved with other mods, version or language: it may find other things now.",
+  "UI_KnoxAtlas_pickedGone": "no longer there"
 }

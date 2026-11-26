@@ -216,6 +216,11 @@ function Search.job(text, x, y, limit, env)
     end
     if tree.op == "allof" then return Search.togetherJob(job, tree, x, y, limit, env) end
     local rows, offer, total = keeper(limit or 60)
+    -- Everything, in no order: for picking all that match, where order does not matter.
+    if env.collect then
+        local n = 0
+        rows, offer, total = {}, function(_, make) n = n + 1 rows[#rows + 1] = make() end, function() return n end
+    end
     job.results = rows
     local fields = Query.fieldsOf(tree)
     local ctx = { now = env.now or 0, rooms = {} }

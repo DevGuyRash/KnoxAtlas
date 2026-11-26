@@ -24,7 +24,8 @@ function Select.resolve(e)
         local b = World.byId[e.id]
         return b and Targets.building(b)
     elseif kind == "saved" then
-        for _, place in ipairs(Places.list) do if place.id == e.id then return Targets.saved(place) end end
+        -- The same id and name: an id alone could be a place made since.
+        for _, place in ipairs(Places.list) do if place.id == e.id and place.name == e.title then return Targets.saved(place) end end
     elseif kind == "vehicle" then
         local v = Memory.vehicles[e.id]
         return v and Targets.vehicle(v)
@@ -111,6 +112,7 @@ local function compareJob(entries)
 end
 
 local SHOWN = 60
+local MOST_PINS = 120
 
 local function pinsFor(sel)
     local pins = {}
@@ -126,7 +128,12 @@ local function pinsFor(sel)
     elseif sel.kind == "rooms" and sel.list then
         for i = 1, #sel.list do pins[#pins + 1] = { target = Targets.building(sel.list[i].building), color = Theme.accent } end
     elseif sel.kind == "picked" and sel.found then
-        for _, found in ipairs(sel.found) do for _, p in ipairs(found.pins) do pins[#pins + 1] = p end end
+        for _, found in ipairs(sel.found) do
+            for _, p in ipairs(found.pins) do
+                if #pins >= MOST_PINS then break end
+                pins[#pins + 1] = p
+            end
+        end
     elseif sel.kind == "target" and sel.target.kind ~= "stop" then
         pins[1] = { target = sel.target, color = Theme.accent }
     end
