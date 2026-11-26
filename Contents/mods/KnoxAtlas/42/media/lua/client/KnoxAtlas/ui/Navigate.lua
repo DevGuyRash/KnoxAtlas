@@ -8,6 +8,8 @@ local Targets = require "KnoxAtlas/ui/Targets"
 local Route = require "KnoxAtlas/Route"
 local Trip = require "KnoxAtlas/Trip"
 local Game = require "KnoxAtlas/Game"
+local Sightings = require "KnoxAtlas/Sightings"
+local Options = require "KnoxAtlas/Options"
 local Util = require "KnoxAtlas/Util"
 local Navigate = {}
 local t = Theme.t
@@ -37,6 +39,24 @@ function Navigate.etaText(e)
     return text
 end
 
+-- What the quiet route is going by, said as it is: the map's own danger, and the zombies
+-- the player saw (how many places still count, how long ago the newest was), kept apart.
+-- Nil unless the route is a quiet one.
+function Navigate.riskRow()
+    if not (Route.plan and Route.plan.objective == "quiet") then return nil end
+    local map, seen = Options.get("riskMap"), Options.get("sightings")
+    local n, newest = 0, nil
+    if seen then n, newest = Sightings.summary(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end
+    if n > 0 then
+        local help = t("quietSightingsHelp", Util.duration(newest * 3600))
+        if map then return { title = t("quietSightings", tostring(n)), sub = help, icon = "map_skull" } end
+        return { title = t("quietSightingsOnly", tostring(n)), sub = help, icon = "map_skull" }
+    end
+    if not map then return { title = t("quietNone"), sub = t("quietNoneHelp"), icon = "map_skull" } end
+    if not seen then return { title = t("quietMapOnly"), sub = t("quietMapOnlyHelp"), icon = "map_skull" } end
+    return { title = t("quietNoSightings"), sub = t("quietNoSightingsHelp"), icon = "map_skull" }
+end
+
 -- { title, sub, rows, icon, navigate = true } for the dock. `placeMenu(target)` gives a
 -- row its menu, as in the Plan view; `centerOn(x, y)` is what clicking a row does.
 function Navigate.view(placeMenu, centerOn)
@@ -58,6 +78,8 @@ function Navigate.view(placeMenu, centerOn)
         title = following and t("navNoGuidance") or t("navNotFollowing")
         sub = coming and t("navNext", coming.name, tostring(#Route.pending())) or t("navDone")
     end
+    local risk = Navigate.riskRow()
+    if risk then rows[#rows + 1] = risk end
     local etas = Route.etas(view and view.remaining or nil, Game.steadySpeed())
     if #etas > 0 then
         rows[#rows + 1] = { header = true, title = t("navStops", tostring(#etas)) }

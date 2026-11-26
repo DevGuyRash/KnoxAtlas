@@ -340,17 +340,38 @@ local function edgeCost(edge, opts)
     if opts.objective == "fast" then cost = edge.length * 22 / Roads.speed(edge.street) + 6
     -- Half the time it takes and half the distance.
     elseif opts.objective == "balanced" then cost = (edge.length * 22 / Roads.speed(edge.street) + 6 + edge.length) / 2
-    elseif opts.objective == "quiet" and opts.risk then
-        if edge.risk == nil then
-            local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
-            for i = 0, steps do
-                local px, py = Roads.pointAlong(edge.pts, edge.cum, edge.length * i / steps)
-                samples = samples + 1
-                sum = sum + (opts.risk(px, py) or UNKNOWN_RISK)
+    elseif opts.objective == "quiet" and (opts.risk or opts.sighted) then
+        -- Two layers, kept apart: what the map was baked with (a place it cannot be read for
+        -- is not a safe place), and the zombies the player has seen (opts.sighted, aged). They
+        -- add as independent causes of danger: either one alone, or both.
+        local risk = 0 -- a layer not in use adds nothing
+        if opts.risk then
+            if edge.risk == nil then
+                local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
+                for i = 0, steps do
+                    local px, py = Roads.pointAlong(edge.pts, edge.cum, edge.length * i / steps)
+                    samples = samples + 1
+                    sum = sum + (opts.risk(px, py) or UNKNOWN_RISK)
+                end
+                edge.risk = sum / (steps + 1)
             end
-            edge.risk = sum / (steps + 1)
+            risk = edge.risk
         end
-        cost = edge.length * (1 + 6 * edge.risk)
+        if opts.sighted then
+            local seen = opts.sightMemo and opts.sightMemo[edge.id]
+            if not seen then
+                -- The same points along the stretch; where nothing was seen counts nothing.
+                local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
+                for i = 0, steps do
+                    local px, py = Roads.pointAlong(edge.pts, edge.cum, edge.length * i / steps)
+                    sum = sum + (opts.sighted(px, py) or 0)
+                end
+                seen = sum / (steps + 1)
+                if opts.sightMemo then opts.sightMemo[edge.id] = seen end
+            end
+            risk = 1 - (1 - risk) * (1 - seen)
+        end
+        cost = edge.length * (1 + 6 * risk)
     end
     if opts.avoidHighways and edge.street.highway then cost = cost * 4 end
     -- The player's own word on a road: costs, never rules (those are opts.avoid).

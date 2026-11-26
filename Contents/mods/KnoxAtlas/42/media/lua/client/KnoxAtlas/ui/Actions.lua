@@ -652,7 +652,7 @@ end
 local layers = { id = "layers", icon = "map_eye", label = function() return t("layers") end,
     when = function(ctx) return ctx.surface == "map" and ctx.target ~= nil and (ctx.target.kind == "point" or ctx.target.kind == "building"), "pointing at something" end,
     children = function()
-        local rows = { layer("layerSaved"), layer("layerBuildings"), layer("unexplored") }
+        local rows = { layer("layerSaved"), layer("layerBuildings"), layer("layerSightings"), layer("unexplored") }
         local folders = Places.folders()
         if #folders > 0 then
             local inner = {}

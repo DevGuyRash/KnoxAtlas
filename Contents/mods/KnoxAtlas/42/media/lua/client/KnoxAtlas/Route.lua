@@ -8,10 +8,12 @@ local Order = require "KnoxAtlas/Order"
 local Route = { plan = nil, legs = {}, undo = {}, redo = {}, pace = { drive = 11, walk = 1.6 }, version = 0 }
 
 -- Supplied by the game glue: where the player is, whether they drive, and how
--- dangerous a place is expected to be (0..1).
+-- dangerous a place is expected to be (0..1). `sightings()`, if given, returns a function
+-- of where giving how dangerous the zombies the player saw say it is (nil where none were
+-- seen) and a mark of the evidence it is made from, or nothing when they are not used.
 -- `later(step, done)` runs a job over the next frames; without it everything is worked
 -- out at once.
-Route.env = { position = function() return 0, 0 end, driving = function() return false end, risk = nil, later = nil }
+Route.env = { position = function() return 0, 0 end, driving = function() return false end, risk = nil, priorOn = nil, later = nil, sightings = nil }
 
 Route.DIRECT = 140 -- on foot, closer than this is a straight line
 
@@ -81,9 +83,18 @@ local function options()
     -- Least fuel: the only thing measured is fuel per tile for each vehicle, so it is the
     -- shortest way; said as such, not dressed up as more.
     local objective = plan.objective == "fuel" and "short" or plan.objective
-    return { objective = objective, avoidHighways = plan.avoidHighways, avoid = avoid, soft = soft, prefer = prefer, avoiding = hard, risk = Route.env.risk,
-        areas = areas, areaMemo = {},
-        key = plan.objective .. tostring(plan.avoidHighways) .. table.concat(list, ",") .. tostring(Route.env.driving()) }
+    -- Zombies the player saw, a layer of their own for the quiet objective: a function of
+    -- where, and a mark of what it was made from, so a leg worked out from other evidence
+    -- (or the same evidence aged another hour) is not taken for this one.
+    local sighted, evidence = nil, ""
+    if objective == "quiet" and Route.env.sightings then sighted, evidence = Route.env.sightings() end
+    -- The map's own danger is a layer of its own too, and can be switched off.
+    local prior = Route.env.risk
+    if prior and Route.env.priorOn and not Route.env.priorOn() then prior = nil end
+    evidence = (prior and "p" or "-") .. (evidence or "")
+    return { objective = objective, avoidHighways = plan.avoidHighways, avoid = avoid, soft = soft, prefer = prefer, avoiding = hard, risk = prior,
+        sighted = sighted, sightMemo = {}, areas = areas, areaMemo = {},
+        key = plan.objective .. tostring(plan.avoidHighways) .. table.concat(list, ",") .. tostring(Route.env.driving()) .. (evidence or "") }
 end
 
 -- What a leg depends on. An earlier leg with the same signature is still right.

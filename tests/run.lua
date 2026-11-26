@@ -1220,6 +1220,145 @@ test("a part is chosen from one point to another, in the order they were given, 
     Route.clear() Route.resetUndo()
 end)
 
+-- Zombies the player saw (NAV-05) ----------------------------------------------------------------------
+local Sightings = require "KnoxAtlas/Sightings"
+test("frames of one encounter are one observation; a later encounter replaces it; places never seen are not known", function()
+    Sightings.reset()
+    -- Three zombies at once in one 32-tile square (cell 3,3 holds x and y from 96 to 127).
+    eq(Sightings.see({ 100, 100, 110, 100, 120, 110 }, 10), 1) eq(Sightings.count, 1)
+    -- The next quarter second, two of them still in sight: the same encounter, nothing new.
+    eq(Sightings.see({ 100, 100, 110, 100 }, 10.05), 0) eq(Sightings.cells[3 * 100000 + 3].n, 3)
+    -- Two more come into sight: the most seen at once counts, not the sum of the frames.
+    eq(Sightings.see({ 100, 100, 110, 100, 120, 110, 121, 111, 122, 112 }, 10.1), 1) eq(Sightings.cells[3 * 100000 + 3].n, 5)
+    -- Another square is another area.
+    Sightings.see({ 500, 500 }, 10.1) eq(Sightings.count, 2)
+    -- An hour later, one zombie: a new encounter (more than the quarter hour gap), the latest evidence.
+    Sightings.see({ 100, 100 }, 11.2)
+    eq(Sightings.cells[3 * 100000 + 3].n, 1) eq(Sightings.cells[3 * 100000 + 3].at, 11.2) eq(Sightings.count, 2)
+    -- Where nothing was seen there is nothing: nil, not zero.
+    eq(Sightings.risk(2000, 2000, 11.2, 48), nil)
+    -- A hundred zombies are no more than 99 counted (a corrupt count cannot grow).
+    local many = {}
+    for i = 1, 200 do many[i] = 700 end
+    Sightings.see(many, 12) eq(Sightings.cells[21 * 100000 + 21].n, 99)
+    Sightings.reset()
+end)
+test("what was seen counts less as it ages, as exp(-age / life), and is let go once it counts for almost nothing", function()
+    Sightings.reset()
+    Sightings.see({ 100, 100, 110, 100, 120, 110 }, 100)
+    -- Three at once is half of the six that count as certain; at once, no ageing.
+    near(Sightings.risk(100, 100, 100, 48), 0.5, 1e-9)
+    -- After one life, 1/e of that: 0.5 * 0.36788.
+    near(Sightings.risk(100, 100, 148, 48), 0.5 * math.exp(-1), 1e-9)
+    -- Six at once are certain danger, and never more than 1.
+    Sightings.see({ 300, 300, 301, 300, 302, 300, 303, 300, 304, 300, 305, 300, 306, 300 }, 100)
+    near(Sightings.risk(300, 300, 100, 48), 1, 1e-9)
+    -- A longer life, slower ageing.
+    near(Sightings.risk(100, 100, 148, 96), 0.5 * math.exp(-0.5), 1e-9)
+    -- Counted: both still count after a day; pruned past 48 * ln 20 = 143.8 hours (weight under 0.05).
+    local n, newest = Sightings.summary(124, 48) eq(n, 2) near(newest, 24, 1e-9)
+    eq(Sightings.prune(200, 48), 0, "a hundred hours on, a sighting still counts for an eighth")
+    eq(Sightings.prune(250, 48), 2) eq(Sightings.count, 0)
+    n, newest = Sightings.summary(250, 48) eq(n, 0) eq(newest, nil)
+    -- A clock that went back: the sighting is as fresh as now, never worth more than it was.
+    Sightings.see({ 100, 100 }, 100)
+    near(Sightings.risk(100, 100, 50, 48), 1 / 6, 1e-9)
+    Sightings.reset()
+end)
+test("sightings are bounded: past the most kept the one seen longest ago is let go", function()
+    Sightings.reset()
+    local most = Sightings.MOST
+    Sightings.MOST = 3
+    for i = 1, 5 do Sightings.see({ i * 100, 0 }, i) end
+    eq(Sightings.count, 3)
+    local at = {}
+    for _, c in pairs(Sightings.cells) do at[#at + 1] = c.at end
+    table.sort(at)
+    eq(table.concat(at, ","), "3,4,5", "the two seen first were let go")
+    -- Loading more than the limit keeps the newest.
+    local rows = Sightings.rows()
+    rows[#rows + 1] = { t = "cell", cx = 50, cy = 50, n = 2, at = 9, from = 9 }
+    Sightings.load(rows)
+    eq(Sightings.count, 3) eq(Sightings.cells[50 * 100000 + 50] ~= nil, true) eq(Sightings.cells[9 * 100000], nil, "the oldest of those kept (x 300) went")
+    Sightings.MOST = most
+    Sightings.reset()
+end)
+test("sightings survive a save and load, and a damaged row is refused rather than guessed at", function()
+    Sightings.reset()
+    Sightings.see({ 100, 100, 101, 100 }, 7.5) Sightings.see({ 900, 40 }, 8)
+    local rows = Json.decode(Json.encode(Sightings.rows()))
+    Sightings.reset()
+    Sightings.load(rows)
+    eq(Sightings.count, 2) eq(Sightings.cells[3 * 100000 + 3].n, 2) eq(Sightings.cells[3 * 100000 + 3].at, 7.5)
+    eq(Sightings.dirty, false, "what was just read is not to be written again")
+    local good = { t = "cell", cx = 3, cy = 3, n = 2, at = 7.5, from = 7 }
+    eq(Sightings.accept(good), good)
+    for _, bad in ipairs({ { n = 0 }, { n = 100 }, { n = 1.5 }, { cx = -1 }, { cx = 1.5 }, { cy = "a" }, { at = 1 / 0 }, { at = 0 / 0 }, { from = 8 }, { t = "other" } }) do
+        local row = { t = good.t, cx = good.cx, cy = good.cy, n = good.n, at = good.at, from = good.from }
+        for k, v in pairs(bad) do row[k] = v end
+        eq(Sightings.accept(row), nil)
+    end
+    Sightings.reset()
+end)
+test("the quiet route goes by the map's danger and by what was seen, as two layers; a sighting moves the route, switching them off moves it back", function()
+    town2() px, py, now, driving = 100, 60, 0, true
+    Route.clear() Route.resetUndo()
+    local env = { risk = Route.env.risk, sightings = Route.env.sightings, priorOn = Route.env.priorOn }
+    Sightings.reset()
+    local on = true
+    Route.env.risk = function() return 0.1 end
+    Route.env.priorOn = function() return on end
+    Route.env.sightings = function()
+        if Sightings.count == 0 then return nil end
+        return function(x, y) return Sightings.risk(x, y, 100, 48) end, "s" .. Sightings.version
+    end
+    local function streets()
+        local out = {}
+        for _, r in ipairs(Route.legs[1].roads) do out[#out + 1] = r.street.name end
+        return table.concat(out, ",")
+    end
+    Route.goTo({ name = "Goal", x = 300, y = 60 })
+    Route.setObjective("quiet")
+    -- The map says 0.1 everywhere: the shorter way, Main St (40 + 200 + 40 against 60 + 200 + 60).
+    eq(streets(), "A St,Main St,B St")
+    -- Six zombies seen at once in the squares that two of the four points along Main St fall in
+    -- (x 166.7 is in the square 160-192, x 233.3 in 224-256, both at y 100): half of Main St's
+    -- points are certain danger. Its risk goes from 0.1 to 1 - 0.9 * 0.5 = 0.55: 860 for the
+    -- stretch, against 320 for Back St. Back St wins whatever the rest costs.
+    local six = {}
+    for i = 1, 6 do six[#six + 1], six[#six + 2] = 170, 100 end
+    for i = 1, 6 do six[#six + 1], six[#six + 2] = 240, 100 end
+    Sightings.see(six, 100)
+    Route.calculate("sighted")
+    eq(streets(), "A St,Back St,B St", "the route is worked out again from the new evidence")
+    -- The layers are separate: the map's own danger switched off leaves the sightings alone.
+    on = false
+    Route.calculate("map off")
+    eq(streets(), "A St,Back St,B St", "the sightings alone still send it round")
+    -- Sightings not used (the setting off, nothing to go by): the map's danger alone, as before.
+    local saved = Route.env.sightings
+    Route.env.sightings = function() return nil end
+    on = true
+    Route.calculate("sightings off")
+    eq(streets(), "A St,Main St,B St", "without the evidence the shorter way")
+    -- Both off: nothing to go by, so the shortest way (never a made-up danger).
+    on = false
+    Route.calculate("both off")
+    eq(streets(), "A St,Main St,B St")
+    -- Evidence aged away counts for nothing: the route is back on Main St.
+    on = true
+    Route.env.sightings = function()
+        return function(x, y) return Sightings.risk(x, y, 100 + 48 * 6, 48) end, "aged"
+    end
+    Route.calculate("aged")
+    eq(streets(), "A St,Main St,B St")
+    Route.env.sightings = saved
+    Route.env.risk, Route.env.sightings, Route.env.priorOn = env.risk, env.sightings, env.priorOn
+    Sightings.reset()
+    Route.setObjective("fast")
+    Route.clear() Route.resetUndo()
+end)
+
 -- Memory -----------------------------------------------------------------------------
 local function seen(items, at, extra)
     local n = 0
@@ -2842,6 +2981,82 @@ test("the road menu offers a part of a stretch from two clicks, and the best leg
         Route.clear() Route.resetUndo()
     end)
     Ask.confirm, Game.tell, Game.distance, getText, Game.known = sc, st, sd, sg, sk
+    if not ok then error(why, 0) end
+end)
+
+test("only zombies in sight are noted: not the player, the dead, another floor or other creatures; nothing while paused or switched off", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Game = require "KnoxAtlas/Game"
+    local Options = require "KnoxAtlas/Options"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local si, sp, sg = instanceof, isGamePaused, getGameTime
+    local paused = false
+    instanceof = function(o, name) return o.kind == name end
+    isGamePaused = function() return paused end
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    local ok, why = pcall(function()
+        Sightings.reset()
+        local function creature(kind, x, y, z, flags)
+            flags = flags or {}
+            return { kind = kind, getX = function() return x end, getY = function() return y end, getZ = function() return z end,
+                isDead = function() return flags.dead or false end, isFakeDead = function() return flags.fake or false end }
+        end
+        local player = creature("IsoPlayer", 105, 105, 0)
+        local list = { player, creature("IsoZombie", 100, 100, 0), creature("IsoZombie", 101, 100, 0, { dead = true }), creature("IsoZombie", 102, 100, 0, { fake = true }),
+            creature("IsoZombie", 103, 100, 1.2), creature("IsoSurvivor", 104, 100, 0), creature("IsoZombie", 130, 100, 0.4) }
+        player.getSpottedList = function() return { size = function() return #list end, get = function(_, i) return list[i + 1] end } end
+        Game.sight(player)
+        -- Two zombies count: one at (100,100) in the square 3,3, one at (130,100) in the same square: x 96 to 127 is 3, 130 is 4.
+        eq(Sightings.count, 2) eq(Sightings.cells[3 * 100000 + 3].n, 1) eq(Sightings.cells[4 * 100000 + 3].n, 1)
+        -- Nothing in sight, or nothing asked of a player with no list: nothing noted, no error.
+        Sightings.reset()
+        list = { player }
+        Game.sight(player) eq(Sightings.count, 0)
+        player.getSpottedList = function() return nil end
+        Game.sight(player) eq(Sightings.count, 0)
+        -- Paused: the list is last frame's, not noted. Switched off: not noted.
+        list = { player, creature("IsoZombie", 100, 100, 0) }
+        player.getSpottedList = function() return { size = function() return #list end, get = function(_, i) return list[i + 1] end } end
+        paused = true Game.sight(player) eq(Sightings.count, 0)
+        paused = false Options.world.sightings = false Game.sight(player) eq(Sightings.count, 0)
+        Options.world.sightings = nil Game.sight(player) eq(Sightings.count, 1)
+    end)
+    Options.world.sightings = nil
+    instanceof, isGamePaused, getGameTime = si, sp, sg
+    Sightings.reset()
+    if not ok then error(why, 0) end
+end)
+test("the route says what a quiet route goes by: both layers, the sightings, or nothing", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Options = require "KnoxAtlas/Options"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sg, st = getGameTime, getText
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 100, 60, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "Goal", x = 300, y = 60 })
+        eq(Navigate.riskRow(), nil, "not a quiet route: nothing to say")
+        Route.setObjective("quiet")
+        Sightings.reset()
+        eq(Navigate.riskRow().title, "quietNoSightings()")
+        Sightings.see({ 100, 100, 101, 100 }, 90)
+        local row = Navigate.riskRow()
+        eq(row.title, "quietSightings(1)") eq(string.find(row.sub, "quietSightingsHelp(10 h", 1, true) ~= nil, true, row.sub)
+        Options.world.riskMap = false
+        eq(Navigate.riskRow().title, "quietSightingsOnly(1)")
+        Options.world.sightings = false
+        eq(Navigate.riskRow().title, "quietNone()")
+        Options.world.riskMap = nil
+        eq(Navigate.riskRow().title, "quietMapOnly()")
+    end)
+    Options.world.riskMap, Options.world.sightings = nil, nil
+    getGameTime, getText = sg, st
+    Sightings.reset()
+    Route.setObjective("fast")
+    Route.clear() Route.resetUndo()
     if not ok then error(why, 0) end
 end)
 

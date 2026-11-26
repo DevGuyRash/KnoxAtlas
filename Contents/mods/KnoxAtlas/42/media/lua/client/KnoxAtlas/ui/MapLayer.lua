@@ -12,6 +12,7 @@ local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local World = require "KnoxAtlas/World"
 local Options = require "KnoxAtlas/Options"
+local Sightings = require "KnoxAtlas/Sightings"
 local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
 local MapLayer = { hits = {} }
@@ -479,6 +480,26 @@ local function drawBuildings(map, to)
     end
 end
 
+-- Where zombies were seen, one mark to an area, fainter as the evidence ages. The list is
+-- made again only when the evidence or the hour changes; a frame goes through it, drawing
+-- what is on screen.
+local seenList = { stamp = nil, list = {} }
+local function drawSightings(map, to)
+    local now, life = getGameTime():getWorldAgeHours(), Options.get("sightingLife")
+    local stamp = tostring(Sightings.version) .. ":" .. tostring(math.floor(now)) .. ":" .. tostring(life)
+    if seenList.stamp ~= stamp then
+        local list = {}
+        Sightings.each(now, life, function(cx, cy, n, w)
+            list[#list + 1] = { (cx + 0.5) * Sightings.CELL, (cy + 0.5) * Sightings.CELL, w }
+        end)
+        seenList.stamp, seenList.list = stamp, list
+    end
+    for _, c in ipairs(seenList.list) do
+        local x, y = to(c[1], c[2])
+        if inside(map, x, y, 10) then map:drawTextureScaledAspect(Theme.icon("map_skull"), x - 8, y - 8, 16, 16, 0.25 + 0.7 * c[3], 0.9, 0.2, 0.2) end
+    end
+end
+
 -- Full map: called after the map is drawn and before its panels.
 function MapLayer.draw(map)
     local hits = {}
@@ -492,6 +513,8 @@ function MapLayer.draw(map)
         index()
         if scale > 0.6 then drawBuildings(map, to) end
     end
+
+    if Options.get("layerSightings") then drawSightings(map, to) end
 
     if #Route.legs > 0 then drawRoute(map, to, scale, false, view) end
 
