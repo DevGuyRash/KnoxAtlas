@@ -302,8 +302,13 @@ local function drawRoute(map, to, scale, mini, view)
         -- known of it changed is the route drawn afresh.
         local same = true
         rebuilt = false
+        -- A leg never worked out goes before one due a refresh.
+        local pick = nil
         for i, leg in ipairs(Route.legs) do
-            if not leg.direct and runsDue(leg, i, all, now) then
+            if not leg.direct and not (leg.runs and leg.runsAll == all) then pick = i break end
+        end
+        for i, leg in ipairs(Route.legs) do
+            if not leg.direct and (i == pick or (not pick and runsDue(leg, i, all, now))) then
                 local before = leg.runs
                 local after = runsOf(leg, i)
                 if not before or #before ~= #after then same = false
@@ -320,7 +325,10 @@ local function drawRoute(map, to, scale, mini, view)
             return
         end
     end
-    REC, RECN = {}, 0
+    -- Kept only once the view has stayed the same for a frame: while it moves (following
+    -- the player) every frame is new, and keeping its calls would be wasted.
+    if key and map.kaLastKey == key then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
+    map.kaLastKey = key
     rebuilt = false
     -- First what to draw, in order (later legs under the next one); then how far apart the
     -- dashes go for how much dashed line is on screen in this view; then the drawing.
@@ -357,7 +365,8 @@ local function drawRoute(map, to, scale, mini, view)
         if op.stretch then polyline(map, to, op.stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, op.c)
         else dashed(map, op[1], op[2], op[3], op[4], op[5], period) end
     end
-    map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
+    if REC then map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
+    else map.kaRouteKey = nil end
     REC, RECN = nil, 0
 end
 MapLayer.drawRoute = drawRoute

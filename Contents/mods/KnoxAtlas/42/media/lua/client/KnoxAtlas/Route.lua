@@ -283,47 +283,62 @@ Route.orderProblem, Route.wouldCycle, Route.repairOrder = Order.problem, Order.w
 local quiet = false
 
 -- Undo and redo hold plans; beside each entry, in the same place of a second stack, is
--- what that step did to the list of recent plans (a draft restore: the draft taken out
--- and the copy of the plan it replaced that went in), or false. The two move together,
--- through undo, redo, trimming and clearing.
+-- the list of recent plans as it was then. Undo and redo bring both back, so a step that
+-- kept a plan as a draft, pushed an old one out or restored one is taken back whole. The
+-- two stacks move together, through undo, redo, trimming and clearing.
 Route.undoDrafts, Route.redoDrafts = {}, {}
 function Route.resetUndo()
     Route.undo, Route.redo, Route.undoDrafts, Route.redoDrafts = {}, {}, {}, {}
 end
+-- What remember() let go of, so a change refused after all (forgetLast) leaves undo and
+-- redo as they were.
+local before = nil
 local function remember()
     if quiet then return end
+    before = { redo = Route.redo, redoDrafts = Route.redoDrafts }
     Route.undo[#Route.undo + 1] = Route.plan and copy(Route.plan) or false
-    Route.undoDrafts[#Route.undo] = false
+    local list = {}
+    for i, d in ipairs(Route.drafts) do list[i] = d end
+    Route.undoDrafts[#Route.undo] = list
     if #Route.undo > 20 then
-        table.remove(Route.undo, 1)
-        table.remove(Route.undoDrafts, 1)
+        before.oldest, before.oldestDrafts = table.remove(Route.undo, 1), table.remove(Route.undoDrafts, 1)
     end
     -- A new change is a new branch: what was undone cannot be redone onto it.
     Route.redo, Route.redoDrafts = {}, {}
 end
--- A change that came to nothing after all: its undo entry goes.
+-- A change that came to nothing after all: its undo entry goes, and what remember() let
+-- go of comes back.
 local function forgetLast()
     table.remove(Route.undo)
+    local list = Route.undoDrafts[#Route.undo + 1]
+    if list then Route.drafts = list end
     while #Route.undoDrafts > #Route.undo do table.remove(Route.undoDrafts) end
-end
-
-local function withoutDraft(d)
-    for i, x in ipairs(Route.drafts) do if x == d then table.remove(Route.drafts, i) return end end
-end
-
--- A draft restore undone (back = true: the draft returns, the replaced plan's copy goes)
--- or done again.
-local function draftsStep(step, back)
-    if not step then return end
-    if back then
-        if step.kept then withoutDraft(step.kept) end
-        table.insert(Route.drafts, 1, step.draft)
-    else
-        withoutDraft(step.draft)
-        if step.kept then table.insert(Route.drafts, 1, step.kept) end
+    if before then
+        Route.redo, Route.redoDrafts = before.redo, before.redoDrafts
+        if before.oldest ~= nil then
+            table.insert(Route.undo, 1, before.oldest)
+            table.insert(Route.undoDrafts, 1, before.oldestDrafts or {})
+        end
+        before = nil
     end
-    while #Route.drafts > Route.DRAFTS do table.remove(Route.drafts) end
-    Route.Drafts.dirty = true
+end
+
+-- Two plans that say the same: stops, their rules and progress, road choices, areas and
+-- the objective; what only describes the trip or the draft itself is left out.
+local IGNORED = { trip = true, active = true, draftWhy = true }
+local function sameValue(a, b, depth)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" or depth > 6 then return false end
+    for k, v in pairs(a) do
+        if not (depth == 0 and IGNORED[k]) and not sameValue(v, b[k], depth + 1) then return false end
+    end
+    for k, v in pairs(b) do
+        if not (depth == 0 and IGNORED[k]) and a[k] == nil and v ~= nil then return false end
+    end
+    return true
+end
+local function samePlan(a, b)
+    return a ~= nil and b ~= nil and #a.stops == #b.stops and sameValue(a, b, 0)
 end
 
 local function changed(reason)
@@ -357,14 +372,20 @@ local function keepProgress(restored, live)
     return changedAny
 end
 
+-- The list of recent plans as a step left it, and the one to put in its place.
+local function swapDrafts(list)
+    local now = Route.drafts
+    if list then Route.drafts, Route.Drafts.dirty = list, true end
+    return now
+end
+
 function Route.undoLast()
-    local step = Route.undoDrafts[#Route.undo] or false
+    local list = Route.undoDrafts[#Route.undo]
     local last = table.remove(Route.undo)
     if last == nil then return false end
     while #Route.undoDrafts > #Route.undo do table.remove(Route.undoDrafts) end
-    draftsStep(step, true)
     Route.redo[#Route.redo + 1] = Route.plan and copy(Route.plan) or false
-    Route.redoDrafts[#Route.redo] = step
+    Route.redoDrafts[#Route.redo] = swapDrafts(list)
     keepProgress(last, Route.plan)
     Route.plan = last or nil
     changed("undo")
@@ -372,13 +393,12 @@ function Route.undoLast()
 end
 
 function Route.redoLast()
-    local step = Route.redoDrafts[#Route.redo] or false
+    local list = Route.redoDrafts[#Route.redo]
     local nextPlan = table.remove(Route.redo)
     if nextPlan == nil then return false end
     while #Route.redoDrafts > #Route.redo do table.remove(Route.redoDrafts) end
-    draftsStep(step, false)
     Route.undo[#Route.undo + 1] = Route.plan and copy(Route.plan) or false
-    Route.undoDrafts[#Route.undo] = step
+    Route.undoDrafts[#Route.undo] = swapDrafts(list)
     keepProgress(nextPlan, Route.plan)
     Route.plan = nextPlan or nil
     changed("redo")
@@ -1265,23 +1285,6 @@ end
 Route.DRAFTS = 5
 Route.drafts = {}
 
--- Two plans that say the same: stops, their rules and progress, road choices, areas and
--- the objective; what only describes the trip or the draft itself is left out.
-local IGNORED = { trip = true, active = true, draftWhy = true }
-local function sameValue(a, b, depth)
-    if a == b then return true end
-    if type(a) ~= "table" or type(b) ~= "table" or depth > 6 then return false end
-    for k, v in pairs(a) do
-        if not (depth == 0 and IGNORED[k]) and not sameValue(v, b[k], depth + 1) then return false end
-    end
-    for k, v in pairs(b) do
-        if not (depth == 0 and IGNORED[k]) and a[k] == nil and v ~= nil then return false end
-    end
-    return true
-end
-local function samePlan(a, b)
-    return a ~= nil and b ~= nil and #a.stops == #b.stops and sameValue(a, b, 0)
-end
 
 function Route.keepDraft(plan, why)
     if not plan or #plan.stops == 0 then return end
@@ -1301,17 +1304,13 @@ end
 function Route.restoreDraft(i)
     local d = Route.drafts[i]
     if not d then return false end
+    -- Remembered first, with the list as it is: undo brings back both.
+    remember()
     table.remove(Route.drafts, i)
     Route.Drafts.dirty = true
     -- Progress on a saved route's trip is kept for taking up again, as when loading another.
     if Route.onLeave then Route.onLeave(Route.plan) end
-    local kept = nil
-    if Route.plan then
-        Route.keepDraft(Route.plan, "replaced")
-        kept = Route.drafts[1]
-    end
-    remember()
-    Route.undoDrafts[#Route.undo] = { draft = d, kept = kept }
+    if Route.plan then Route.keepDraft(Route.plan, "replaced") end
     Route.plan = copy(d)
     Route.plan.draftWhy, Route.plan.active = nil, false
     Route.plan.vias, Route.plan.avoid, Route.plan.prefer = Route.plan.vias or {}, Route.plan.avoid or {}, Route.plan.prefer or {}

@@ -548,6 +548,8 @@ function Game.startOver()
     Watch.reset()
     Route.clear()
     Route.resetUndo()
+    -- Clearing kept the old world's plan as a recent plan: not in the new history.
+    Route.Drafts.reset()
     Game.load()
     return true
 end

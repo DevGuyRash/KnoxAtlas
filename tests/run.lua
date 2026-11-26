@@ -2598,7 +2598,7 @@ test("noticed, second review: restoring a draft loses none, undo and redo move i
     Route.restoreDraft(at)
     eq(Route.plan.stops[1].name, "P3") eq(names(), "P6,P5,P4,P2,P1", "none lost, and the plan on show is not listed")
     Route.undoLast()
-    eq(Route.plan.stops[1].name, "P6") eq(names(), "P3,P5,P4,P2,P1")
+    eq(Route.plan.stops[1].name, "P6") eq(names(), "P5,P4,P3,P2,P1", "the list exactly as before the restore")
     Route.redoLast()
     eq(Route.plan.stops[1].name, "P3") eq(names(), "P6,P5,P4,P2,P1")
     -- Drive the chosen road after a detour preview was applied.
@@ -2675,13 +2675,48 @@ test("noticed, third review: restores undone one after another; dashes kept to a
     local furthest = 0
     for _, c in ipairs(calls) do furthest = math.max(furthest, c[1], c[3]) end
     eq(furthest <= 1436, true, "ends at " .. furthest)
-    -- The same view again draws the same calls from what was kept.
+    -- The same view again: kept from its second frame (the first may be a moving view's),
+    -- then drawn from what was kept.
     map, calls = panel(1700, 400)
     MapLayer.drawRoute(map, to, 1, false, "view")
     local first = #calls
+    eq(map.kaRouteKey, nil, "not kept on the first frame of a view")
     MapLayer.drawRoute(map, to, 1, false, "view")
-    eq(#calls, first * 2, "replayed: the same calls a second time")
+    eq(map.kaRouteKey ~= nil, true, "kept on the second")
+    MapLayer.drawRoute(map, to, 1, false, "view")
+    eq(#calls, first * 3, "and replayed on the third: the same calls")
     Game.position, Route.legs, getTimestampMs = savedPos, savedLegs, savedClock
+end)
+
+test("noticed, fourth review: undo gives back the list of recent plans exactly; a refused change keeps redo", function()
+    town2() px, py = 0, 100
+    local function names()
+        local out = {}
+        for i, d in ipairs(Route.drafts) do out[i] = d.stops[1].name end
+        return table.concat(out, ",")
+    end
+    local function restore(name) for i, d in ipairs(Route.drafts) do if d.stops[1].name == name then return Route.restoreDraft(i) end end end
+    Route.clear() Route.drafts = {} Route.resetUndo()
+    for k = 1, 6 do Route.goTo({ name = "P" .. k, x = k * 10, y = 100 }) end
+    restore("P3") Route.clear()
+    Route.undoLast() Route.undoLast()
+    eq(Route.plan.stops[1].name, "P6") eq(names(), "P5,P4,P3,P2,P1", "P1, pushed out by the clear, is back")
+    -- No plan on show and a full list.
+    Route.clear() Route.drafts = {} Route.resetUndo()
+    for k = 2, 6 do Route.goTo({ name = "P" .. k, x = k * 10, y = 100 }) end
+    Route.clear()
+    eq(Route.plan, nil) eq(names(), "P6,P5,P4,P3,P2")
+    restore("P4") Route.goTo({ name = "X", x = 5, y = 100 })
+    Route.undoLast() Route.undoLast()
+    eq(Route.plan, nil) eq(names(), "P6,P5,P4,P3,P2", "as before, none twice, none pushed out")
+    -- A change refused after all leaves redo as it was.
+    Route.clear() Route.drafts = {} Route.resetUndo()
+    Route.goTo({ name = "A", x = 10, y = 100 }) Route.addStop({ name = "B", x = 20, y = 100 }, "last")
+    Route.undoLast()
+    eq(#Route.redo, 1)
+    eq(Route.setRule(Route.plan.stops[1], "nonsense", true), false)
+    eq(#Route.redo, 1, "still there") eq(Route.redoLast(), true) eq(#Route.plan.stops, 2)
+    Route.clear() Route.drafts = {} Route.resetUndo()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
