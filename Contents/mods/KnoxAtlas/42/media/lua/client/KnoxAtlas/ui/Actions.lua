@@ -412,6 +412,12 @@ Actions.world = {
 
 -- Picked results ----------------------------------------------------------------
 
+-- Is anything picked one place that a route can go to?
+local function anyPlace()
+    for _, e in ipairs(Picked.list) do if Select.resolve(e) then return true end end
+    return false, "nothing picked is a single place"
+end
+
 -- Puts the picked places on the route, in the order they were picked. Items and kinds of
 -- room are not one place: they are left for the player to choose a place for.
 function Actions.routePicked(replace)
@@ -431,8 +437,8 @@ end
 
 Actions.picked = {
     { id = "show", icon = "map_eye", label = function() return t("showOnMap") end, run = function() Select.picked() end },
-    { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() return ready(), "index not ready" end, run = function() return Actions.routePicked(true) end },
-    { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() return ready() and Route.exists(), "no route" end, run = function() return Actions.routePicked(false) end },
+    { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() if not ready() then return false, "index not ready" end return anyPlace() end, run = function() return Actions.routePicked(true) end },
+    { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() if not (ready() and Route.exists()) then return false, "no route" end return anyPlace() end, run = function() return Actions.routePicked(false) end },
     { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
         local members, query = Picked.copy(), Picked.snapshot and Picked.snapshot.query
         Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)

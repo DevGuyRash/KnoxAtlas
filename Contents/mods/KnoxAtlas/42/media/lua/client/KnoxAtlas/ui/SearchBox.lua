@@ -253,7 +253,7 @@ function SearchBox:syncBar()
     if stamp ~= self.barStamp then
         self.barStamp = stamp
         local hidden = self.lastText ~= "" and self.shown and Picked.hiddenBy(self.shown) or 0
-        local chips = { { text = hidden > 0 and t("pickedHidden", tostring(n), tostring(hidden)) or t("pickedCount", tostring(n)), active = true, run = function() Select.picked() end } }
+        local chips = { { text = hidden > 0 and t("pickedHidden", tostring(n), tostring(hidden)) or t("pickedCount", tostring(n)), strong = true, run = function() Select.picked() end } }
         for _, action in ipairs(Actions.picked) do
             local ok = not action.when or action.when({})
             if ok then chips[#chips + 1] = { text = action.label(), run = function() Menus.run(action, { surface = "picked" }) end } end
