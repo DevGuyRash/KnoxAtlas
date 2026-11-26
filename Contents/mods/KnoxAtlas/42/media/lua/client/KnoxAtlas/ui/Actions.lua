@@ -262,7 +262,8 @@ local function roadChildren(ctx)
     local function partEnd(either)
         return function()
             local from = Actions.partFrom
-            local label = roadLabel(edge, "use") .. " " .. t(either and "road_partEither" or "road_partEnd")
+            -- Said as one sentence: "Drive part of E Maple St, from the first point to here".
+            local label = t(either and "road_partEitherAsk" or "road_partEndAsk", Actions.roadName(Roads.keyOf(edge)))
             return Actions.edit(label, function()
                 local ok = Route.choosePart(edge, from.x, from.y, ctx.x, ctx.y, either)
                 if not ok then Game.tell("partTooShort") end

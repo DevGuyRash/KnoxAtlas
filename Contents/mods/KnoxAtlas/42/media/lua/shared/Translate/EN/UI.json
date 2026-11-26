@@ -265,6 +265,8 @@
   "UI_KnoxAtlas_road_partEnd": "Only a part of it: from the first point to here",
   "UI_KnoxAtlas_road_partEither": "Only a part of it: between the two points, either way",
   "UI_KnoxAtlas_road_partForget": "Forget the first point of the part",
+  "UI_KnoxAtlas_road_partEndAsk": "Drive part of %1, from the first point to here",
+  "UI_KnoxAtlas_road_partEitherAsk": "Drive part of %1, between the two points, either way",
   "UI_KnoxAtlas_partStarted": "The part starts here. Right-click the same stretch where it ends.",
   "UI_KnoxAtlas_partTooShort": "That part is too short to drive.",
   "UI_KnoxAtlas_road_best": "Best remaining route via this stretch",
