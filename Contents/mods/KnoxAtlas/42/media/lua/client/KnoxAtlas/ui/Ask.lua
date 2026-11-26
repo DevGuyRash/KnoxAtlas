@@ -31,6 +31,36 @@ function Ask.text(intent, title, default, fn, empty)
     return box
 end
 
+-- Something to know, with only an OK.
+function Ask.tell(intent, text)
+    Log.info("ask", { intent = intent, told = text })
+    local w, h = 380, 120
+    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, text, false, nil, nil, 0)
+    box:initialise()
+    box:addToUIManager()
+    box:setAlwaysOnTop(true)
+    if JoypadState.players[1] then setJoypadFocus(0, box) end
+    return box
+end
+
+-- Two answers and a cancel, as a menu where the pointer is, for a choice between two ways
+-- of doing something.
+function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
+    local trace = Log.begin(intent, { asked = text })
+    Log.current = trace.parent
+    local menu = ISContextMenu.get(0, getMouseX(), getMouseY())
+    menu:addOption(text, nil, nil).notAvailable = true
+    local function pick(fn, which)
+        Log.current = trace
+        local ok, result = Log.guard("ask:" .. intent, fn)
+        trace:finish(ok and result ~= false, which)
+    end
+    menu:addOption(firstLabel, nil, function() pick(first, "first") end)
+    menu:addOption(secondLabel, nil, function() pick(second, "second") end)
+    if JoypadState.players[1] then setJoypadFocus(0, menu) end
+    return menu
+end
+
 -- A yes or no question, for what cannot be undone.
 function Ask.confirm(intent, text, fn)
     local trace = Log.begin(intent, { asked = text })

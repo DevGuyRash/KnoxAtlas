@@ -6,7 +6,7 @@ local failed, passed, current = 0, 0, ""
 local function test(name, fn)
     current = name
     local ok, why = pcall(fn)
-    if ok then passed = passed + 1 else failed = failed + 1 print("FAIL " .. name .. "\n     " .. tostring(why)) end
+    if ok then passed = passed + 1 else failed = failed + 1 io.write("FAIL " .. name .. "\n     " .. tostring(why) .. "\n") end
 end
 local function eq(got, want, what)
     if got ~= want then error((what or "value") .. ": got " .. tostring(got) .. ", want " .. tostring(want), 2) end
@@ -1040,15 +1040,42 @@ test("an export can be imported elsewhere, says what it adds, and adds nothing t
     Places.add("Stash", 10, 10, 0) Places.saveRoute("Run", { stops = { { id = 1, name = "Stash", x = 10, y = 10 } }, vias = {}, avoid = {} })
     Places.saveCollection("Tools", { { key = "item:Hammer", kind = "item", id = "Hammer", title = "Hammer" } })
     eq(Store.writeFile("export.txt", Places.exportRows()), true)
-    worldName = "Other" files["KnoxAtlas/import.txt"] = files["KnoxAtlas/export.txt"] .. "\n{\"t\":\"place\",\"name\":\"broken\"}"
+    worldName = "Other" files["KnoxAtlas/import.txt"] = string.gsub(files["KnoxAtlas/export.txt"], "#end$", '{"t":"place","name":"broken"}\n#end')
     Store.open(1) Places.load() eq(#Places.list, 0)
     local plan = Places.importPlan((Store.readFile("import.txt")))
     eq(#plan.places, 1) eq(#plan.routes, 1) eq(#plan.collections, 1) eq(plan.bad, 1)
+    eq(Store.writeFile("export.txt", {}), false, "an export is never written over")
     Places.importApply(plan) Places.load()
     eq(#Places.list, 1) eq(#Places.routes, 1) eq(#Places.collections, 1)
     plan = Places.importPlan((Store.readFile("import.txt"))) eq(plan.already, 3) eq(#plan.places, 0, "nothing twice")
-    eq(Places.importPlan({ { name = "x" } }).notOurs, true)
+    eq(Places.importPlan({ { name = "x" } }).notOurs, true) eq(Places.importPlan({ { t = "knoxatlas", format = 2 } }).newer, true)
+    files["KnoxAtlas/cut.txt"] = '{"t":"knoxatlas","format":1}\n{"t":"place","name":"a","x":1,"y":1}'
+    eq(select(2, Store.readFile("cut.txt")), "cut short", "a file without its end is not used")
     worldName = "Test"
+end)
+test("an imported collection points at the imported places, under their new ids", function()
+    index() files = {} worldName = "One" Store.open(1) Places.load()
+    local p = Places.add("Stash", 10, 10, 0)
+    Places.saveCollection("Mine", { Picked.entry({ kind = "saved", title = "Stash", place = p, x = 10, y = 10 }) })
+    Store.writeFile("export.txt", Places.exportRows(true))
+    worldName = "Two" Store.open(1) Places.load()
+    Places.add("Other", 50, 50, 0) Places.add("Another", 60, 60, 0)
+    files["KnoxAtlas/import.txt"] = files["KnoxAtlas/export.txt"]
+    Places.importApply(Places.importPlan((Store.readFile("import.txt"))))
+    local member = Places.collections[1].members[1]
+    local stash = Places.list[3]
+    eq(stash.name, "Stash") eq(member.id, stash.id) eq(member.key, "saved:" .. tostring(stash.id))
+    worldName = "Test"
+end)
+test("a plain export leaves out notes, tags, folders, hidden places and searches", function()
+    index() files = {} Store.open(1) Places.load()
+    local a = Places.add("Open", 1, 1) Places.change(a, "note", "secret") Places.change(a, "tags", { "x" })
+    local b = Places.add("Hidden", 2, 2) Places.change(b, "hidden", true)
+    Places.saveCollection("C", { Picked.entry({ kind = "saved", title = "Hidden", place = b, x = 2, y = 2 }) }, "secret query")
+    local rows = Places.exportRows(false)
+    local text = require("KnoxAtlas/Json").encode(rows)
+    eq(string.find(text, "secret", 1, true), nil) eq(string.find(text, "Hidden", 1, true), nil, "neither the place nor its pick")
+    assert(string.find(require("KnoxAtlas/Json").encode(Places.exportRows(true)), "secret", 1, true), "everything means everything")
 end)
 
 -- Log ----------------------------------------------------------------------------------
@@ -1125,5 +1152,5 @@ if media then
     end)
 end
 
-print(string.format("%d passed, %d failed", passed, failed))
+io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

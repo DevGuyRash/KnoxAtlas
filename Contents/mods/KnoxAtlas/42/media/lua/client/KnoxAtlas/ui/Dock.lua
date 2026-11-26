@@ -261,11 +261,13 @@ local function targetView(sel)
         if #list == 0 then rows[#rows + 1] = { title = t("empty") } end
     elseif target.kind == "saved" then
         local place = target.ref
-        if place.note then rows[#rows + 1] = { title = place.note, color = Theme.text } end
+        -- A long note on as many lines as it takes.
+        for _, line in ipairs(Theme.wrap(place.note or "", self and self.width or 360)) do rows[#rows + 1] = { title = line, color = Theme.text } end
         local facts = {}
         if place.folder then facts[#facts + 1] = t("inFolder", place.folder) end
         if place.tags then facts[#facts + 1] = table.concat(place.tags, ", ") end
-        if (place.z or 0) ~= 0 then facts[#facts + 1] = t("floor" .. ((place.z or 0) < 0 and "Below" or tostring(place.z))) end
+        local z = place.z or 0
+        if z < 0 then facts[#facts + 1] = t("floorBelowN", tostring(-z)) elseif z > 0 then facts[#facts + 1] = t("floorUp", tostring(z)) end
         if not Places.shown(place) then facts[#facts + 1] = t("notOnMap") end
         if #facts > 0 then rows[#rows + 1] = { title = table.concat(facts, "  -  "), color = Theme.dim } end
     elseif target.kind == "vehicle" then

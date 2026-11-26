@@ -342,8 +342,8 @@ function MapLayer.draw(map)
 
     if Options.get("layerSaved") then
         for _, place in ipairs(Places.list) do
-            local x, y = to(place.x, place.y)
-            if not Places.shown(place) then x = -1000 end
+            local x, y = -1000, -1000
+            if Places.shown(place) then x, y = to(place.x, place.y) end
             local rect = pin(map, x, y, place.icon, Places.color(place), SIZE)
             if rect then
                 if scale > 0.5 then Theme.chip(map, place.name, x, rect.y2 + 2, Theme.text, true) end

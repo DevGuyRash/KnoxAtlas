@@ -6,6 +6,10 @@ local Places = { list = {}, routes = {}, collections = {}, searches = {}, nextId
 
 -- How long a name, note or tag may be, and how many tags a place has.
 local LONGEST, TAGS = 200, 12
+local NOTE = LONGEST * 5
+
+-- A number that is a real place on the map.
+local function coordinate(v) return type(v) == "number" and v == v and v >= 0 and v <= 100000 end
 
 Places.icons = { "map_star", "map_house", "map_lock", "map_apple", "map_medcross", "map_gun", "map_hammer", "map_fuel", "map_wrench", "map_book", "map_skull", "map_question", "map_x" }
 Places.colors = { { id = "white", 1, 1, 1 }, { id = "yellow", 1, 0.82, 0.25 }, { id = "green", 0.45, 0.85, 0.45 }, { id = "blue", 0.45, 0.7, 1 }, { id = "red", 1, 0.42, 0.38 } }
@@ -13,12 +17,11 @@ Places.colors = { { id = "white", 1, 1, 1 }, { id = "yellow", 1, 0.82, 0.25 }, {
 -- A saved place as read from a file, or nil if it makes no sense. Anything optional that
 -- is wrong is dropped rather than the place.
 local function aPlace(row)
-    if type(row.x) ~= "number" or type(row.y) ~= "number" or type(row.name) ~= "string" or row.name == "" then return nil end
-    if row.x < 0 or row.y < 0 or row.x > 100000 or row.y > 100000 then return nil end
+    if not coordinate(row.x) or not coordinate(row.y) or type(row.name) ~= "string" or row.name == "" then return nil end
     row.name = string.sub(row.name, 1, LONGEST)
     if type(row.id) ~= "number" then row.id = nil end
     if type(row.z) ~= "number" or row.z < -32 or row.z > 32 then row.z = 0 end
-    if type(row.note) ~= "string" then row.note = nil else row.note = string.sub(row.note, 1, LONGEST * 5) end
+    if type(row.note) ~= "string" then row.note = nil else row.note = string.sub(row.note, 1, NOTE) end
     if type(row.folder) ~= "string" or row.folder == "" then row.folder = nil else row.folder = string.sub(row.folder, 1, LONGEST) end
     if type(row.tags) ~= "table" then row.tags = nil
     else
@@ -61,6 +64,7 @@ function Places.shown(place)
 end
 
 function Places.setFolderShown(folder, shown)
+    folder = string.sub(folder, 1, LONGEST)
     Places.hiddenFolders[folder] = not shown or nil
     local rows = {}
     for name in pairs(Places.hiddenFolders) do rows[#rows + 1] = { folder = name } end
@@ -69,11 +73,12 @@ end
 
 function Places.aRoute(row)
     if type(row.stops) ~= "table" then return nil end
+    if (row.vias ~= nil and type(row.vias) ~= "table") or (row.avoid ~= nil and type(row.avoid) ~= "table") then return nil end
     for _, stop in ipairs(row.stops) do
-        if type(stop) ~= "table" or type(stop.x) ~= "number" or type(stop.y) ~= "number" or type(stop.name) ~= "string" or stop.id == nil then return nil end
+        if type(stop) ~= "table" or not coordinate(stop.x) or not coordinate(stop.y) or type(stop.name) ~= "string" or type(stop.id) ~= "number" then return nil end
     end
-    for _, v in ipairs(row.vias or {}) do if type(v) ~= "table" or type(v.key) ~= "table" or type(v.key.x) ~= "number" or type(v.key.y) ~= "number" then return nil end end
-    for _, k in ipairs(row.avoid or {}) do if type(k) ~= "table" or type(k.x) ~= "number" or type(k.y) ~= "number" then return nil end end
+    for _, v in ipairs(row.vias or {}) do if type(v) ~= "table" or type(v.key) ~= "table" or not coordinate(v.key.x) or not coordinate(v.key.y) then return nil end end
+    for _, k in ipairs(row.avoid or {}) do if type(k) ~= "table" or not coordinate(k.x) or not coordinate(k.y) then return nil end end
     return row
 end
 
@@ -107,71 +112,141 @@ local function copy(v)
     return out
 end
 
--- Everything the player made, as rows to write: { t = "place" | "route" | "collection", ... }.
-function Places.exportRows()
+-- Everything the player made, as rows to write: { t = "place" | "route" | "collection" |
+-- "folder", ... }. `full` false leaves out notes, tags, folders, places hidden from the
+-- map and the searches collections came from: names and positions only.
+function Places.exportRows(full)
     local rows = { { t = "knoxatlas", format = 1 } }
-    for _, p in ipairs(Places.list) do local r = copy(p) r.t = "place" rows[#rows + 1] = r end
+    local kept = {}
+    for _, p in ipairs(Places.list) do
+        if full or Places.shown(p) then
+            local r = copy(p)
+            if not full then r.note, r.tags, r.folder, r.hidden = nil, nil, nil, nil end
+            r.t = "place"
+            rows[#rows + 1] = r
+            kept[p.id] = true
+        end
+    end
     for _, r0 in ipairs(Places.routes) do local r = copy(r0) r.t = "route" rows[#rows + 1] = r end
-    for _, c in ipairs(Places.collections) do local r = copy(c) r.t = "collection" rows[#rows + 1] = r end
+    for _, c in ipairs(Places.collections) do
+        local r = copy(c)
+        if not full then
+            r.query = nil
+            -- A hidden place is not given away by a collection either.
+            local members = {}
+            for _, m in ipairs(r.members) do if m.kind ~= "saved" or kept[m.id] then members[#members + 1] = m end end
+            r.members = members
+        end
+        r.t = "collection"
+        rows[#rows + 1] = r
+    end
+    if full then for folder in pairs(Places.hiddenFolders) do rows[#rows + 1] = { t = "folder", folder = folder, hidden = true } end end
     return rows
 end
 
-local function samePlace(a, b) return a.name == b.name and math.abs(a.x - b.x) <= 1 and math.abs(a.y - b.y) <= 1 end
+local function samePlace(a, b) return a.name == b.name and math.abs(a.x - b.x) <= 1 and math.abs(a.y - b.y) <= 1 and (a.z or 0) == (b.z or 0) end
 
--- What importing rows would do, without doing it: { places, routes, collections } to add,
--- how many are already here, and how many make no sense.
-function Places.importPlan(rows)
-    local plan = { places = {}, routes = {}, collections = {}, already = 0, bad = 0 }
+-- What importing rows would do, without doing it: { places, routes, collections, folders }
+-- to add, how many are already here, and how many make no sense. Rows are looked at with
+-- what is here and with each other, so nothing comes in twice.
+function Places.importPlan(rows, unreadable)
+    local plan = { places = {}, routes = {}, collections = {}, folders = {}, already = 0, bad = unreadable or 0 }
     if type(rows[1]) ~= "table" or rows[1].t ~= "knoxatlas" then plan.notOurs = true return plan end
+    if rows[1].format ~= 1 then plan.newer = true return plan end
+    local byName = {}
+    for _, q in ipairs(Places.list) do byName[q.name] = byName[q.name] or {} table.insert(byName[q.name], q) end
+    local routes, collections = {}, {}
+    for _, r in ipairs(Places.routes) do routes[r.name] = true end
+    for _, c in ipairs(Places.collections) do collections[c.name] = true end
     for i = 2, #rows do
         local row = rows[i]
         local t = row.t
         row.t = nil
         if t == "place" then
+            local old = row.id
             local p = aPlace(row)
             if not p then plan.bad = plan.bad + 1
             else
-                local here = false
-                for _, q in ipairs(Places.list) do if samePlace(p, q) then here = true break end end
-                if here then plan.already = plan.already + 1 else plan.places[#plan.places + 1] = p end
+                local here = nil
+                for _, q in ipairs(byName[p.name] or {}) do if samePlace(p, q) then here = q break end end
+                if here then
+                    plan.already = plan.already + 1
+                    p = here
+                else
+                    plan.places[#plan.places + 1] = p
+                    byName[p.name] = byName[p.name] or {}
+                    table.insert(byName[p.name], p)
+                end
+                p.from = old
             end
         elseif t == "route" then
             local r = type(row.name) == "string" and row.name ~= "" and type(row.stops) == "table" and #row.stops <= 100 and Places.aRoute(row)
-            if r then
+            if not r then plan.bad = plan.bad + 1
+            elseif routes[r.name] then plan.already = plan.already + 1
+            else
+                routes[r.name] = true
                 r.name = string.sub(r.name, 1, LONGEST)
                 for _, stop in ipairs(r.stops) do stop.name = string.sub(stop.name, 1, LONGEST) end
+                plan.routes[#plan.routes + 1] = r
             end
-            if not r then plan.bad = plan.bad + 1
-            elseif Places.findRoute(r.name) then plan.already = plan.already + 1
-            else plan.routes[#plan.routes + 1] = r end
         elseif t == "collection" then
             local ok = type(row.name) == "string" and row.name ~= "" and type(row.members) == "table" and #row.members <= 2000
             for _, m in ipairs(ok and row.members or {}) do
                 if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" or (m.title ~= nil and type(m.title) ~= "string") then ok = false
                 else m.key, m.title = string.sub(m.key, 1, LONGEST), m.title and string.sub(m.title, 1, LONGEST) end
             end
-            if ok then row.name = string.sub(row.name, 1, LONGEST) end
             if not ok then plan.bad = plan.bad + 1
-            elseif Places.find(Places.collections, row.name) then plan.already = plan.already + 1
-            else plan.collections[#plan.collections + 1] = row end
+            elseif collections[row.name] then plan.already = plan.already + 1
+            else
+                collections[row.name] = true
+                row.name = string.sub(row.name, 1, LONGEST)
+                row.query = type(row.query) == "string" and string.sub(row.query, 1, LONGEST) or nil
+                plan.collections[#plan.collections + 1] = row
+            end
+        elseif t == "folder" and type(row.folder) == "string" then
+            plan.folders[#plan.folders + 1] = string.sub(row.folder, 1, LONGEST)
         else plan.bad = plan.bad + 1 end
     end
+    plan.byOld = {}
+    for _, list in pairs(byName) do for _, p in ipairs(list) do if p.from then plan.byOld[p.from] = p end end end
     return plan
 end
 
+-- Adds a plan: everything or nothing. Saved places get new ids here, and collections that
+-- pointed at them by their old ids are pointed at the new ones.
 function Places.importApply(plan)
+    local list, routes, collections, nextId = {}, {}, {}, Places.nextId
+    for i, p in ipairs(Places.list) do list[i] = p end
+    for i, r in ipairs(Places.routes) do routes[i] = r end
+    for i, c in ipairs(Places.collections) do collections[i] = c end
     for _, p in ipairs(plan.places) do
-        p.id = Places.nextId
-        Places.nextId = Places.nextId + 1
-        Places.list[#Places.list + 1] = p
+        p.id = nextId
+        nextId = nextId + 1
+        list[#list + 1] = p
     end
-    for _, r in ipairs(plan.routes) do Places.routes[#Places.routes + 1] = r end
-    for _, c in ipairs(plan.collections) do Places.collections[#Places.collections + 1] = c end
-    Util.sortBy(Places.routes, function(r) return string.lower(r.name) end)
-    Util.sortBy(Places.collections, function(r) return string.lower(r.name) end)
-    Store.save("collections", Places.collections)
-    Places.save()
+    for _, c in ipairs(plan.collections) do
+        for _, m in ipairs(c.members) do
+            local p = m.kind == "saved" and plan.byOld[m.id]
+            if p then m.id, m.key, m.title, m.x, m.y = p.id, "saved:" .. tostring(p.id), p.name, p.x, p.y end
+        end
+        collections[#collections + 1] = c
+    end
+    for _, r in ipairs(plan.routes) do routes[#routes + 1] = r end
+    for _, p in ipairs(list) do p.from = nil end
+    Util.sortBy(routes, function(r) return string.lower(r.name) end)
+    Util.sortBy(collections, function(r) return string.lower(r.name) end)
+    local ok = Store.save("ids", { { next = nextId } }) and Store.save("places", list) and Store.save("routes", routes) and Store.save("collections", collections)
+    if not ok then
+        -- Some files may be written: put back what was there.
+        Places.save()
+        Store.save("collections", Places.collections)
+        Log.error("store", { what = "import not saved" })
+        return false
+    end
+    Places.list, Places.routes, Places.collections, Places.nextId = list, routes, collections, nextId
+    for _, folder in ipairs(plan.folders) do Places.setFolderShown(folder, false) end
     Log.step("imported", { places = #plan.places, routes = #plan.routes, collections = #plan.collections, already = plan.already, bad = plan.bad })
+    return true
 end
 
 -- Kept by name, newest replacing an older one of the same name.
@@ -252,10 +327,18 @@ function Places.remove(place)
     return true
 end
 
-function Places.change(place, field, value)
+-- Text is cut to what is read back, so what is saved is what comes back. `later` leaves
+-- the writing to the caller, for many changes at once.
+local LIMITS = { name = LONGEST, note = NOTE, folder = LONGEST }
+function Places.change(place, field, value, later)
+    if type(value) == "string" and LIMITS[field] then
+        value = string.sub(value, 1, LIMITS[field])
+        if value == "" and field ~= "name" then value = nil end
+    end
     Log.step("place changed", { id = place.id, field = field, from = place[field], to = value })
     place[field] = value
-    Places.save()
+    if not later then return Places.save() end
+    return true
 end
 
 function Places.color(place)

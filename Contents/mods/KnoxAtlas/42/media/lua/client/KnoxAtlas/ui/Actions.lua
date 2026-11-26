@@ -102,7 +102,10 @@ local function placeChildren(ctx)
         end },
         { id = "floor", label = t("placeFloor"), children = function()
             local rows = {}
-            for z = -1, 3 do rows[#rows + 1] = { id = "z" .. z, label = t("floor" .. (z < 0 and "Below" or tostring(z))), checked = function() return (place.z or 0) == z end, run = function() Places.change(place, "z", z) Select.refresh() end } end
+            for z = -2, 6 do
+                local label = z < 0 and t("floorBelowN", tostring(-z)) or (z == 0 and t("floor0") or t("floorUp", tostring(z)))
+                rows[#rows + 1] = { id = "z" .. z, label = label, checked = function() return (place.z or 0) == z end, run = function() Places.change(place, "z", z) Select.target(Targets.saved(place)) end }
+            end
             return rows
         end },
         { id = "hide", label = t("placeHide"), checked = function() return place.hidden == true end, run = function() Places.change(place, "hidden", not place.hidden or nil) end },
@@ -496,15 +499,19 @@ Actions.picked = {
         return false, "no saved place picked"
     end, run = function()
         Ask.text("picked.tag", t("placeTagsAsk"), "", function(text)
-            local add = Places.tagsFrom(text)
+            local add, full = Places.tagsFrom(text), 0
             for _, e in ipairs(Picked.list) do
                 local target = e.kind == "saved" and Select.resolve(e)
                 local place = target and target.ref
                 if place then
                     local tags = Places.tagsFrom(table.concat(place.tags or {}, ",") .. "," .. table.concat(add, ","))
-                    Places.change(place, "tags", tags)
+                    if #tags < #(place.tags or {}) + #add then full = full + 1 end
+                    Places.change(place, "tags", tags, true)
                 end
             end
+            -- One write for all of them.
+            if not Places.save() then Game.tell("saveFailed") end
+            if full > 0 then Game.tell("tagsFull", tostring(full)) end
         end)
         return "asked for tags"
     end },
