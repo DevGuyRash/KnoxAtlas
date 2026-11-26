@@ -452,7 +452,9 @@ end
 
 function Game.checkManifest()
     local now = Game.manifest()
-    local before = (Store.load("manifest") or {})[1]
+    local before = (Store.load("manifest", function(row)
+        return type(row.game) == "string" and type(row.atlas) == "string" and type(row.mods) == "string" and row or nil
+    end) or {})[1]
     local changed = {}
     if before then
         for _, k in ipairs({ "game", "atlas", "mods" }) do if before[k] ~= now[k] then changed[#changed + 1] = k end end

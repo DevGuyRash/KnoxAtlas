@@ -73,9 +73,12 @@ end
 function Revisit.remember(pair, window)
     Revisit.seen[pair] = true
     Revisit.order = Revisit.order or {}
-    Revisit.order[#Revisit.order + 1] = pair
-    Revisit.seenCount = (Revisit.seenCount or 0) + 1
     Revisit.head = Revisit.head or 1
+    -- An explicit end: the list has a gap at its start once pairs are let go, where # is
+    -- not to be trusted.
+    Revisit.tail = (Revisit.tail or 0) + 1
+    Revisit.order[Revisit.tail] = pair
+    Revisit.seenCount = (Revisit.seenCount or 0) + 1
     while Revisit.seenCount > Revisit.MOST_SEEN do
         local old = Revisit.order[Revisit.head]
         if not old then break end
@@ -164,7 +167,7 @@ function Revisit.rows()
     end
     for key, g in pairs(Revisit.groups) do rows[#rows + 1] = { t = "group", key = key, s = g.s, f = g.f } end
     -- Building and window pairs already counted, so a reload does not count them again.
-    for i = Revisit.head or 1, #(Revisit.order or {}) do
+    for i = Revisit.head or 1, Revisit.tail or 0 do
         local pair = Revisit.order[i]
         if pair and Revisit.seen[pair] then rows[#rows + 1] = { t = "seen", id = pair } end
     end
@@ -205,7 +208,8 @@ function Revisit.load(rows)
             Revisit.hypo = { w = row.w, n = row.n }
         elseif row.t == "seen" and type(row.id) == "string" and not Revisit.seen[row.id] and (Revisit.seenCount or 0) < Revisit.MOST_SEEN then
             Revisit.seen[row.id] = true
-            Revisit.order[#Revisit.order + 1] = row.id
+            Revisit.tail = (Revisit.tail or 0) + 1
+            Revisit.order[Revisit.tail] = row.id
             Revisit.seenCount = (Revisit.seenCount or 0) + 1
         end
     end
@@ -214,7 +218,7 @@ end
 
 function Revisit.reset()
     Revisit.groups, Revisit.scores, Revisit.hypo = {}, {}, Hypotheses.new()
-    Revisit.seen, Revisit.seenCount, Revisit.dirty, Revisit.order, Revisit.head = {}, 0, false, {}, 1
+    Revisit.seen, Revisit.seenCount, Revisit.dirty, Revisit.order, Revisit.head, Revisit.tail = {}, 0, false, {}, 1, 0
     Revisit.version = Revisit.version + 1
 end
 

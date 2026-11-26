@@ -46,7 +46,8 @@ local uids = 0
 function Util.uid()
     uids = uids + 1
     local now = getTimestampMs and getTimestampMs() or os.time() * 1000
-    return tostring(now) .. "-" .. uids
+    local r = ZombRand and ZombRand(1000000) or math.random(1000000)
+    return tostring(now) .. "-" .. uids .. "-" .. r
 end
 
 -- Kahlua has no `next`.

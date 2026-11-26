@@ -2007,5 +2007,31 @@ test("revisit pairs past the most kept: the first counted go first, never the wi
     Revisit.reset()
 end)
 
+test("nothing is saved while saved places are still being read", function()
+    files = {} Store.open(1) Places.load()
+    Places.saveRoute("Jog", { stops = { { id = 1, name = "Q", x = 1, y = 1 } }, vias = {}, avoid = {} })
+    local step = Places.loadJob()
+    step() -- part way
+    eq(Places.loading, true)
+    Places.add("Mid-load", 5, 5, 0, "map_star")
+    while not step() do end
+    eq(Places.findRoute("Jog") ~= nil, true, "the route not yet read was not written over")
+    eq(Places.loading, false)
+end)
+test("revisit pairs survive many windows past the most kept and read back", function()
+    Revisit.reset()
+    local saved = Revisit.MOST_SEEN
+    Revisit.MOST_SEEN = 5
+    for w = 0, 30 do Revisit.observe("g|sp|k|1", "b", w * 24, true) end
+    eq(Revisit.seenCount, 5)
+    local seen = 0
+    for _, r in ipairs(Revisit.rows()) do if r.t == "seen" then seen = seen + 1 end end
+    eq(seen, 5, "all kept pairs are written")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.observe("g|sp|k|1", "b", 30 * 24, true), "correlated", "and read back")
+    Revisit.MOST_SEEN = saved
+    Revisit.reset()
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -395,9 +395,15 @@ function Search.job(text, x, y, limit, env)
         -- The rest, a few at a time: each source is a list and what to do with one of it.
         if not sources then
             sources = {}
-            local function add(kind, list, fn) if looks(kind) then sources[#sources + 1] = { list = list, fn = fn } end end
+            -- Each list as it is now: one changed during the search does not skip or repeat.
+            local function add(kind, list, fn)
+                if not looks(kind) then return end
+                local copy = {}
+                for i, v in ipairs(list) do copy[i] = v end
+                sources[#sources + 1] = { list = copy, fn = fn }
+            end
             local vehicles = {}
-            for _, v in pairs(Memory.vehicles) do if v.own then vehicles[#vehicles + 1] = v end end
+            if looks("vehicle") then for _, v in pairs(Memory.vehicles) do if v.own then vehicles[#vehicles + 1] = v end end end
             add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }) end)
             add("saved", Places.list, function(place)
                 local tags = {}
