@@ -368,7 +368,10 @@ function Actions.settingMenu(id)
                 if Options.source(id) == "world" then
                     local value = Options.get(id)
                     Options.world[id] = nil
-                    Options.saveWorld()
+                    if not Options.saveWorld() then
+                        Options.world[id] = value
+                        return false
+                    end
                     return Options.set(id, value)
                 end
                 return Options.set(id, Options.get(id), "world")

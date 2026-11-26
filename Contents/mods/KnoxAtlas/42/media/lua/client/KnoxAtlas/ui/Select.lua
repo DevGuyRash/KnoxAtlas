@@ -94,17 +94,24 @@ local function memoryJob(x, y)
         end
         list[at] = row
     end
-    local stage, s = "cells", 1
+    local stage, s, bi = "cells", 1, 1
     return function()
         if stage == "cells" then
             if not records then
                 local key = keys[k]
                 if not key then
-                    for _, state in pairs(Memory.buildings) do
-                        if state.entered then out.entered = out.entered + 1 end
-                        if state.done or (state.whole and (state.known or 0) > 0 and Memory.looked(state) >= state.known) then out.searched = out.searched + 1 end
+                    -- A few thousand buildings a step, in the order they were first seen.
+                    local list = Memory.buildingList
+                    for _ = 1, 2000 do
+                        local id = list[bi]
+                        if not id then stage = "restock" return false end
+                        bi = bi + 1
+                        local state = Memory.buildings[id]
+                        if state then
+                            if state.entered then out.entered = out.entered + 1 end
+                            if state.done or (state.whole and (state.known or 0) > 0 and Memory.looked(state) >= state.known) then out.searched = out.searched + 1 end
+                        end
                     end
-                    stage = "restock"
                     return false
                 end
                 k = k + 1

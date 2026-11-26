@@ -37,7 +37,7 @@ Options.schema = {
     { id = "contrast", kind = "combo", default = 1, items = { "normal", "high" }, group = "look", advanced = true, everywhere = true },
     { id = "typos", kind = "tick", default = true, group = "find", advanced = true },
     { id = "results", kind = "slider", default = 60, min = 20, max = 200, step = 20, group = "find", advanced = true },
-    { id = "delay", kind = "slider", default = 120, min = 50, max = 500, step = 50, group = "find", advanced = true, everywhere = true },
+    { id = "delay", kind = "slider", default = 120, min = 50, max = 500, step = 10, group = "find", advanced = true, everywhere = true },
     { id = "reroute", kind = "slider", default = 3, min = 1, max = 10, step = 1, group = "trip", advanced = true },
     { id = "containers", kind = "slider", default = 6000, min = 1000, max = 20000, step = 1000, group = "memory", advanced = true },
     { id = "vehicles", kind = "tick", default = true, group = "memory", advanced = true },
@@ -88,7 +88,8 @@ function Options.get(id)
     if s.allowed and not s.allowed() then return s.default end
     if not s.everywhere and Options.world[id] ~= nil then return Options.world[id] end
     local value = page(id)
-    if value == nil then return s.default end
+    -- What the page file holds is checked too: it can be edited by hand.
+    if value == nil or not Options.valid(s, value) then return s.default end
     return value
 end
 
@@ -98,8 +99,12 @@ function Options.set(id, value, scope)
     local s = Options.byId[id]
     if not s or not Options.valid(s, value) then return false end
     if scope == "world" and not s.everywhere then
+        local before = Options.world[id]
         Options.world[id] = value
-        Options.saveWorld()
+        if not Options.saveWorld() then
+            Options.world[id] = before
+            return false
+        end
     else
         if Options.world[id] ~= nil then
             Options.world[id] = nil
@@ -148,13 +153,13 @@ function Options.loadWorld()
 end
 
 function Options.saveWorld()
-    if not Options.worldLoaded then return end
+    if not Options.worldLoaded then return false end
     local Store = require "KnoxAtlas/Store"
     local rows = {}
     for _, s in ipairs(Options.schema) do
         if Options.world[s.id] ~= nil then rows[#rows + 1] = { id = s.id, value = Options.world[s.id] } end
     end
-    Store.save("settings", rows)
+    return Store.save("settings", rows)
 end
 
 -- Things that follow a setting the moment it changes.

@@ -1098,6 +1098,20 @@ test("a setting is this world's value, else the page's, else its default; bad va
     Options.reset("voice") eq(Options.get("voice"), true) eq(Options.source("voice"), "default")
     Options.world = {}
 end)
+test("every default is a value its setting can hold, so each can be reset", function()
+    for _, s in ipairs(Options.schema) do eq(Options.valid(s, s.default), true, s.id) end
+end)
+test("a value for this world that could not be saved is not taken", function()
+    files = {} Store.open(1) Options.world = {} Options.worldLoaded = true
+    Store.readOnly = true
+    eq(Options.set("arrive", 30, "world"), false, "the write failed") eq(Options.get("arrive"), 15) eq(Options.source("arrive"), "default")
+    Store.readOnly = false Options.world = {}
+end)
+test("a setting, a saved search or a collection cannot be picked", function()
+    local Picked = require "KnoxAtlas/Picked"
+    eq(Picked.entry({ kind = "setting", title = "Chime", setting = "voice" }), nil)
+    eq(Picked.entry({ kind = "search", title = "x" }), nil)
+end)
 test("settings are found by their names and the words that explain them", function()
     index()
     local env = { settings = { { id = "voice", name = "Chime before turns", tip = "A short sound when a turn is coming up." }, { id = "arrive", name = "Arrival distance", tip = "How close counts as arriving." } } }
