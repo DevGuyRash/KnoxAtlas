@@ -89,13 +89,18 @@ end
 
 -- A leg driven: what was expected before it started and what it took, in active seconds, on the
 -- trip `trip` (any text; nil is a leg that is a trip by itself). Legs are collected until the trip
--- ends (Travel.finishTrip), or another trip's leg comes in, and then count once.
+-- ends (Travel.finishTrip) and then count once. A trip left before its end (another trip's leg
+-- comes in) is not a sample: its total lacks the legs never driven.
 function Travel.addLeg(expected, actual, trip)
     if expected <= 0 or actual <= 0 then return nil end
     -- A leg 150 times longer or shorter than expected is not a reading (as on loading).
     if math.abs(math.log(actual / expected)) > 5 then return nil end
     local p = Travel.pending
-    if p and p.trip ~= trip then Travel.finishTrip() p = nil end
+    if p and p.trip ~= trip then
+        Travel.pending, p = nil, nil
+        Travel.dirty = true
+        Travel.abandoned = (Travel.abandoned or 0) + 1
+    end
     if trip == nil then
         Travel.commit(expected, actual)
         return Travel.eta

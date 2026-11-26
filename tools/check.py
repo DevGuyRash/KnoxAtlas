@@ -51,6 +51,37 @@ def check_globals():
                 problem(f"{path.relative_to(ROOT)}: creates global {name}")
 
 
+# Globals the shipped code may read: Lua's own, and the game's (each one read today was
+# looked up in the vanilla Lua or with javap). A name read as a global that is in neither is
+# almost always a local used before the line that defines it (in Lua a later "local function"
+# is not seen by code above it): it reads nil, and fails only when that line runs.
+LUA_GLOBALS = {"ipairs", "pairs", "string", "math", "table", "require", "tostring", "tonumber", "type", "pcall",
+    "error", "select", "setmetatable", "getmetatable", "unpack", "next", "rawget", "rawset", "print", "os", "assert", "loadstring"}
+GAME_GLOBALS = {"getTimestampMs", "getGameTime", "getText", "isClient", "getCore", "ISWorldMap_instance", "ISWorldMap",
+    "instanceof", "getWorld", "Events", "KnoxAtlas", "ISPanelJoypad", "getTextOrNull", "JoypadState", "setJoypadFocus",
+    "Keyboard", "ISTimedActionQueue", "ISPanel", "isGamePaused", "getPlayerMiniMap", "getPlayer", "PZAPI", "Joypad",
+    "ISMiniMapInner", "ISInventoryTransferAction", "ISBaseTimedAction", "getTimestamp", "getSandboxOptions",
+    "getPlayerContextMenu", "UIFont", "ISContextMenu", "getTexture", "getTextManager", "getMouseY", "getMouseX", "getDebug",
+    "ZombRand", "wasMouseActiveMoreRecentlyThanJoypad", "ISButton", "HaloTextHelper", "getServerOptions", "getScriptManager",
+    "getGameSpeed", "writeLog", "WorldMapVisited", "WorldGenParams", "ResourceType", "ProceduralDistributions", "MainScreen",
+    "ISModalDialog", "getSpecificPlayer", "getModInfoByID", "getAccessLevel", "VehicleDistributions", "UIWorldMap",
+    "Translator", "SuburbsDistributions", "SafeHouse", "OnScreenKeyboard", "ModData", "ItemPickerJava",
+    "ISWorldObjectContextMenu", "ISToolTip", "ISTextEntryBox", "ISTextBox", "isServer", "IsoObjectPicker",
+    "isMouseButtonDown", "isCtrlKeyDown", "getSoundManager", "getPlayerVehicleDashboard", "getPlayerLoot",
+    "getPlayerHotbar", "getMouseYScaled", "getMouseXScaled", "getModFileReader", "getLotDirectories", "getFileWriter",
+    "getFileReader", "getAverageFPS", "getActivatedMods", "fileExists"}
+
+
+def check_global_reads():
+    """Every global the shipped code reads is Lua's or the game's: anything else is a local
+    read before it is defined, which is nil at run time."""
+    for path in sources():
+        listing = subprocess.run(["luac5.1", "-l", "-p", str(path)], capture_output=True, text=True).stdout
+        for name in sorted(set(re.findall(r"GETGLOBAL\s+-?\d+\s+-?\d+\s*;\s*(\w+)", listing))):
+            if name not in LUA_GLOBALS and name not in GAME_GLOBALS:
+                problem(f"{path.relative_to(ROOT)}: reads global {name}, which is neither Lua's nor the game's (a local used before it is defined?)")
+
+
 def check_requires():
     for path in sources():
         for name in re.findall(r'require\(?\s*"(KnoxAtlas/[^"]+)"', path.read_text()):
@@ -170,6 +201,7 @@ def main():
     args = parser.parse_args()
     check_lua()
     check_globals()
+    check_global_reads()
     check_requires()
     check_text()
     if args.game:

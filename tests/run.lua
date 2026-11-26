@@ -2671,7 +2671,9 @@ end)
 -- A scope with enough evidence across buildings and windows, and groups of given outcomes, as saved rows.
 local function pooled(groups, scope)
     local rows = { { t = "scope", id = scope or "g|sp", n = 100, brier = 0, base = 0, buildings = { "a", "b", "c", "d" }, windows = { 1, 2, 3 } } }
-    for key, sf in pairs(groups) do rows[#rows + 1] = { t = "group", key = key, s = sf[1], f = sf[2] } end
+    -- Each group's outcomes came from two windows (as saved since pooling counts the windows
+    -- of the outcomes it borrows), unless the test says otherwise.
+    for key, sf in pairs(groups) do rows[#rows + 1] = { t = "group", key = key, s = sf[1], f = sf[2], w = sf[3] or { 1, 2 } } end
     Revisit.load(rows)
 end
 test("a sparse group borrows from compatible groups beside it, with a prior worth a few outcomes only", function()
@@ -2914,20 +2916,21 @@ test("the legs of one trip count once: their totals, as the log of the ratio", f
     local s = Travel.finishTrip()
     eq(s.n, 1, "two correlated legs are one piece of evidence") near(s.mean, math.log(380 / 300), 1e-12)
     eq(Travel.finishTrip(), nil, "and it counts once")
-    -- A leg of another trip finishes the one before it, with the legs it had.
+    -- A trip left before its end (a leg of another trip comes in) is not a sample: its total lacks
+    -- the legs never driven (GPT's review: it biased the interval).
     Travel.addLeg(100, 110, "T2") Travel.addLeg(100, 130, "T3")
-    eq(Travel.eta.n, 2) near(Travel.eta.mean, (math.log(380 / 300) + math.log(110 / 100)) / 2, 1e-12)
-    eq(Travel.pending.trip, "T3")
-    -- A leg with no trip is a trip of its own (and ends the one waiting), and a leg that is no reading is not added to any.
-    Travel.addLeg(50, 60, nil) eq(Travel.eta.n, 4) eq(Travel.pending, nil)
+    eq(Travel.eta.n, 1, "T2 was given up: not counted") eq(Travel.pending.trip, "T3") eq(Travel.abandoned, 1)
+    Travel.finishTrip()
+    eq(Travel.eta.n, 2) near(Travel.eta.mean, (math.log(380 / 300) + math.log(130 / 100)) / 2, 1e-12)
+    -- A leg with no trip is a trip of its own, and a leg that is no reading is not added to any.
+    Travel.addLeg(50, 60, nil) eq(Travel.eta.n, 3) eq(Travel.pending, nil)
     eq(Travel.addLeg(1, 1000, "T4"), nil, "a leg 1000 times longer than expected") eq(Travel.pending, nil)
     Travel.load({})
 end)
 test("an interval needs five trips, not five legs, and is from the trips' totals", function()
     Travel.load({})
-    -- Four trips of three legs each (twelve legs) that all ran a fifth long.
-    for trip = 1, 4 do for _ = 1, 3 do Travel.addLeg(100, 120, "T" .. trip) end end
-    Travel.finishTrip()
+    -- Four trips of three legs each (twelve legs) that all ran a fifth long, each driven to its end.
+    for trip = 1, 4 do for _ = 1, 3 do Travel.addLeg(100, 120, "T" .. trip) end Travel.finishTrip() end
     eq(Travel.eta.n, 4) eq(Travel.interval(300), nil, "four trips say nothing yet, however many legs")
     for _ = 1, 3 do Travel.addLeg(100, 120, "T5") end
     Travel.finishTrip()
@@ -3132,7 +3135,7 @@ test("revisit pairs past the most kept: the first counted go first, never the wi
     Revisit.MOST_SEEN = 3
     Revisit.observe("g|sp|k|1", "a", 0, true) Revisit.observe("g|sp|k|1", "b", 24, true) Revisit.observe("g|sp|k|1", "c", 48, true)
     Revisit.observe("g|sp|k|1", "d", 72, true)
-    eq(Revisit.seenCount, 3, "kept to the most") eq(Revisit.seen["a@0"], nil, "the first counted went") eq(Revisit.seen["d@3"], true)
+    eq(Revisit.seenCount, 3, "kept to the most") eq(Revisit.seen["g|sp/a@0"], nil, "the first counted went") eq(Revisit.seen["g|sp/d@3"], true)
     for _, b in ipairs({ "e", "f", "g" }) do Revisit.observe("g|sp|k|1", b, 72, true) end
     eq(Revisit.observe("g|sp|k|1", "e", 73, true), "correlated", "pairs of the window being counted are kept, past the most if need be")
     Revisit.MOST_SEEN = saved
@@ -4649,7 +4652,18 @@ test("lab find: a basement linked to the house above is part of it in ALL_OF ...
     -- The very box of the house above (4 basements on the 42.22.2 map): still a building of its own, linked.
     eq(World.fromDef(defs[2]).id ~= World.fromDef(defs[1]).id, true, "not the same building")
     eq(World.fromDef(defs[2]).over, World.fromDef(defs[1]).id)
+    -- Ids saved before stay as they were: the house keeps its plain box, and a basement under no
+    -- building with its box keeps the plain box too (Claude's review: suffixing every basement lost
+    -- what was saved of each). Only the basement that shares the house's box is told apart.
+    eq(World.fromDef(defs[1]).id, "0,0,10,10") eq(World.fromDef(defs[2]).id, "0,0,10,10:b-1")
+    eq(World.fromDef(defs[3]).id, "500,0,510,10", "a basement whose box nothing else has keeps the id it had")
     eq(World.title(World.fromDef(defs[3])), "UI_KnoxAtlas_Basement", "a basement under no building says what it is")
+    -- The basement indexed before the house: the same ids, and both found by their defs.
+    local swapped = { def(0, -1, "storageunit"), def(0, 0, "kitchen") }
+    step = World.builder(rows(swapped))
+    while not step() do end
+    eq(World.fromDef(swapped[2]).id, "0,0,10,10", "the house keeps the plain box") eq(World.fromDef(swapped[1]).id, "0,0,10,10:b-1")
+    eq(World.byId["0,0,10,10"], World.fromDef(swapped[2])) eq(World.byId["0,0,10,10:b-1"], World.fromDef(swapped[1]))
 end)
 
 test("final review: arriving short of a chosen part's end, at a stop on the road, leaves the part undriven", function()
@@ -4675,6 +4689,28 @@ test("final review: an older installed pack does not keep a newer copy past its 
     local p = Packs.providers.alpha
     eq(p.purge, true, "the newer copy is past its ten days: let go")
     eq(p.from, "pack", "version 1, installed and read well, is what is used now")
+end)
+
+test("final review: a revisit under new rules is not correlated with one under the old rules", function()
+    Revisit.reset()
+    eq(Revisit.observe("old|sp|kitchen|1", "b1", 30, true), "counted")
+    eq(Revisit.observe("new|sp|kitchen|1", "b1", 31, true), "counted", "same building and day, another rules generation")
+    eq(Revisit.observe("new|sp|kitchen|1", "b1", 32, true), "correlated", "but twice under the same rules is one event")
+    Revisit.reset()
+end)
+
+test("final review: pooling borrows only from outcomes seen across windows, not one window's", function()
+    -- Two donor kinds of room, 20 outcomes each, all in window 7: one window's evidence.
+    pooled({ ["g|sp|kitchen|2"] = { 14, 6, { 7 } }, ["g|sp|bedroom|2"] = { 13, 7, { 7 } } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own", "donors seen in one window only: not pooled")
+    -- The same with the donors' outcomes from two windows: pooled.
+    pooled({ ["g|sp|kitchen|2"] = { 14, 6, { 7 } }, ["g|sp|bedroom|2"] = { 13, 7, { 8 } } })
+    eq(Revisit.pool("g|sp|garage|2").state, "pooled")
+    -- And the windows a group was seen in are saved and read back.
+    local again = {}
+    for _, row in ipairs(Revisit.rows()) do if row.t == "group" and row.key == "g|sp|kitchen|2" then again = row.w end end
+    eq(#again, 1) eq(again[1], 7)
+    Revisit.reset()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

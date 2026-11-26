@@ -65,7 +65,10 @@ function Memory.diff(before, after)
     return added, removed
 end
 
--- The net difference, with what the game says turned into something else taken out of it.
+-- The net difference, with what looks like the game turning something into something else
+-- taken out of it. Between two visits only counts are seen, so a type that went and the type
+-- it becomes that arrived may also be one taken and one put there: it is a likely
+-- transformation, said so ("look like"), never an observed one.
 -- `becomes` is { [type] = type it becomes } as the game declared it when the container was last
 -- seen (Watch.describe: a food's ReplaceOnRotten, which Food.updateRotting in 42.22.2 acts on:
 -- ice cream melts). Where a type that went and the type it becomes arrived are both there, up to

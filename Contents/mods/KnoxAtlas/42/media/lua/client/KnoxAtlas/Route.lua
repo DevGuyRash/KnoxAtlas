@@ -800,15 +800,25 @@ function Route.previewBestVia(edge, how, done)
         chain = {}
         local x, y = px, py
         local saved = Route.plan
+        -- Applying puts the road on one stop and takes it off any other: each candidate is
+        -- priced as that same edit, with the road taken out of every stop's choices for the
+        -- base and given only to the candidate for the leg with it (both reviews found the
+        -- road counted twice where it was already chosen).
+        local others = {}
+        for _, v in ipairs(plan.vias) do
+            local same = v.key and v.key.street == key.street and Util.dist(v.key.x, v.key.y, key.x, key.y) < 3
+            if not same then others[#others + 1] = v end
+        end
         for _, s in ipairs(pending) do
-            local base = inputs(x, y, s, opts)
-            -- The same leg with the road added after any already chosen for it.
+            Route.plan = { vias = others }
+            local okb, base = pcall(inputs, x, y, s, opts)
             local vias = {}
-            for _, v in ipairs(plan.vias) do vias[#vias + 1] = v end
+            for _, v in ipairs(others) do vias[#vias + 1] = v end
             vias[#vias + 1] = { key = key, stop = s.id, heading = how.heading, part = how.part }
             Route.plan = { vias = vias }
             local ok, with = pcall(inputs, x, y, s, opts)
             Route.plan = saved
+            if not okb then error(base, 0) end
             if not ok then error(with, 0) end
             chain[#chain + 1] = { stop = s, base = base, with = with }
             x, y = base.tx, base.ty
@@ -844,7 +854,8 @@ function Route.previewBestVia(edge, how, done)
         end
         if item.phase == "base" then
             if step() then
-                item.baseCost = out.leg.cost
+                -- A leg that is a straight line because the stop is close is priced by its length.
+                item.baseCost = out.leg.cost or (out.leg.direct and out.leg.why == "close" and out.leg.length) or nil
                 item.phase = "with"
                 step, out = legJob(item.with, opts)
             end

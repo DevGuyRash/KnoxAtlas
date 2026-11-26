@@ -6,7 +6,8 @@
 --              visits. Something happened between `since` (the visit before) and `at` (the visit
 --              that found it), in world hours, never at one moment that is known. Changes the
 --              player made themselves are not changes here: they move the baseline (Memory.observe).
---   transform  the same, for what the game says turned into something else by itself
+--   transform  the same, for what looks like the game turning something into something else
+--              (consistent with its own rule; a swap by hand would look the same: said as "look like")
 --              (`became` = { ["from>to"] = count }), which is neither added nor removed loot.
 --   gap        { at, since, why, key?, x?, y?, z?, name? }: a span in which this client could not
 --              see, so that nothing is known about it either way. `why` is "away" (the world went on

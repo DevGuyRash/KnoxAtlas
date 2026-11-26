@@ -21,9 +21,15 @@ local function nameOf(b)
     return best
 end
 
+local function boxOf(def) return tostring(def:getX()) .. "," .. tostring(def:getY()) .. "," .. tostring(def:getX2()) .. "," .. tostring(def:getY2()) end
+local function levelOf(def)
+    local rooms = def:getRooms()
+    local first = rooms and rooms:size() > 0 and rooms:get(0)
+    return first and first:getZ() or 0
+end
 function World.reset()
     World.ready, World.buildings, World.byRoom, World.rooms, World.frequency, World.count, World.byId = false, {}, {}, {}, {}, 0, {}
-    World.under, World.basements = {}, 0
+    World.under, World.basements, World.shared = {}, 0, {}
 end
 
 -- `list` behaves like a Java ArrayList of BuildingDef.
@@ -58,8 +64,21 @@ function World.builder(list)
                 b.basement = true
                 World.basements = World.basements + 1
             end
+            -- A box both a basement and a building above ground have: the one above keeps the
+            -- plain id, the basement takes its level as well (whichever was indexed first).
+            local other = World.byId[b.id]
+            if other and other.basement ~= b.basement then
+                local box = boxOf(def)
+                World.shared[box] = true
+                local base, above = b, other
+                if not b.basement then base, above = other, b end
+                base.id = box .. ":b" .. tostring(base.minZ)
+                World.byId[base.id] = base
+                World.byId[box] = above
+            else
+                World.byId[b.id] = b
+            end
             World.buildings[b.index] = b
-            World.byId[b.id] = b
             for name in pairs(rooms) do
                 World.frequency[name] = (World.frequency[name] or 0) + 1
                 local list2 = World.byRoom[name]
@@ -167,12 +186,13 @@ end
 -- A building's id: its box. A basement can have the very box of the house above it (4 do on
 -- the 42.22.2 map), so it gets the level of its first room as well; a building above
 -- ground keeps the plain box, which is how memory saved before knew it.
+-- A building's id is its box, as it always was (memory and stops saved before keep finding
+-- their building). Only a basement whose box is the very box of a building above ground (4 on
+-- the 42.22.2 map) is told apart, by its level: the building above keeps the plain id.
 function World.idOf(def)
-    local id = tostring(def:getX()) .. "," .. tostring(def:getY()) .. "," .. tostring(def:getX2()) .. "," .. tostring(def:getY2())
-    local rooms = def:getRooms()
-    local first = rooms and rooms:size() > 0 and rooms:get(0)
-    if first and first:getZ() < 0 then id = id .. ":b" .. tostring(first:getZ()) end
-    return id
+    local box, z = boxOf(def), levelOf(def)
+    if z < 0 and World.shared[box] then return box .. ":b" .. tostring(z) end
+    return box
 end
 
 function World.icon(b)

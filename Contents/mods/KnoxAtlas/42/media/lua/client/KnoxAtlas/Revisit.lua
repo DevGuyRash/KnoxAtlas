@@ -141,7 +141,14 @@ function Revisit.pool(key)
     end
     out.outcomes, out.groups = N, #others
     local P, sc = Revisit.POOL, Revisit.scores[Revisit.scopeOf(key)]
-    if #others < P.groups or N < P.outcomes or not sc or sc.nb < P.buildings or sc.nw < P.windows then return out end
+    if #others < P.groups or N < P.outcomes or not sc or sc.nb < P.buildings then return out end
+    -- The windows must be those of the outcomes borrowed, not of the scope at large: a bucket
+    -- whose donors were all seen in one window is one window's evidence.
+    local wins, nwin = {}, 0
+    for _, g in ipairs(others) do
+        for w in pairs(g.w or {}) do if not wins[w] then wins[w] = true nwin = nwin + 1 end end
+    end
+    if nwin < P.windows then return out end
     -- Do the groups agree? Those with enough outcomes of their own, this one among them.
     local tested, ts, tn = {}, 0, 0
     for _, g in ipairs(others) do
@@ -215,8 +222,9 @@ end
 function Revisit.observe(key, building, at, found)
     local window = math.floor(at / Revisit.WINDOW)
     -- One refill event is one piece of evidence: per building and window, whatever room
-    -- or time bucket the containers fall in.
-    local pair = tostring(building or "?") .. "@" .. window
+    -- or time bucket the containers fall in; and per rules generation and mode, since a
+    -- revisit under new rules is not the same evidence as one under the old.
+    local pair = Revisit.scopeOf(key) .. "/" .. tostring(building or "?") .. "@" .. window
     if Revisit.seen[pair] then return "correlated" end
     Revisit.remember(pair, window)
     -- Scored before it is learned from: the forecast came from earlier outcomes only.
@@ -234,6 +242,10 @@ function Revisit.observe(key, building, at, found)
     sc.bins[bin] = b
     local g = group(key)
     if found then g.s = g.s + 1 else g.f = g.f + 1 end
+    -- Which windows its outcomes came from, as far as pooling asks (a few are enough to know
+    -- the evidence is not one window's): bounded.
+    g.w = g.w or {}
+    if not g.w[window] and Util.count(g.w) < Revisit.POOL.windows then g.w[window] = true end
     local b = tostring(building or "?")
     -- Counted up to a few hundred each: the gate needs far fewer, and memory is a budget.
     if not sc.buildings[b] and sc.nb < Revisit.MOST_COVER then sc.buildings[b] = true sc.nb = sc.nb + 1 end
@@ -377,7 +389,11 @@ function Revisit.rows()
         for i = 1, 5 do local b = sc.bins and sc.bins[i] bins[i] = b and { b.n, b.y, b.p } or false end
         rows[#rows + 1] = { t = "scope", id = id, n = sc.n, brier = sc.brier, base = sc.base, buildings = bs, windows = ws, bins = bins }
     end
-    for key, g in pairs(Revisit.groups) do rows[#rows + 1] = { t = "group", key = key, s = g.s, f = g.f } end
+    for key, g in pairs(Revisit.groups) do
+        local w = {}
+        for k in pairs(g.w or {}) do w[#w + 1] = k end
+        rows[#rows + 1] = { t = "group", key = key, s = g.s, f = g.f, w = #w > 0 and w or nil }
+    end
     -- Building and window pairs already counted, so a reload does not count them again.
     for i = Revisit.head or 1, Revisit.tail or 0 do
         local pair = Revisit.order[i]
@@ -433,7 +449,13 @@ function Revisit.load(rows)
             end
             Revisit.scores[row.id] = sc
         elseif row.t == "group" and type(row.key) == "string" and num(row.s) and num(row.f) and groups < Revisit.MOST_GROUPS then
-            Revisit.groups[row.key] = { s = row.s, f = row.f }
+            local w = nil
+            if type(row.w) == "table" then
+                for _, k in ipairs(row.w) do
+                    if num(k) and (not w or Util.count(w) < Revisit.POOL.windows) then w = w or {} w[k] = true end
+                end
+            end
+            Revisit.groups[row.key] = { s = row.s, f = row.f, w = w }
             link(row.key, true)
             groups = groups + 1
         elseif row.t == "hypo" and type(row.w) == "table" and #row.w == Hypotheses.SIZE and num(row.n) then

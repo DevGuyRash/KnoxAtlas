@@ -292,7 +292,7 @@ local function targetView(sel)
     elseif target.kind == "saved" then
         local place = target.ref
         -- A long note on as many lines as it takes.
-        for _, line in ipairs(Theme.wrap(place.note or "", self and self.width or 360)) do rows[#rows + 1] = { title = line, color = Theme.text } end
+        for _, line in ipairs(Theme.wrap(place.note or "", 360)) do rows[#rows + 1] = { title = line, color = Theme.text } end
         local facts = {}
         if place.folder then facts[#facts + 1] = t("inFolder", place.folder) end
         if place.tags then facts[#facts + 1] = table.concat(place.tags, ", ") end
