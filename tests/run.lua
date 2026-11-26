@@ -1015,6 +1015,8 @@ test("a picked saved place is not mistaken for another made since with the same 
 end)
 test("a picked item is kept by its ID, not its name, which changes with the language", function()
     index() eq(Picked.entry(Search.run("sledgehammer", 0, 0, 5)[1]).key, "item:Base.Sledge")
+end)
+
 -- Saved places ---------------------------------------------------------------------------
 test("saved places keep notes, tags, folders and floors, and are found by them", function()
     index() files = {} Store.open(1) Places.load()
