@@ -49,7 +49,7 @@ function World.builder(list)
         end
         if n > 0 then
             local x, y, x2, y2 = def:getX(), def:getY(), def:getX2(), def:getY2()
-            local b = { index = #World.buildings + 1, id = tostring(x) .. "," .. tostring(y) .. "," .. tostring(x2) .. "," .. tostring(y2),
+            local b = { index = #World.buildings + 1, id = World.idOf(def),
                 x = x, y = y, x2 = x2, y2 = y2, cx = (x + x2) / 2, cy = (y + y2) / 2, rooms = rooms, roomCount = n, minZ = level }
             -- BuildingDef.isBasement() in 42.22.2 is "the first room is below ground" (javap -c). A
             -- basement is a building of its own (Basements.createBasementBuildingDefs), put
@@ -122,6 +122,11 @@ end
 
 function World.title(b)
     if b.title then return b.title end
+    -- A basement under no building it could be linked to says what it is.
+    if b.basement then
+        b.title = getText and getText("UI_KnoxAtlas_Basement") or "Basement"
+        return b.title
+    end
     local kind = World.kind(b)
     if kind then b.title = Names.room(kind)
     elseif b.rooms.bedroom or b.rooms.livingroom then b.title = getText and getText("UI_KnoxAtlas_House") or "House"
@@ -159,6 +164,17 @@ function World.regionOf(b)
     return b.region or nil
 end
 
+-- A building's id: its box. A basement can have the very box of the house above it (4 do on
+-- the 42.22.2 map), so it gets the level of its first room as well; a building above
+-- ground keeps the plain box, which is how memory saved before knew it.
+function World.idOf(def)
+    local id = tostring(def:getX()) .. "," .. tostring(def:getY()) .. "," .. tostring(def:getX2()) .. "," .. tostring(def:getY2())
+    local rooms = def:getRooms()
+    local first = rooms and rooms:size() > 0 and rooms:get(0)
+    if first and first:getZ() < 0 then id = id .. ":b" .. tostring(first:getZ()) end
+    return id
+end
+
 function World.icon(b)
     local kind = World.kind(b)
     local category = kind and Names.category(kind)
@@ -168,7 +184,7 @@ end
 
 function World.fromDef(def)
     if not def then return nil end
-    return World.byId[tostring(def:getX()) .. "," .. tostring(def:getY()) .. "," .. tostring(def:getX2()) .. "," .. tostring(def:getY2())]
+    return World.byId[World.idOf(def)]
 end
 
 function World.at(x, y)

@@ -4596,5 +4596,41 @@ test("the game checks the rules and the world, says so once, and a changed mod f
     eq(#Game.manifestChanges(nil, now), 0)
 end)
 
+test("lab find: a basement linked to the house above is part of it in ALL_OF ... WITHIN building, not a building of its own", function()
+    local function rows(t) return { size = function() return #t end, get = function(_, i) return t[i + 1] end } end
+    local function def(x, z, ...)
+        local rs = {}
+        for _, n in ipairs({ ... }) do rs[#rs + 1] = { getName = function() return n end, getZ = function() return z end } end
+        return { getRooms = function() return rows(rs) end, getX = function() return x end, getY = function() return 0 end, getX2 = function() return x + 10 end, getY2 = function() return 10 end }
+    end
+    local step = Items.builder(rows({ item("Hammer", "Base.Hammer", "Tool"), item("Nails", "Base.Nails", "Material") }))
+    while not step() do end
+    -- The house (kitchen) at x 0, its basement under it, and a basement with nothing above it at x 500.
+    local defs = { def(0, 0, "kitchen"), def(0, -1, "storageunit"), def(500, -1, "storageunit") }
+    step = World.builder(rows(defs))
+    while not step() do end
+    local link = World.linker(function(x, y)
+        for _, d in ipairs(defs) do
+            if d:getRooms():get(0):getZ() == 0 and x >= d:getX() and x < d:getX2() and y >= d:getY() and y < d:getY2() then return d end
+        end
+        return nil
+    end)
+    while not link() do end
+    build({ suburbs = { kitchen = { counter = { rolls = 1, items = { "Nails", 40 } } }, storageunit = { crate = { rolls = 1, items = { "Hammer", 50 } } } } })
+    Memory.reset() Places.list, Places.routes = {}, {}
+    local found = Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 20, {})
+    local houses, basements = 0, 0
+    for _, r in ipairs(found) do
+        if r.building then
+            if r.building.basement then basements = basements + 1 else houses = houses + 1 near(r.chance, 0.4 * 0.5, 1e-9) end
+        end
+    end
+    eq(houses, 1, "the house, with nails above and a hammer in its basement") eq(basements, 0, "no basement listed on its own")
+    -- The very box of the house above (4 basements on the 42.22.2 map): still a building of its own, linked.
+    eq(World.fromDef(defs[2]).id ~= World.fromDef(defs[1]).id, true, "not the same building")
+    eq(World.fromDef(defs[2]).over, World.fromDef(defs[1]).id)
+    eq(World.title(World.fromDef(defs[3])), "UI_KnoxAtlas_Basement", "a basement under no building says what it is")
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

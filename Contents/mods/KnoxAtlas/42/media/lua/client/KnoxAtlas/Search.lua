@@ -688,7 +688,15 @@ function Search.togetherJob(job, tree, x, y, limit, env)
     -- Per part, the chance per building that any of its groups is there.
     -- seenAt[part][building index] = when something of the part was last seen there.
     local wheres, seenAt, p, g, where, seenList, sl = {}, {}, 1, 1, nil, nil, 1
+    -- A basement linked to the building above it is part of that building: what could be
+    -- or was found in it counts for the house, not as a building of its own.
+    local function house(index)
+        local b = World.buildings[index]
+        local over = b and b.over and World.byId[b.over]
+        return over and over.index or index
+    end
     local function merge(map, index, chance)
+        index = house(index)
         map[index] = 1 - (1 - (map[index] or 0)) * (1 - chance)
     end
     local function buildings()
@@ -715,8 +723,9 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             sl = sl + 1
             local b = record.building and World.byId[record.building]
             if b then
-                wheres[p][b.index] = 1
-                if not seenAt[p][b.index] or record.at > seenAt[p][b.index] then seenAt[p][b.index] = record.at end
+                local at = house(b.index)
+                wheres[p][at] = 1
+                if not seenAt[p][at] or record.at > seenAt[p][at] then seenAt[p][at] = record.at end
             end
         end
     end
