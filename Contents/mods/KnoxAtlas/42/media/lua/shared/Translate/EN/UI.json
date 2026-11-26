@@ -324,10 +324,10 @@
   "UI_KnoxAtlas_opt_export_tip": "Writes your saved places, routes and collections to Zomboid/Lua/KnoxAtlas/export.txt, after showing what will be in it.",
   "UI_KnoxAtlas_opt_import": "Import saved places",
   "UI_KnoxAtlas_opt_import_tip": "Reads Zomboid/Lua/KnoxAtlas/import.txt (an export renamed) and shows what it would add before adding anything.",
-  "UI_KnoxAtlas_exportAsk": "Write %1 places, %2 routes and %3 collections, with their names and notes, to %4?",
+  "UI_KnoxAtlas_exportAsk": "Write %1 places, %2 routes and %3 collections,\\nwith their names and notes, to\\n%4?",
   "UI_KnoxAtlas_exportFailed": "KnoxAtlas could not write the export. See its log.",
   "UI_KnoxAtlas_importMissing": "Put an export at %1 to import it.",
   "UI_KnoxAtlas_importTooLong": "%1 is too long to be an export.",
   "UI_KnoxAtlas_importNotOurs": "That file is not a KnoxAtlas export.",
-  "UI_KnoxAtlas_importAsk": "Add %1 places, %2 routes and %3 collections? %4 are already here and %5 make no sense; those are left out."
+  "UI_KnoxAtlas_importAsk": "Add %1 places, %2 routes and %3 collections?\\n%4 are already here and %5 make no sense; those are left out."
 }
