@@ -20,12 +20,12 @@ local Query = {}
 
 -- Fields, what kind of value they hold, and their unit where there is one.
 Query.FIELDS = {
-    kind = { text = true, help = "item, place, street, saved, vehicle, route" },
+    kind = { text = true },
     name = { text = true }, cat = { text = true }, mod = { text = true }, id = { text = true },
     -- Worked out for the values asked about, so "has:in" or "in:?" would mean nothing.
     ["in"] = { text = true, relation = true },
     is = { text = true, values = { seen = true, saved = true } },
-    seen = { number = true }, age = { number = true, unit = "h" }, weight = { number = true, unit = "kg" }, count = { number = true },
+    seen = { number = true }, age = { number = true }, weight = { number = true }, count = { number = true },
 }
 
 local SCOPES = { building = true, container = true }
@@ -88,6 +88,7 @@ local function fieldTerm(word)
     local lower = string.lower(word)
     if string.sub(lower, 1, 4) == "has:" then
         local f = string.sub(lower, 5)
+        if f == "" then return nil, "unfinished" end
         if not Query.FIELDS[f] then return nil, "field", f end
         if Query.FIELDS[f].relation then return nil, "value", word end
         return { op = "known", field = f }
@@ -169,7 +170,11 @@ function Query.parse(text)
             end
             local w = take()
             if not w then return fail("unfinished") end
-            if w.t ~= "word" or w.v ~= "WITHIN" then return fail("syntax", "WITHIN") end
+            if w.t ~= "word" or w.v ~= "WITHIN" then
+                -- Still being typed.
+                if w.t == "word" and at > #list and string.sub("WITHIN", 1, #w.v) == w.v then return fail("unfinished") end
+                return fail("syntax", "WITHIN")
+            end
             local s = take()
             if not s then return fail("unfinished") end
             if s.t ~= "word" or not SCOPES[string.lower(s.v)] then
@@ -302,7 +307,8 @@ local function show(node, parent)
     local parts = {}
     for i, child in ipairs(node.list) do parts[i] = show(child, op) end
     local text = table.concat(parts, op == "or" and " | " or " ")
-    if (op == "or" and (parent == "and" or parent == "not")) or (op == "and" and parent == "not") then return "(" .. text .. ")" end
+    -- Brackets the player wrote inside an AND are kept, though they change nothing.
+    if (op == "or" and (parent == "and" or parent == "not")) or (op == "and" and (parent == "not" or parent == "and")) then return "(" .. text .. ")" end
     return text
 end
 
@@ -417,7 +423,6 @@ local function wordScore(text, w)
     if before == " " or before == "-" or before == "(" or before == "." then return 2 + #text / 100 end
     return 4 + #text / 100
 end
-Query.wordScore = wordScore
 
 -- Edits (insert, delete, replace, swap neighbours) to turn a into b, or nil once it
 -- would take more than `limit`.

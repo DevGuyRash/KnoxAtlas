@@ -200,7 +200,7 @@ function SearchBox:showChips(job, text)
         end
     end
     offer("kind", job.facets.kind, function(v) return t("kind_" .. v) end)
-    offer("cat", job.facets.cat, function(v) return v end)
+    offer("cat", job.facets.cat, function(v) return job.labels[v] or v end)
     offer("mod", job.facets.mod, function(v) return v end)
     self.chips:setChips(chips)
 end
@@ -215,7 +215,7 @@ function SearchBox:show(text, job, began)
     elseif problem == "value" then rows[1] = { title = t("searchBadValue", job.detail or "") }
     elseif problem == "syntax" then rows[1] = { title = t("searchBadSyntax", job.detail or "") }
     elseif problem == "nothing" then rows[1] = { title = t("searchNothingCalled", job.detail or "") }
-    elseif problem == "same" then rows[1] = { title = t("searchSameTwice") }
+    elseif problem == "broad" then rows[1] = { title = t("searchTooBroad", job.detail or "") }
     elseif problem then rows[1] = { title = t("searchMoreLetters") }
     elseif #results == 0 then rows[1] = { title = t("searchNone"), sub = t("searchHelp") } end
     self:showChips(job, text)
@@ -232,11 +232,9 @@ function SearchBox:show(text, job, began)
             if result.newest then parts[#parts + 1] = t("seenAgo", Actions.ago(getGameTime():getWorldAgeHours() - result.newest)) end
             row.sub = table.concat(parts, "  -  ")
             if result.seen > 0 then row.right = t("seenCount", tostring(result.seen)) end
-        elseif result.groups then
+        elseif result.parts then
             row.icon = KIND_ICON[result.kind]
-            local names = {}
-            for i, g in ipairs(result.groups) do names[i] = g.name end
-            row.sub = (result.seenHere and t("seenTogether") or t("couldTogether", t("chance" .. Loot.word(result.chance)))) .. ": " .. table.concat(names, ", ")
+            row.sub = (result.seenHere and t("seenTogether") or t("couldTogether", t("chance" .. Loot.word(result.chance)))) .. ": " .. table.concat(result.parts, ", ")
             if result.d then row.right = Game.distance(result.d) end
         else
             row.icon = result.kind == "saved" and result.place.icon or KIND_ICON[result.kind]

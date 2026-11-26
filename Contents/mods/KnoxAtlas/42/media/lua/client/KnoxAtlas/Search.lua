@@ -12,8 +12,6 @@ local Loot = require "KnoxAtlas/Loot"
 local Query = require "KnoxAtlas/Query"
 local Search = {}
 
-Search.parse = Query.parse
-
 -- How many of a group have been seen, and how long ago the latest look was (nil if never).
 local function seenInfo(group)
     local n, newest = 0, nil
@@ -104,6 +102,9 @@ local function itemRecord(group, ctx)
     return record
 end
 
+-- What the player saved themselves.
+local SAVED = { saved = true, route = true, search = true, collection = true }
+
 -- Anything else: a few fields; the rest do not apply. Fields in `pending` are not known
 -- yet (worked out only if the rest could match).
 local function otherRecord(kind, text, extra, ids, pending)
@@ -111,7 +112,7 @@ local function otherRecord(kind, text, extra, ids, pending)
     record.field = function(name)
         if name == "kind" then return kind end
         if name == "name" then return text end
-        if name == "is" then return kind == "saved" and { "saved" } or {} end
+        if name == "is" then return SAVED[kind] and { "saved" } or {} end
         if pending and pending[name] then return nil end
         local value = extra and extra[name]
         if value == nil then return false end
@@ -201,7 +202,7 @@ local function count(t, key) t[key] = (t[key] or 0) + 1 end
 --   problem, detail  when the query is wrong and was not run
 function Search.job(text, x, y, limit, env)
     env = env or {}
-    local job = { results = {}, total = 0, unknown = 0, facets = { kind = {}, cat = {}, mod = {} } }
+    local job = { results = {}, total = 0, unknown = 0, facets = { kind = {}, cat = {}, mod = {} }, labels = {} }
     local tree, problem, detail = Query.parse(text)
     job.tree = tree
     local function finished() return true end
@@ -248,7 +249,11 @@ function Search.job(text, x, y, limit, env)
             local seen, newest = seenInfo(group)
             return { title = group.name, group = group, seen = seen, newest = newest }
         end, function()
-            count(job.facets.cat, Items.categoryName(group) or "?")
+            -- Counted by the game's own category name, which a filter can hold as it is.
+            if group.category then
+                count(job.facets.cat, group.category)
+                job.labels[group.category] = Items.categoryName(group)
+            end
             local mods = {}
             for _, t in ipairs(group.types) do
                 local m = string.match(t, "^[^.]+")
@@ -370,52 +375,57 @@ function Search.job(text, x, y, limit, env)
     return job
 end
 
--- ALL_OF(a, b, ...) WITHIN building | container: places where every one of them can be
--- found, or was seen. Each part is the item group it names best; a group named twice
--- counts once.
+-- ALL_OF(a, b, ...) WITHIN building | container: places where every part can be found,
+-- or was seen. A part is every item group it matches ("cat:tool" is any tool); a part
+-- that matches too many to look up is reported rather than narrowed down.
+local MOST_PER_PART = 40
+
 function Search.togetherJob(job, tree, x, y, limit, env)
     local ctx = { now = env.now or 0, rooms = {} }
     local rooms = roomsStep(Query.fieldsOf(tree), ctx)
-    local groups, a, scan, best, bestScore = {}, 1, nil, nil, nil
-    local wheres, w, where, seenList, sl = {}, 1, nil, nil, 1
+    local parts, a, scan, found = {}, 1, nil, nil
     local rows, offer, total = keeper(limit or 60)
     job.results = rows
-    local function found(kind, rank, make)
+    local function add(kind, rank, make)
         count(job.facets.kind, kind)
         offer(rank, make)
     end
+    local names = {}
     local stage = "rooms"
     local function pick()
         local arg = tree.args[a]
         if not arg then
-            stage = #groups < 2 and "done" or (tree.scope == "building" and "where" or "seen")
-            if #groups < 2 then job.problem, job.detail = "same", Query.print(tree) end
+            stage = tree.scope == "building" and "where" or "seen"
             return
         end
         if not scan then
-            best, bestScore = nil, nil
-            scan = itemScan(arg, ctx, nil, 20, function(group, ok, score)
-                if ok == true and (not bestScore or (score or 5) < bestScore) then best, bestScore = group, score or 5 end
-            end)
+            found = {}
+            scan = itemScan(arg, ctx, nil, 20, function(group, ok) if ok == true then found[#found + 1] = group end end)
         end
         if scan() then
             scan = nil
-            if not best then
-                job.problem, job.detail = "nothing", Query.print(arg)
-                stage = "done"
-                return
-            end
-            if not Util.indexOf(groups, best) then groups[#groups + 1] = best end
+            if #found == 0 then job.problem, job.detail, stage = "nothing", Query.print(arg), "done" return end
+            if #found > MOST_PER_PART then job.problem, job.detail, stage = "broad", Query.print(arg), "done" return end
+            parts[#parts + 1] = found
+            names[#names + 1] = #found == 1 and found[1].name or Query.print(arg)
             a = a + 1
         end
     end
-    -- Where each could spawn, then where each was seen, building by building.
+    -- Per part, the chance per building that any of its groups is there.
+    local wheres, p, g, where, seenList, sl = {}, 1, 1, nil, nil, 1
+    local function merge(map, index, chance)
+        map[index] = 1 - (1 - (map[index] or 0)) * (1 - chance)
+    end
     local function buildings()
-        local group = groups[w]
-        if not group then stage = "rank" return end
+        local part = parts[p]
+        if not part then stage = "rank" return end
+        local group = part[g]
+        if not group then p, g = p + 1, 1 return end
+        wheres[p] = wheres[p] or {}
         if not seenList then
             if not where then where = Search.whereJob(group, x, y, nil, 1) end
             if not where.step() then return end
+            for index, chance in pairs(where.chances) do merge(wheres[p], index, chance) end
             seenList, sl = {}, 1
             for _, t in ipairs(group.types) do for _, record in pairs(Memory.byItem[t] or {}) do seenList[#seenList + 1] = record end end
             return
@@ -423,18 +433,21 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         for _ = 1, 100 do
             local record = seenList[sl]
             if not record then
-                wheres[w] = where.chances
-                w, where, seenList = w + 1, nil, nil
+                g, where, seenList = g + 1, nil, nil
                 return
             end
             sl = sl + 1
             local b = record.building and World.byId[record.building]
-            if b then where.chances[b.index] = 1 end
+            if b then wheres[p][b.index] = 1 end
         end
     end
     local r = nil
     local function rank()
-        if not r then r = {} for index in pairs(wheres[1]) do r[#r + 1] = index end end
+        if not r then
+            r = {}
+            for index in pairs(wheres[1] or {}) do r[#r + 1] = index end
+            return
+        end
         for _ = 1, 40 do
             local index = table.remove(r)
             if not index then stage = "done" return end
@@ -448,72 +461,94 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                 local b = World.buildings[index]
                 if not env.knownBuilding or env.knownBuilding(b) then
                     local d = Util.dist(x, y, b.cx, b.cy)
-                    found("building", (d + 60) / (chance + 0.01), function()
-                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, groups = groups }
+                    add("building", (d + 60) / (chance + 0.01), function()
+                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, parts = names }
                     end)
                 else job.hidden = (job.hidden or 0) + 1 end
             end
         end
     end
-    -- Remembered containers holding every one, looked at a few at a time.
-    local function holds(record, group)
-        for _, t in ipairs(group.types) do if (record.items[t] or 0) > 0 then return true end end
+    -- Remembered containers holding something of every part, a few at a time.
+    local function holds(record, part)
+        for _, group in ipairs(part) do
+            for _, t in ipairs(group.types) do if (record.items[t] or 0) > 0 then return true end end
+        end
         return false
     end
     local function seenTogether()
         if not seenList then
             seenList, sl = {}, 1
             local mark = {}
-            for _, t in ipairs(groups[1].types) do
-                for key, record in pairs(Memory.byItem[t] or {}) do
-                    if not mark[key] then mark[key] = true seenList[#seenList + 1] = record end
+            for _, group in ipairs(parts[1]) do
+                for _, t in ipairs(group.types) do
+                    for key, record in pairs(Memory.byItem[t] or {}) do
+                        if not mark[key] then mark[key] = true seenList[#seenList + 1] = record end
+                    end
                 end
             end
             return
         end
         for _ = 1, 50 do
             local record = seenList[sl]
-            if not record then stage = "lists" return end
+            if not record then stage, seenList = "lists", nil return end
             sl = sl + 1
             local all = true
-            for k = 2, #groups do if not holds(record, groups[k]) then all = false break end end
+            for k = 2, #parts do if not holds(record, parts[k]) then all = false break end end
             if all then
                 local d = Util.dist(x, y, record.x, record.y)
-                found("container", d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, groups = groups } end)
+                add("container", d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, parts = names } end)
             end
         end
     end
-    -- Kinds of container whose loot list holds every one.
-    local l = 1
+    -- Kinds of container whose loot holds something of every part. A container drawing on
+    -- several lists is one row, with the chances combined.
+    local l, fixtures, keys = 1, {}, nil
     local function lists()
         for _ = 1, 20 do
             local list = Loot.order[l]
-            if not list then stage = "done" return end
+            if not list then stage = "fixtures" return end
             l = l + 1
             local chance = 1
-            for _, group in ipairs(groups) do
-                local best2 = nil
-                for _, t in ipairs(group.types) do
-                    local c = Loot.chance(list, t)
-                    if c and (not best2 or c > best2) then best2 = c end
+            for _, part in ipairs(parts) do
+                local best = nil
+                for _, group in ipairs(part) do
+                    for _, t in ipairs(group.types) do
+                        local c = Loot.chance(list, t)
+                        if c and (not best or c > best) then best = c end
+                    end
                 end
-                if not best2 then chance = nil break end
-                chance = chance * best2
+                if not best then chance = nil break end
+                chance = chance * best
             end
             if chance then
                 for _, use in ipairs(Loot.uses(list)) do
                     local place = use.place
                     if place.room and place.room ~= "all" and not use.special and not use.needs then
-                        local c = chance * use.share
-                        found("fixture", 10 - c, function()
-                            return { kind = "fixture", title = Names.container(place.container) .. ", " .. Names.room(place.room), room = place.room, container = place.container, chance = c, groups = groups }
-                        end)
+                        local key = place.room .. "/" .. place.container
+                        local f = fixtures[key]
+                        if not f then f = { room = place.room, container = place.container, chance = 0 } fixtures[key] = f end
+                        f.chance = 1 - (1 - f.chance) * (1 - chance * use.share)
                     end
                 end
             end
         end
     end
-    local stages = { rooms = function() if rooms() then stage = "pick" end end, pick = pick, where = buildings, rank = rank, seen = seenTogether, lists = lists }
+    local function offerFixtures()
+        if not keys then
+            keys = {}
+            for key in pairs(fixtures) do keys[#keys + 1] = key end
+            return
+        end
+        for _ = 1, 40 do
+            local key = table.remove(keys)
+            if not key then stage = "done" return end
+            local f = fixtures[key]
+            add("fixture", 10 - f.chance, function()
+                return { kind = "fixture", title = Names.container(f.container) .. ", " .. Names.room(f.room), room = f.room, container = f.container, chance = f.chance, parts = names }
+            end)
+        end
+    end
+    local stages = { rooms = function() if rooms() then stage = "pick" end end, pick = pick, where = buildings, rank = rank, seen = seenTogether, lists = lists, fixtures = offerFixtures }
     job.step = function()
         local fn = stages[stage]
         if not fn then
