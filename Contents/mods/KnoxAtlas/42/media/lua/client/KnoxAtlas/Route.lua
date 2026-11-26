@@ -287,12 +287,13 @@ local quiet = false
 -- kept a plan as a draft, pushed an old one out or restored one is taken back whole. The
 -- two stacks move together, through undo, redo, trimming and clearing.
 Route.undoDrafts, Route.redoDrafts = {}, {}
+-- What remember() let go of, so a change refused after all (forgetLast) leaves undo and
+-- redo as they were; let go once the change is made (changed) or the stacks are reset.
+local before = nil
 function Route.resetUndo()
     Route.undo, Route.redo, Route.undoDrafts, Route.redoDrafts = {}, {}, {}, {}
+    before = nil
 end
--- What remember() let go of, so a change refused after all (forgetLast) leaves undo and
--- redo as they were.
-local before = nil
 local function remember()
     if quiet then return end
     before = { redo = Route.redo, redoDrafts = Route.redoDrafts }
@@ -309,6 +310,8 @@ end
 -- A change that came to nothing after all: its undo entry goes, and what remember() let
 -- go of comes back.
 local function forgetLast()
+    -- On a preview's copy nothing was remembered, so there is nothing to take back.
+    if quiet then return end
     table.remove(Route.undo)
     local list = Route.undoDrafts[#Route.undo + 1]
     if list then Route.drafts = list end
@@ -345,6 +348,7 @@ local function changed(reason)
     -- The way back means last, whatever else moved (reached stops go first in Shorter order).
     if Route.plan then Order.backLast(Route.plan.stops) end
     if quiet then return end
+    before = nil
     Route.dirty = true
     if Route.plan and #Route.plan.stops == 0 then Route.plan = nil end
     Route.previewing = nil -- a preview of an older route is not applied over this one
@@ -1071,13 +1075,12 @@ function Route.chooseRoad(edge, choice, heading)
     remember()
     local k = Roads.keyOf(edge)
     local plan = Route.plan
-    plan.prefer = plan.prefer or {}
-    for i = #plan.vias, 1, -1 do if sameRoad(plan.vias[i].key, k) then table.remove(plan.vias, i) end end
-    for i = #plan.avoid, 1, -1 do if sameRoad(plan.avoid[i], k) then table.remove(plan.avoid, i) end end
-    for i = #plan.prefer, 1, -1 do if sameRoad(plan.prefer[i], k) then table.remove(plan.prefer, i) end end
+    -- The leg a road to use belongs to is found first: refused, nothing has changed.
+    local best = nil
     if choice == "use" then
         -- The leg that passes closest to the road is the one it belongs to.
-        local best, bestD = Route.nextStop(), nil
+        local bestD = nil
+        best = Route.nextStop()
         for _, l in ipairs(Route.legs) do
             for i = 1, #l.pts / 2 - 1 do
                 local o = i * 2
@@ -1086,6 +1089,12 @@ function Route.chooseRoad(edge, choice, heading)
             end
         end
         if not best then forgetLast() return false end
+    end
+    plan.prefer = plan.prefer or {}
+    for i = #plan.vias, 1, -1 do if sameRoad(plan.vias[i].key, k) then table.remove(plan.vias, i) end end
+    for i = #plan.avoid, 1, -1 do if sameRoad(plan.avoid[i], k) then table.remove(plan.avoid, i) end end
+    for i = #plan.prefer, 1, -1 do if sameRoad(plan.prefer[i], k) then table.remove(plan.prefer, i) end end
+    if choice == "use" then
         plan.vias[#plan.vias + 1] = { key = k, stop = best.id, heading = heading }
     elseif choice == "avoid" or choice == "soft" then
         k.soft = choice == "soft" or nil

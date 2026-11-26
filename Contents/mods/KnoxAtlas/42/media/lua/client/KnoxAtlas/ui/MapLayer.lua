@@ -209,14 +209,19 @@ local function stretchesFor(run, scale)
     return list
 end
 
-local SX, SY = {}, {}
-local function polyline(map, to, stretch, scale, wide, narrow, dark, c)
-    local w, h = map.width, map.height
+-- Whether any of a stretch can be on the panel (the box around it, as projected).
+local function stretchOnPanel(to, stretch, w, h)
     local ax, ay = to(stretch.x1, stretch.y1)
     local bx, by = to(stretch.x2, stretch.y1)
     local cx, cy = to(stretch.x1, stretch.y2)
     local dx, dy = to(stretch.x2, stretch.y2)
-    if math.max(ax, bx, cx, dx) < -10 or math.min(ax, bx, cx, dx) > w + 10 or math.max(ay, by, cy, dy) < -10 or math.min(ay, by, cy, dy) > h + 10 then return end
+    return not (math.max(ax, bx, cx, dx) < -10 or math.min(ax, bx, cx, dx) > w + 10 or math.max(ay, by, cy, dy) < -10 or math.min(ay, by, cy, dy) > h + 10)
+end
+
+local SX, SY = {}, {}
+local function polyline(map, to, stretch, scale, wide, narrow, dark, c)
+    local w, h = map.width, map.height
+    if not stretchOnPanel(to, stretch, w, h) then return end
     local pts = stretch.pts
     local n = #pts / 2
     for i = 1, n do SX[i], SY[i] = to(pts[i * 2 - 1], pts[i * 2]) end
@@ -378,7 +383,10 @@ local function drawRoute(map, to, scale, mini, view)
         else
             for _, run in ipairs(runsOf(leg, i)) do
                 local p = run.pts
-                if run.known then for _, stretch in ipairs(stretchesFor(run, scale)) do ops[#ops + 1] = { stretch = stretch, c = c } end
+                if run.known then
+                    for _, stretch in ipairs(stretchesFor(run, scale)) do
+                        if stretchOnPanel(to, stretch, w, h) then ops[#ops + 1] = { stretch = stretch, c = c } end
+                    end
                 else dash(p[1], p[2], p[#p - 1], p[#p], c) end
             end
             if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, leg.pts[1], leg.pts[2], c) end

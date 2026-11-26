@@ -2768,5 +2768,46 @@ test("noticed, final review: a preview's origin goes in with its legs; a leg off
     Game.position, Route.legs, getTimestampMs, Game.known = savedPos, savedLegs, savedClock, savedKnown
 end)
 
+test("noticed, last review: widening honours every condition on the field; a refused road choice changes nothing; two maps never replay a leg the other has learned more of", function()
+    eq(Query.print(Query.toggle(Query.parse("kind:item (kind:item axe)"), "kind", "building")), "kind:item,building (kind:item,building axe)")
+    -- "Use this road" on a route with no leg to give it to: refused, and the road's other
+    -- choice stays as it was.
+    town2() px, py = 100, 10
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "avoid")
+    eq(#Route.plan.avoid, 1)
+    local savedLegs, savedNext = Route.legs, Route.nextStop
+    Route.legs, Route.nextStop = {}, function() return nil end
+    local undos = #Route.undo
+    eq(Route.chooseRoad(Roads.at(200, 100, 10), "use"), false)
+    Route.legs, Route.nextStop = savedLegs, savedNext
+    eq(#Route.plan.avoid, 1, "still avoided") eq(#Route.undo, undos, "and no undo step")
+    Route.clear() Route.resetUndo()
+    -- Two maps drawing the same legs: what one learns of a leg makes the other draw afresh.
+    local MapLayer = require "KnoxAtlas/ui/MapLayer"
+    local Game = require "KnoxAtlas/Game"
+    local sp, sl, sc, sk = Game.position, Route.legs, getTimestampMs, Game.known
+    Game.position = function() return 0, 0, 0 end
+    getTimestampMs = function() return 5000 end
+    Game.known = function(x) return x < 150 end
+    local function panel() return { width = 400, height = 400, javaObject = { DrawLine = function() end, DrawTextureScaledColor = function() end } } end
+    local leg = { pts = { 50, 50, 200, 50, 350, 80 }, stop = { x = 350, y = 80 }, startGap = 0, endGap = 0 }
+    Route.legs = { leg }
+    local big, mini = panel(), panel()
+    local function to(x, y) return x, y end
+    for _ = 1, 3 do MapLayer.drawRoute(big, to, 1, false, "big") end
+    local keyBefore = big.kaRouteKey
+    eq(keyBefore ~= nil, true)
+    -- Within the same second: the leg is due, the rest of it has been found, and the
+    -- minimap is the one that works it out.
+    Game.known = function() return true end
+    leg.runsAt = 5000 - 4000 - 350 - 1
+    MapLayer.drawRoute(mini, to, 1, true, "mini")
+    MapLayer.drawRoute(big, to, 1, false, "big")
+    eq(big.kaRouteKey == keyBefore, false, "the big map did not replay its old drawing")
+    Game.position, Route.legs, getTimestampMs, Game.known = sp, sl, sc, sk
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

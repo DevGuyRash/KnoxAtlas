@@ -434,14 +434,14 @@ end
 -- Adds field:value, or takes it away where it is asked for (at the top or in a group).
 -- Another value for a field already filtered on widens that filter: cat:tool,weapon.
 function Query.toggle(tree, field, value)
-    local found, into = false, nil
+    local found, into = false, {}
     local function walk(node)
         if node.op == "has" and node.field == field then
             local values = {}
             for _, v in ipairs(node.values) do if v == value then found = true else values[#values + 1] = v end end
             if #values == 0 then return nil end
             local kept = { op = "has", field = field, values = values }
-            into = into or kept
+            into[#into + 1] = kept
             return kept
         end
         if node.op == "and" then
@@ -465,7 +465,10 @@ function Query.toggle(tree, field, value)
         if n then out[#out + 1] = n end
     end
     if not found then
-        if into then into.values[#into.values + 1] = value
+        -- Every condition on the field that must hold is widened, or one still rules the
+        -- new value out: kind:item (kind:item axe) plus buildings widens both.
+        if #into > 0 then
+            for _, node in ipairs(into) do node.values[#node.values + 1] = value end
         else out[#out + 1] = { op = "has", field = field, values = { value } } end
     end
     return wrap(out)
