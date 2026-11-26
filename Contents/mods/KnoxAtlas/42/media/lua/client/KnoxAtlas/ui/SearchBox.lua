@@ -550,13 +550,17 @@ function SearchBox:show(text, job, began)
         end }
     end
     self.list:setRows(rows)
-    local top = {}
-    for i = 1, math.min(5, #results) do top[i] = results[i].kind .. ":" .. results[i].title end
+    -- What was asked and what came of it: the best few, and why each matched and on what evidence.
+    local top, because = {}, {}
+    for i = 1, math.min(5, #results) do
+        top[i] = results[i].kind .. ":" .. results[i].title
+        because[i] = table.concat(results[i].why or {}, ";") .. " | " .. table.concat(results[i].evidence or {}, ",")
+    end
     if self.chooseWhenReady then
         self.chooseWhenReady = false
         if text == self.entry:getInternalText() then self:choose(self:firstRow()) end
     end
-    Log.info("search", { query = text, problem = problem, total = total, ms = getTimestampMs() - began, top = top })
+    Log.info("search", { query = text, problem = problem, total = total, ms = getTimestampMs() - began, top = top, because = because, unknown = job.unknown, hidden = job.hidden })
 end
 
 function SearchBox:prerender()

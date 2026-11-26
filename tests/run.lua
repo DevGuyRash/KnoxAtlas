@@ -3093,6 +3093,7 @@ do
         scopeIndex() World.reset() Memory.reset()
         local Recipes = require "KnoxAtlas/Recipes"
         local craft, build = recipes()
+        eq(select(4, Search.run("kind:recipe", 0, 0, 10, {})).recipesMissing, true, "recipes not read: said, not 'no recipes'")
         local step, steps, worst = Recipes.builder(craft, build), 0, 0
         repeat
             local before = #calls
@@ -3101,6 +3102,7 @@ do
             worst = math.max(worst, #calls - before)
         until done
         eq(#Recipes.list, 4) eq(Recipes.ready, true)
+        eq(select(4, Search.run("kind:recipe", 0, 0, 10, {})).recipesMissing, nil)
         assert(worst <= Recipes.PER_STEP + 1, "a step read " .. worst .. " entries")
         assert(steps > 200 / Recipes.PER_STEP, "the long inputs took several steps, not one")
         local pile
