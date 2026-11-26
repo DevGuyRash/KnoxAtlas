@@ -173,7 +173,7 @@ function Revisit.advice(key)
     if p >= 0.6 then out.text = "revisit_likely"
     elseif p <= 0.2 then out.text = "revisit_unlikely"
     else out.text = "revisit_mixed" end
-    if Revisit.calibrated(key) then out.p = math.floor(p * 100 + 0.5) end
+    if Revisit.calibrated(key) then out.p, out.raw = math.floor(p * 100 + 0.5), p end
     return out
 end
 

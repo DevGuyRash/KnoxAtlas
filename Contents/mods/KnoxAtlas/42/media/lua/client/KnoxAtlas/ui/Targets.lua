@@ -37,7 +37,7 @@ function Targets.coords(x, y, z)
 end
 
 function Targets.saved(place)
-    return { kind = "saved", name = place.name, x = place.x, y = place.y, z = place.z or 0, ref = place, icon = place.icon or "map_star" }
+    return { kind = "saved", name = place.name, x = place.x, y = place.y, z = place.z, ref = place, icon = place.icon or "map_star" }
 end
 
 function Targets.stop(stop)

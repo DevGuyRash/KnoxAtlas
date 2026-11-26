@@ -500,7 +500,7 @@ function Game.forgetSource(id)
     end
     -- The kept copy is emptied first; if that fails nothing else changes. A pack that was
     -- refused ("?mod") has no kept copy, and its name is no file name.
-    local hasFile = string.find(id, "^[%w_%-%.]+$") ~= nil
+    local hasFile = string.find(id, "^[%w_%-%.]+$") ~= nil and Store.exists("pack-" .. id)
     if hasFile and not Store.save("pack-" .. id, {}) then
         Log.error("packs", { what = "not forgotten", provider = id, why = "its kept copy could not be written" })
         return false

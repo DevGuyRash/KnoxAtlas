@@ -41,7 +41,12 @@ local goHere = { id = "go", icon = "map_arrowsoutheast", label = function(ctx) r
     run = function(ctx) Route.goTo(ctx.target) if Actions.showTrip then Actions.showTrip() end return "to " .. ctx.target.name end }
 
 local function addStop(where)
-    return { id = "stop." .. where, label = t("stop_" .. where), run = function(ctx) Route.addStop(ctx.target, where) if Actions.showTrip then Actions.showTrip() end return where end }
+    return { id = "stop." .. where, label = t("stop_" .. where), run = function(ctx)
+        local ok, why = Route.addStop(ctx.target, where)
+        if not ok then if why == "full" then Game.tell("routeIsFull") end return false end
+        if Actions.showTrip then Actions.showTrip() end
+        return where
+    end }
 end
 local addStops = { id = "addStop", icon = "map_target", label = function() return t("addStop") end,
     when = function(ctx)
@@ -281,6 +286,7 @@ local function tellWhy(problem)
     if problem == "changed" then Game.tell("previewStale")
     elseif problem == "after" then Game.tell("stopOrderRule")
     elseif problem == "same" or problem == "few" then Game.tell("orderSame")
+    elseif problem == "full" then Game.tell("routeIsFull")
     else Game.tell("searchFailed") end
 end
 
@@ -750,7 +756,9 @@ function Actions.revisitText(record)
     -- And how forecasts like this one turned out: the bin it falls in.
     if r and a.p then
         for _, bin in ipairs(r.bins) do
-            if a.p / 100 >= bin.from and (a.p / 100 < bin.to or bin.to >= 1) then
+            -- The bin the forecast was counted in: by its value before rounding for show.
+            local p = a.raw or a.p / 100
+            if p >= bin.from and (p < bin.to or bin.to >= 1) then
                 text = text .. "  -  " .. t("revisitBin", tostring(math.floor(bin.from * 100)), tostring(math.floor(bin.to * 100)), tostring(math.floor(bin.found * bin.n + 0.5)), tostring(bin.n))
                 break
             end
@@ -978,7 +986,7 @@ function Actions.sourceMenu(id)
     rows[#rows + 1] = { id = "forget", label = t("source_forget"),
         when = function()
             if Work.busy("packs") then return false, "packs are being read" end
-            return p.from ~= "pack", "its pack is installed (turn it off instead)"
+            return p.state == "absent", "its pack is installed (turn it off instead)"
         end,
         run = function()
             Ask.confirm("source.forget", t("source_forgetAsk", (m and m.name) or id), function()

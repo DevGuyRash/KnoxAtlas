@@ -98,7 +98,7 @@ local function number(field, text)
     end
     local value, unit = string.match(text, "^(%-?%d+%.?%d*)(%a*)$")
     value = tonumber(value)
-    if not value then return nil end
+    if not value or value ~= value or value == math.huge or value == -math.huge then return nil end
     unit = string.lower(unit)
     if unit == "" then return value end
     if field == "age" then

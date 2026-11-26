@@ -45,7 +45,7 @@ local function rangeText(field, v)
         local sign = ""
         if string.sub(low, s - 1, s - 1) == "-" then
             local before = string.sub(low, 1, s - 2)
-            if string.match(before, "^%s*$") or string.match(before, "[%s,]$") then
+            if string.match(before, "^%s*$") or string.match(before, "[%s,%-]$") then
                 -- A minus sign, not a separator: a value below zero, which only some fields have.
                 if not signed then return nil end
                 sign = "-"
@@ -70,7 +70,7 @@ FilterMenu.rangeText = rangeText
 -- A number as typed: digits, a sign, a point and a unit (2d, 1.5kg); nil otherwise.
 local function numberWord(v)
     v = string.gsub(string.lower(tostring(v)), "%s", "")
-    if string.match(v, "^%-?%d+%.?%d*%a*$") then return v end
+    if string.match(v, "^%-?%d+%.?%d*%a*$") or string.match(v, "^%-?%d+%.?%d*e[%-+]?%d+$") then return v end
     return nil
 end
 

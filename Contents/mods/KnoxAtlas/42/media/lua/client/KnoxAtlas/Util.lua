@@ -58,7 +58,8 @@ function Util.parseCoords(text)
     local t = string.lower(Util.trim(text))
     if string.find(t, "%-%-") then return nil end
     -- One pair of matching brackets around the whole may be there; none inside.
-    t = string.gsub(string.gsub(t, "^%(%s*(.-)%s*%)$", "%1"), "^%[%s*(.-)%s*%]$", "%1")
+    local inner = string.match(t, "^%(%s*(.-)%s*%)$") or string.match(t, "^%[%s*(.-)%s*%]$")
+    t = inner or t
     if string.find(t, "[%(%)%[%]]") then return nil end
     local x, y, z
     if string.find(t, "[xyz]%s*[:=]") then

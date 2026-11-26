@@ -135,7 +135,7 @@ function SearchBox:pick(result, how)
         Select.target(Targets.vehicle(result.vehicle))
         Actions.centerOn(result.x, result.y)
     elseif result.kind == "street" then
-        Select.target({ kind = "point", name = result.title, x = result.x, y = result.y, z = 0, icon = "map_arroweast" })
+        Select.target({ kind = "point", name = result.title, x = result.x, y = result.y, z = nil, icon = "map_arroweast" })
         Actions.centerOn(result.x, result.y)
     elseif result.kind == "search" then
         -- A saved search is put back in the field, so it can be changed before it runs.
@@ -447,7 +447,7 @@ function SearchBox:show(text, job, began)
             if result.kind == "saved" or result.kind == "vehicle" or result.kind == "street" then
                 row.menu = function(_, sx, sy, list)
                     local target = result.kind == "saved" and Targets.saved(result.place) or (result.kind == "vehicle" and Targets.vehicle(result.vehicle))
-                        or { kind = "point", name = result.title, x = result.x, y = result.y, z = 0, icon = "map_target" }
+                        or { kind = "point", name = result.title, x = result.x, y = result.y, z = result.z, icon = "map_target" }
                     Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
                 end
             end

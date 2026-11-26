@@ -425,6 +425,12 @@ function Route.preview(change, done)
         return false
     end
     local function finished()
+        -- The route changed while the legs were worked out: the comparison is for another route.
+        if p.revision ~= Route.version then
+            Log.step("route preview dropped", { why = "the route changed meanwhile", revision = p.revision, now = Route.version })
+            done(nil, "changed")
+            return
+        end
         for _, l in ipairs(p.legs) do
             p.length = p.length + l.length + l.startGap + l.endGap
             -- A leg without roads (not ready, none near) is measured in a straight line.
@@ -530,8 +536,15 @@ function Route.addMany(targets, replace)
     return n
 end
 
--- where = "next", "last" or "best" (cheapest place in the order)
+-- where = "next", "last" or "best" (cheapest place in the order). A route holds at most
+-- MOST_STOPS stops besides the way back.
 function Route.addStop(target, where)
+    local count = 0
+    for _, s in ipairs(Route.plan and Route.plan.stops or {}) do if not s.back then count = count + 1 end end
+    if count >= MOST_STOPS then
+        Log.step("stop not added", { why = "the route is full", stops = count, name = target and target.name })
+        return false, "full"
+    end
     remember()
     local stop = newStop(target)
     local stops = Route.plan.stops
@@ -705,7 +718,6 @@ end
 -- result `out` gets { order, before, after } when a shorter order was found, or `why`:
 -- "same" (none shorter), "after" (no order keeps the rules), "few" (too few to order).
 Route.ORDER_PAIRS = 200 -- pair comparisons in one step of the 2-opt passes
-Route.ORDER_SLOTS = 4 -- stops placed in one step of the nearest-first order
 function Route.orderJob(stops, here)
     local out = {}
     local done, rest = {}, {}
@@ -745,6 +757,7 @@ function Route.orderJob(stops, here)
     if #rest < 3 or #pool < 2 then out.why = "few" return function() return true end, out end
     local before = total(rest)
     local order, at, placed, slot = {}, here, {}, 1
+    local scanK, scanBest, scanD = 1, nil, nil
     for _, s in ipairs(done) do placed[s.id] = true end
     local n, locksBefore, rules = #rest, nil, false
     local pass, i, j, improved = 1, 1, 2, false
@@ -757,20 +770,24 @@ function Route.orderJob(stops, here)
     end
     local step = function()
         if phase == "near" then
-            -- The nearest stop whose stop to come after is already in the order; a few
-            -- slots a step.
-            for _ = 1, Route.ORDER_SLOTS do
-                if slot > n then break end
-                if fixed[slot] then order[slot] = fixed[slot]
+            -- The nearest stop whose stop to come after is already in the order. A step
+            -- looks at a bounded number of stops, carrying on next step where it stopped.
+            local budget = Route.ORDER_PAIRS
+            while slot <= n and budget > 0 do
+                if fixed[slot] then
+                    order[slot] = fixed[slot]
                 else
-                    local best, bestD = nil, nil
-                    for k, s in ipairs(pool) do
+                    while scanK <= #pool and budget > 0 do
+                        local s = pool[scanK]
                         local ready = not s.after or placed[s.after] or not ids[s.after]
                         local d = between(at, s)
-                        if ready and (not bestD or d < bestD) then best, bestD = k, d end
+                        if ready and (not scanD or d < scanD) then scanBest, scanD = scanK, d end
+                        scanK, budget = scanK + 1, budget - 1
                     end
-                    if not best then out.why = "after" return true end
-                    order[slot] = table.remove(pool, best)
+                    if scanK <= #pool then return false end
+                    if not scanBest then out.why = "after" return true end
+                    order[slot] = table.remove(pool, scanBest)
+                    scanK, scanBest, scanD = 1, nil, nil
                 end
                 at = order[slot]
                 placed[at.id] = true
@@ -1176,15 +1193,22 @@ end
 Route.DRAFTS = 5
 Route.drafts = {}
 
--- Two plans with the same stops in the same order, rules and progress included.
-local function samePlan(a, b)
-    if not a or not b or #a.stops ~= #b.stops then return false end
-    for i, s in ipairs(a.stops) do
-        local o = b.stops[i]
-        if s.name ~= o.name or s.x ~= o.x or s.y ~= o.y or s.z ~= o.z or s.done ~= o.done or s.locked ~= o.locked
-            or s.optional ~= o.optional or s.after ~= o.after or s.dwell ~= o.dwell then return false end
+-- Two plans that say the same: stops, their rules and progress, road choices, areas and
+-- the objective; what only describes the trip or the draft itself is left out.
+local IGNORED = { trip = true, active = true, draftWhy = true }
+local function sameValue(a, b, depth)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" or depth > 6 then return false end
+    for k, v in pairs(a) do
+        if not (depth == 0 and IGNORED[k]) and not sameValue(v, b[k], depth + 1) then return false end
+    end
+    for k, v in pairs(b) do
+        if not (depth == 0 and IGNORED[k]) and a[k] == nil and v ~= nil then return false end
     end
     return true
+end
+local function samePlan(a, b)
+    return a ~= nil and b ~= nil and #a.stops == #b.stops and sameValue(a, b, 0)
 end
 
 function Route.keepDraft(plan, why)

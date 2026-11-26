@@ -32,7 +32,8 @@ local function aPlace(row)
     -- Only the fields a saved place has; anything else in a file is left behind.
     local p = { name = string.sub(row.name, 1, LONGEST), x = math.floor(row.x), y = math.floor(row.y) }
     if type(row.id) == "number" then p.id = row.id end
-    p.z = (type(row.z) == "number" and row.z >= -32 and row.z <= 32) and math.floor(row.z) or 0
+    -- A floor not known stays not known (nil), not the ground floor.
+    p.z = (type(row.z) == "number" and row.z >= -32 and row.z <= 32) and math.floor(row.z) or nil
     if type(row.note) == "string" and row.note ~= "" then p.note = string.sub(row.note, 1, NOTE) end
     if type(row.folder) == "string" and row.folder ~= "" then p.folder = string.sub(row.folder, 1, LONGEST) end
     if type(row.tags) == "table" then
@@ -414,7 +415,7 @@ function Places.save()
 end
 
 function Places.add(name, x, y, z, icon)
-    local place = { id = Places.nextId, name = name, x = math.floor(x), y = math.floor(y), z = z or 0, icon = icon or "map_star", color = "yellow" }
+    local place = { id = Places.nextId, name = name, x = math.floor(x), y = math.floor(y), z = z, icon = icon or "map_star", color = "yellow" }
     Places.nextId = Places.nextId + 1
     Places.list[#Places.list + 1] = place
     Places.save()

@@ -1365,7 +1365,7 @@ end)
 test("a saved place that makes no sense is left out; one with a bad extra keeps the rest", function()
     eq(Places.aPlace({ name = "x" }), nil) eq(Places.aPlace({ name = "", x = 1, y = 1 }), nil) eq(Places.aPlace({ name = "x", x = -5, y = 1 }), nil)
     local p = Places.aPlace({ name = string.rep("n", 300), x = 1, y = 2, z = 99, tags = { "a", 7, "b" }, note = 5, folder = "" })
-    eq(#p.name, 200) eq(p.z, 0) eq(table.concat(p.tags, ","), "a,b") eq(p.note, nil) eq(p.folder, nil)
+    eq(#p.name, 200) eq(p.z, nil, "a floor that makes no sense is not known, not the ground floor") eq(table.concat(p.tags, ","), "a,b") eq(p.note, nil) eq(p.folder, nil)
     local q = Places.aPlace({ name = "x", x = 1, y = 1, z = 4.5, tags = { "Food", " " }, icon = "../../../../x", extra = string.rep("y", 1000) })
     eq(q.z, 4) eq(table.concat(q.tags, ","), "food") eq(q.icon, "map_star") eq(q.extra, nil, "nothing that a saved place does not have")
     local r = Places.aRoute({ name = "R", stops = { { id = 3, name = "s", x = 1, y = 1 } } })
@@ -2402,6 +2402,57 @@ test("fourth review: a range on its own stays a range; ranges with signs and dot
     eq(FilterMenu.term("cat", ""), nil) eq(FilterMenu.term("cat", '""'), nil)
     eq(Util.parseCoords("(10835,10144]"), nil, "brackets that do not match")
     eq(Util.parseCoords("[10835, 10144]"), 10835)
+end)
+
+test("fifth review: distinct plans stay distinct; a preview made stale while its legs are worked out is dropped; a route holds 100 stops", function()
+    town2() px, py = 0, 100
+    Route.clear() Route.drafts = {}
+    Route.goTo({ name = "A", x = 100, y = 100 }) Route.addStop({ name = "B", x = 200, y = 100 }, "last")
+    Route.keepDraft(Route.plan, "test")
+    Route.setRule(stopNamed("A"), "approach", { x = 110, y = 100 })
+    Route.keepDraft(Route.plan, "test")
+    eq(#Route.drafts, 2, "a changed place to leave the vehicle is another plan")
+    Route.keepDraft(Route.plan, "test")
+    eq(#Route.drafts, 2, "the same plan again is kept once")
+    -- The order is worked out, then the route changes while the preview's legs are.
+    local xs = { 50, 10, 90, 30, 70 }
+    local stops = {}
+    for k, x in ipairs(xs) do stops[k] = { name = "s" .. x, x = x, y = 0 } end
+    Route.addMany(stops, true)
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    local got, why = "none", nil
+    Route.previewOrder(function(p, w) got, why = p, w end)
+    while not pending() do end
+    finish()
+    Route.setReturn(true)
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(got, nil) eq(why, "changed")
+    Route.setReturn(false)
+    local many = {}
+    for k = 1, 100 do many[k] = { name = "m" .. k, x = k, y = 0 } end
+    Route.addMany(many, true)
+    local ok, full = Route.addStop({ name = "one more", x = 5, y = 5 }, "last")
+    eq(ok, false) eq(full, "full") eq(#Route.plan.stops, 100)
+    -- A thousand stops: the nearest-first part looks at a bounded number of stops a step.
+    local big = {}
+    for k = 1, 1000 do big[k] = { id = k, name = "b" .. k, x = (k * 37) % 1009, y = (k * 53) % 997 } end
+    local real, count, most = math.sqrt, 0, 0
+    math.sqrt = function(v) count = count + 1 return real(v) end
+    local step = Route.orderJob(big, { x = 0, y = 0 })
+    for _ = 1, 50 do count = 0 step() if count > most then most = count end end
+    math.sqrt = real
+    eq(most <= 4 * Route.ORDER_PAIRS, true, "bounded: " .. most)
+    Route.clear() Route.drafts = {}
+end)
+test("fifth review: signs after a dash, numbers too long to be numbers, one pair of brackets", function()
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    eq(FilterMenu.rangeText("floor", "-2--1"), "floor>=-2 floor<=-1")
+    eq(FilterMenu.rangeText("weight", "1--5"), nil)
+    eq(Query.parse("weight=" .. string.rep("9", 309)), nil, "infinity is not a weight")
+    eq(Util.parseCoords("([10835,10144])"), nil, "brackets inside brackets")
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

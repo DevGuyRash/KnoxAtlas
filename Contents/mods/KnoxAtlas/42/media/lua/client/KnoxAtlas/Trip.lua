@@ -109,12 +109,13 @@ end
 -- Ticks off the chosen roads of a leg the player has driven: on it for a while, then
 -- near its end. Arriving while on it counts too: the stop can be reached (inside the
 -- arrival radius) before the road's end is.
-local function trackVias(leg, at, arriving)
+local function trackVias(leg, at, arriving, off)
     for i, v in ipairs(leg.vias or {}) do
         local span = leg.viaSpans and leg.viaSpans[i]
         if span then
-            -- Being past it is not enough: it has to have been driven on.
-            if at > span[1] + 1 and at < span[2] then leg.onVia = i end
+            -- Being past it is not enough: it has to have been driven on (and being beside
+            -- it, off the road, is not being on it).
+            if at > span[1] + 1 and at < span[2] and (off or 0) <= OFF_DRIVE then leg.onVia = i end
             if not v.passed and leg.onVia == i and (at >= span[2] - 4 or arriving) then
                 v.passed = true
                 Route.dirty = true
@@ -136,8 +137,8 @@ function Trip.update(x, y, z)
         reached.done = true
         local current = Route.legs[1]
         if current and current.stop and current.stop.id == stop.id and not current.waiting and current.cum then
-            local _, at = locate(current, x, y)
-            trackVias(current, at, true)
+            local off, at = locate(current, x, y)
+            trackVias(current, at, true, off)
         end
         -- Getting there is not driving the road chosen for it: said, not passed over.
         for _, v in ipairs(Route.plan.vias) do
@@ -183,7 +184,7 @@ function Trip.update(x, y, z)
     else
         Trip.offSince = nil
     end
-    if not isOff and not leg.waiting then trackVias(leg, at, false) end
+    if not isOff and not leg.waiting then trackVias(leg, at, false, off) end
     local turn = nil
     for _, t in ipairs(Trip.turns) do if t.at > at + 3 then turn = t break end end
     local remaining = math.max(total - at, 0) + leg.endGap
