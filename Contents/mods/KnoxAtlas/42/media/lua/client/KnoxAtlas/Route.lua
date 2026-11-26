@@ -487,6 +487,17 @@ function Route.preview(change, done, serial)
     for k = 1, unchanged and #list or 0 do
         if list[k].stop.id ~= base[k].stop.id or list[k].sig ~= base[k].sig then unchanged = false break end
     end
+    -- Whether the stops that are in both come in another order.
+    local reordered = false
+    do
+        local now, then_ = {}, {}
+        for _, b in ipairs(base) do now[b.stop.id] = true end
+        local after = {}
+        for _, l in ipairs(list) do if now[l.stop.id] then after[#after + 1] = l.stop.id then_[l.stop.id] = true end end
+        local before = {}
+        for _, b in ipairs(base) do if then_[b.stop.id] then before[#before + 1] = b.stop.id end end
+        for k = 1, #before do if before[k] ~= after[k] then reordered = true break end end
+    end
     local same = {}
     for _, l in ipairs(Route.legs) do if not l.pending and not l.waiting then same[l.sig] = l end end
     -- When legs were still being worked out, the length now is only rough.
@@ -494,7 +505,7 @@ function Route.preview(change, done, serial)
     for _, l in ipairs(Route.legs) do if l.pending or l.waiting then unsure = true end end
     local ox, oy = Route.env.position()
     -- Where the legs are worked out from, put in place with them.
-    local p = { plan = trial, legs = {}, revision = Route.version, length = 0, before = 0, unsure = unsure, originX = ox, originY = oy, unchanged = unchanged }
+    local p = { plan = trial, legs = {}, revision = Route.version, length = 0, before = 0, unsure = unsure, originX = ox, originY = oy, unchanged = unchanged, reordered = reordered }
     local i, step, out = 1, nil, nil
     local b, bstep, bout = 1, nil, nil
     local function advance()
@@ -1463,6 +1474,7 @@ function Route.clearRoads()
     remember()
     Route.plan.vias, Route.plan.avoid, Route.plan.prefer = {}, {}, {}
     changed("roads cleared")
+    return true
 end
 
 function Route.start()

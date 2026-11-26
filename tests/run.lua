@@ -2678,6 +2678,173 @@ test("best order is worked out in steps and previewed only if the route did not 
     Route.clear()
 end)
 
+-- The Navigate view (UX-03) -----------------------------------------------------------------------
+test("Navigate shows the next maneuver, the street, the stops with both time meanings, and being off the route, from the one route and trip", function()
+    -- Loading the view loads Theme, which asks the game for fonts, and Game, which sets the
+    -- game's own Route.env and Trip.env: the tests' ones are put back.
+    UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+    getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sp, sd, sk, ss, sg = Game.position, Game.distance, Game.known, Game.steadySpeed, getText
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    Game.distance = function(d) return tostring(math.floor(d)) .. "m" end
+    Game.known = function() return true end
+    Game.steadySpeed = function() return 10 end
+    local ok, why = pcall(function()
+    town2() px, py, now, driving = 100, 60, 0, true
+    Game.position = function() return px, py, 0 end
+    Route.clear() Route.resetUndo()
+    local pace = Route.pace.drive Route.pace.drive = 11
+    Route.goTo({ name = "One", x = 300, y = 60 }) Route.addStop({ name = "Two", x = 10, y = 100 }, "last")
+    Route.setRule(Route.plan.stops[1], "dwell", 10)
+    Route.start()
+    now = 1000 px, py = 100, 80 Trip.update(px, py, 0)
+    local v = Navigate.view(nil, nil)
+    -- The maneuver and where it leads, from the same view the strip above the hotbar shows.
+    local main, sub = Navigate.lines(Trip.view)
+    eq(v.title, main) eq(v.sub, sub) eq(v.navigate, true)
+    eq(string.find(v.title, "turnIn", 1, true) ~= nil, true, "the next turn is the first thing said")
+    eq(v.rows[1].title, "navOn(A St)", "the street the player is on")
+    -- Every stop still to go, nearest first, with how far and how long, each meaning of the time.
+    local stops = {}
+    for _, row in ipairs(v.rows) do if row.number then stops[#stops + 1] = row end end
+    eq(#stops, 2) eq(stops[1].title, "One") eq(stops[2].title, "Two")
+    eq(string.find(stops[1].sub, "etaExpected", 1, true) ~= nil, true, "the expected time")
+    eq(string.find(stops[1].sub, "etaSteady", 1, true) ~= nil, true, "the time at the steady speed")
+    eq(string.find(stops[1].sub, "etaDwell", 1, true), nil, "no stay before the first")
+    eq(string.find(stops[2].sub, "etaDwell(600 s", 1, true) ~= nil or string.find(stops[2].sub, "etaDwell(10 min", 1, true) ~= nil, true, "ten minutes at the first stop, apart")
+    -- The distance to the first stop is what is left of its leg: the view's, not the leg's whole length.
+    eq(stops[1].sub:find("^" .. tostring(math.floor(Trip.view.remaining)) .. "m") ~= nil, true)
+    -- Off the route: said, with how far.
+    px, py = 180, 50 now = 1500 Trip.update(px, py, 0)
+    v = Navigate.view(nil, nil)
+    eq(Trip.view.off, true)
+    local said = false
+    for _, row in ipairs(v.rows) do if string.find(row.title, "navOff(", 1, true) then said = true end end
+    eq(said, true, "off the route is a row of its own")
+    -- Paused: the same route, said as not followed; the stops are still listed.
+    Route.pause() Trip.update(px, py, 0)
+    v = Navigate.view(nil, nil)
+    eq(v.title, "navNotFollowing()") eq(#Route.etas(nil, nil), 2)
+    local n = 0
+    for _, row in ipairs(v.rows) do if row.number then n = n + 1 end end
+    eq(n, 2)
+    Route.pace.drive = pace
+    Route.clear() Route.resetUndo()
+    end)
+    Game.position, Game.distance, Game.known, Game.steadySpeed, getText = sp, sd, sk, ss, sg
+    if not ok then error(why, 0) end
+end)
+
+-- Row edits through the menus (NAV-15) -------------------------------------------------------------
+test("an edit that moves nothing applies at once; one that moves the road or the order is asked about first, and can be refused", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sc, st, sd, sg = Ask.confirm, Game.tell, Game.distance, getText
+    local asked, told = {}, {}
+    Ask.confirm = function(_, text, fn) asked[#asked + 1] = { text = text, yes = fn } end
+    Game.tell = function(key) told[#told + 1] = key end
+    Game.distance = function(d) return tostring(math.floor(d + 0.5)) .. "m" end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 100, 10, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+        local one, two = Route.plan.stops[1], Route.plan.stops[2]
+        local undos = #Route.undo
+        -- A lock moves nothing: applied, no question, one undo.
+        Actions.edit("lock", function() return Route.setRule(one, "locked", true) end)
+        eq(#asked, 0) eq(Route.plan.stops[1].locked, true) eq(#Route.undo, undos + 1)
+        Route.undoLast() eq(Route.plan.stops[1].locked, nil)
+        -- Removing a stop moves the road: asked, with before and after; nothing changes until yes.
+        Actions.edit("remove Two", function() return Route.removeStop(two) end)
+        eq(#asked, 1) eq(#Route.plan.stops, 2, "not yet")
+        eq(string.find(asked[1].text, "remove Two", 1, true) ~= nil, true) eq(string.find(asked[1].text, "editAsk(", 1, true) ~= nil, true)
+        -- 220 tiles to One, 300 to Two: the route would be 220 instead of 300.
+        eq(string.find(asked[1].text, "220m,300m", 1, true) ~= nil, true, asked[1].text)
+        asked[1].yes()
+        eq(#Route.plan.stops, 1) eq(#Route.undo, undos + 1)
+        Route.undoLast() eq(#Route.plan.stops, 2, "one undo")
+        -- Asked and refused (the dialog's No never runs it): the route is as it was.
+        Actions.edit("remove Two", function() return Route.removeStop(Route.plan.stops[2]) end)
+        eq(#asked, 2) eq(#Route.plan.stops, 2)
+        -- Said when what was asked is refused by the order rules.
+        Route.setRule(Route.plan.stops[2], "after", Route.plan.stops[1].id)
+        local refused = Actions.edit("move", function() return Route.moveStop(Route.plan.stops[2], 1) end)
+        eq(refused, false) eq(told[#told], "stopOrderRule")
+        -- A stale answer is refused: the route changed after the question was asked.
+        Actions.edit("remove One", function() return Route.removeStop(Route.plan.stops[1]) end)
+        local last = asked[#asked]
+        Route.setReturn(true)
+        last.yes()
+        eq(told[#told], "previewStale") eq(#Route.plan.stops, 3, "nothing applied over the newer route")
+        Route.clear() Route.resetUndo()
+    end)
+    Ask.confirm, Game.tell, Game.distance, getText = sc, st, sd, sg
+    if not ok then error(why, 0) end
+end)
+
+test("the road menu offers a part of a stretch from two clicks, and the best leg for the road, each shown before it applies", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sc, st, sd, sg, sk = Ask.confirm, Game.tell, Game.distance, getText, Game.known
+    Game.known = function() return true end
+    local asked, told = {}, {}
+    Ask.confirm = function(_, text, fn) asked[#asked + 1] = { text = text, yes = fn } end
+    Game.tell = function(key) told[#told + 1] = key end
+    Game.distance = function(d) return tostring(math.floor(d + 0.5)) .. "m" end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 130, 100, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "Goal", x = 300, y = 90 })
+        local road
+        for _, a in ipairs(Actions.map) do if a.id == "road" then road = a end end
+        local edge = Roads.at(200, 100, 10)
+        local function rows(x, y)
+            local out = {}
+            for _, r in ipairs(road.children({ road = edge, x = x, y = y })) do out[r.id] = r end
+            return out
+        end
+        local first = rows(150, 100)
+        eq(first.partEnd.when and first.partEnd.when(), false, "no end before a start")
+        first.partStart.run()
+        eq(told[#told], "partStarted") eq(Actions.partFrom ~= nil, true)
+        local second = rows(250, 100)
+        eq(second.partEnd.when(), true) eq(second.partEither.when(), true)
+        -- Another stretch's menu does not offer the end of this one's part.
+        local other = {}
+        for _, r in ipairs(road.children({ road = Roads.at(100, 50, 10), x = 100, y = 50 })) do other[r.id] = r end
+        eq(other.partEnd.when(), false)
+        second.partEnd.run()
+        eq(#asked, 1, "a part moves the road, so it is shown first") eq(#Route.plan.vias, 0)
+        asked[1].yes()
+        eq(Route.plan.vias[1].part.x1, 150) eq(Route.plan.vias[1].part.x2, 250) eq(Route.plan.vias[1].heading, "E")
+        eq(Actions.partFrom, nil, "the first point is used up")
+        -- The menu now says it is a part, and the whole-stretch choices are not ticked.
+        local now2 = rows(200, 100)
+        eq(now2.partNow.when(), true) eq(now2.use.checked(), false)
+        -- Best remaining route via the stretch: asks for the question with what was tried.
+        now2.best.children()[1].run()
+        eq(#asked >= 2, true)
+        local text = asked[#asked].text
+        eq(string.find(text, "bestViaAsk(", 1, true) ~= nil, true, text)
+        eq(string.find(text, "bestViaKept", 1, true) ~= nil, true, "the order is kept, said")
+        Route.clear() Route.resetUndo()
+    end)
+    Ask.confirm, Game.tell, Game.distance, getText, Game.known = sc, st, sd, sg, sk
+    if not ok then error(why, 0) end
+end)
+
 -- Fourth review (Claude and GPT) -----------------------------------------------------------
 test("fourth review: the ground floor is a floor; a floor not known is any floor", function()
     town2() px, py = 100, 10

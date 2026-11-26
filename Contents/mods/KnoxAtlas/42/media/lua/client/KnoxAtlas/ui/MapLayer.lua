@@ -550,7 +550,9 @@ function MapLayer.draw(map)
             end
         end
         for _, v in ipairs(Route.plan.vias) do
+            -- A part of a stretch is marked in the middle of the part, not of the stretch.
             local x, y = to(v.key.x, v.key.y)
+            if v.part then x, y = to((v.part.x1 + v.part.x2) / 2, (v.part.y1 + v.part.y2) / 2) end
             if inside(map, x, y, 20) then map:drawTextureScaledAspect(Theme.icon(v.lost and "map_exclamation" or "map_checkmark"), x - 8, y - 8, 16, 16, 1, v.lost and 0.8 or 0.1, v.lost and 0.1 or 0.4, v.lost and 0.1 or 0.9) end
         end
         for _, k in ipairs(Route.plan.avoid) do
