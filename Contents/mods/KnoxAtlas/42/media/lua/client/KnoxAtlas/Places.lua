@@ -136,13 +136,21 @@ function Places.importPlan(rows)
                 if here then plan.already = plan.already + 1 else plan.places[#plan.places + 1] = p end
             end
         elseif t == "route" then
-            local r = type(row.name) == "string" and Places.aRoute(row)
+            local r = type(row.name) == "string" and row.name ~= "" and type(row.stops) == "table" and #row.stops <= 100 and Places.aRoute(row)
+            if r then
+                r.name = string.sub(r.name, 1, LONGEST)
+                for _, stop in ipairs(r.stops) do stop.name = string.sub(stop.name, 1, LONGEST) end
+            end
             if not r then plan.bad = plan.bad + 1
             elseif Places.findRoute(r.name) then plan.already = plan.already + 1
             else plan.routes[#plan.routes + 1] = r end
         elseif t == "collection" then
-            local ok = type(row.name) == "string" and type(row.members) == "table"
-            for _, m in ipairs(ok and row.members or {}) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then ok = false end end
+            local ok = type(row.name) == "string" and row.name ~= "" and type(row.members) == "table" and #row.members <= 2000
+            for _, m in ipairs(ok and row.members or {}) do
+                if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" or (m.title ~= nil and type(m.title) ~= "string") then ok = false
+                else m.key, m.title = string.sub(m.key, 1, LONGEST), m.title and string.sub(m.title, 1, LONGEST) end
+            end
+            if ok then row.name = string.sub(row.name, 1, LONGEST) end
             if not ok then plan.bad = plan.bad + 1
             elseif Places.find(Places.collections, row.name) then plan.already = plan.already + 1
             else plan.collections[#plan.collections + 1] = row end
