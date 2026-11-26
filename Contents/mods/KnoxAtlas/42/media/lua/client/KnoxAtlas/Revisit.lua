@@ -162,7 +162,7 @@ function Revisit.rows()
     return rows
 end
 
-local function num(v) return type(v) == "number" and v == v and v >= 0 and v < 1e12 end
+local function num(v) return require("KnoxAtlas/Util").num(v, 0) end
 -- For Store.load: a row that makes no sense is set aside, not dropped.
 function Revisit.accept(row)
     if row.t == "scope" and type(row.id) == "string" and num(row.n) and num(row.brier) and num(row.base) and type(row.buildings) == "table" and type(row.windows) == "table" then return row end

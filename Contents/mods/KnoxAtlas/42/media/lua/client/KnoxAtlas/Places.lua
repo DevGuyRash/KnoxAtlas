@@ -9,7 +9,7 @@ local LONGEST, TAGS = 200, 12
 local NOTE = LONGEST * 5
 
 -- A number that is a real place on the map.
-local function coordinate(v) return type(v) == "number" and v == v and v >= 0 and v <= 100000 end
+local function coordinate(v) return Util.num(v, 0, 100000) end
 
 Places.icons = { "map_star", "map_house", "map_lock", "map_apple", "map_medcross", "map_gun", "map_hammer", "map_fuel", "map_wrench", "map_book", "map_skull", "map_question", "map_x" }
 Places.colors = { { id = "white", 1, 1, 1 }, { id = "yellow", 1, 0.82, 0.25 }, { id = "green", 0.45, 0.85, 0.45 }, { id = "blue", 0.45, 0.7, 1 }, { id = "red", 1, 0.42, 0.38 } }
@@ -84,27 +84,16 @@ function Places.aRoute(row)
         if stop.z ~= nil and (type(stop.z) ~= "number" or stop.z ~= math.floor(stop.z) or stop.z < -32 or stop.z > 31) then return nil end
         if stop.approach ~= nil and (type(stop.approach) ~= "table" or not coordinate(stop.approach.x) or not coordinate(stop.approach.y)) then return nil end
     end
-    -- Ids are unique, and every rule points at a stop that is there.
-    local ids = {}
-    for _, stop in ipairs(row.stops) do
-        if ids[stop.id] then return nil end
-        ids[stop.id] = true
-    end
-    local byId = {}
-    for _, stop in ipairs(row.stops) do byId[stop.id] = stop end
-    for _, stop in ipairs(row.stops) do
-        if stop.after ~= nil and not ids[stop.after] then return nil end
-        -- Nothing after the way back, and no loop of rules: no order could keep them.
-        if stop.after ~= nil and byId[stop.after].back then return nil end
-        local at, seen = stop.after, {}
-        while at and not seen[at] do
-            if at == stop.id then return nil end
-            seen[at] = true
-            at = byId[at] and byId[at].after
+    -- Unique ids, and rules that point at a stop that is there and could be kept.
+    if not require("KnoxAtlas/Order").valid(row.stops) then return nil end
+    for _, stop in ipairs(row.stops) do if stop.back then stop.locked = true end end
+    for _, v in ipairs(row.vias or {}) do
+        if type(v) == "table" and v.stop ~= nil then
+            local found = false
+            for _, stop in ipairs(row.stops) do if stop.id == v.stop then found = true end end
+            if not found then return nil end
         end
-        if stop.back then stop.locked = true end
     end
-    for _, v in ipairs(row.vias or {}) do if type(v) == "table" and v.stop ~= nil and not ids[v.stop] then return nil end end
     local HEADINGS = { N = true, NE = true, E = true, SE = true, S = true, SW = true, W = true, NW = true }
     if row.prefer ~= nil and type(row.prefer) ~= "table" then return nil end
     for _, v in ipairs(row.vias or {}) do
@@ -169,12 +158,7 @@ end
 
 -- Export and import ------------------------------------------------------------------
 
-local function copy(v)
-    if type(v) ~= "table" then return v end
-    local out = {}
-    for k, inner in pairs(v) do out[k] = copy(inner) end
-    return out
-end
+local copy = Util.copy
 
 -- Everything the player made, as rows to write: { t = "place" | "route" | "collection" |
 -- "folder", ... }. `full` false leaves out notes, tags, folders, places hidden from the
@@ -434,7 +418,7 @@ Places.template = template
 
 -- Each saving of a route under a name is that route; one deleted and saved again under
 -- the same name is another (`rid`), so a trip on the old one is not taken up by it.
-local function newRid() return tostring(getTimestampMs and getTimestampMs() or 0) .. "-" .. tostring(ZombRand and ZombRand(1000000) or math.random(1000000)) end
+local newRid = Util.uid
 
 function Places.saveRoute(name, plan)
     plan = template(plan)
