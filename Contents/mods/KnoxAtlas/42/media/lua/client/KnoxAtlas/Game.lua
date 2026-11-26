@@ -337,6 +337,16 @@ end
 
 -- Every couple of minutes: spread over frames.
 local saving = nil
+-- The drafts file being written in the background, so it can be let go of properly
+-- (its writer closed) when the game saves everything at once or the world starts over.
+local draftsSaving = nil
+local function stopDrafts()
+    if not draftsSaving then return end
+    Work.cancel("draftsSave")
+    draftsSaving.stop()
+    draftsSaving = nil
+    Route.Drafts.dirty = true
+end
 local function saveSoon()
     if not Store.world or not Game.loaded or Work.busy("save") then return end
     local step, result = Memory.saveJob()
@@ -347,11 +357,16 @@ local function saveSoon()
         -- Recent plans, in steps, when they changed: a crash loses at most a couple of minutes.
         if Route.Drafts.dirty and not Work.busy("draftsSave") then
             local dstep, dout = Store.saveJob("drafts", Route.Drafts.rows())
-            Route.Drafts.dirty = false
+            Route.Drafts.dirty, draftsSaving = false, dout
             Work.add("draftsSave", dstep, function()
+                draftsSaving = nil
                 if not dout.ok then Route.Drafts.dirty = true return end
                 if Route.Drafts.fromPrefs then Route.Drafts.fromPrefs = nil end
-            end, function() Route.Drafts.dirty = true end)
+            end, function()
+                draftsSaving = nil
+                dout.stop()
+                Route.Drafts.dirty = true
+            end)
         end
         Log.debug("save", { why = "periodic", cells = result.written })
     end, function()
@@ -373,6 +388,7 @@ function Game.save(why)
     if not Store.world or not Game.loaded then return end
     local began = getTimestampMs()
     stopSaving()
+    stopDrafts()
     local cells = Memory.save()
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
@@ -542,7 +558,8 @@ function Game.startOver()
     Game.save("starting over")
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
     -- Nothing begun in the old history may end in the new one.
-    for _, key in ipairs({ "survey", "tidy", "save", "draftsSave", "select", "search", "route", "pickAll", "packs", "packSave" }) do Work.cancel(key) end
+    stopDrafts()
+    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
     Watch.reset()
