@@ -18,7 +18,9 @@ function Picked.entry(result)
     elseif kind == "route" then e.id = result.route.name
     elseif kind == "building" then e.id = result.building.id
     elseif kind == "container" then e.id = result.record.key
-    elseif kind == "fixture" then e.id = result.room .. "/" .. result.container end
+    elseif kind == "fixture" then e.id = result.room .. "/" .. result.container
+    elseif kind == "search" then e.id = result.search.name
+    elseif kind == "collection" then e.id = result.collection.name end
     e.key = kind .. ":" .. tostring(e.id)
     return e
 end

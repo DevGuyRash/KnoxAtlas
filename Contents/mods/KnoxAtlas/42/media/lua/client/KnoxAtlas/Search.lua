@@ -340,6 +340,12 @@ function Search.job(text, x, y, limit, env)
         if looks("route") then
             for _, route in ipairs(Places.routes) do near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops }) end
         end
+        if looks("search") then
+            for _, saved in ipairs(Places.searches) do near("search", -0.5, saved.name, { title = saved.name, search = saved }) end
+        end
+        if looks("collection") then
+            for _, c in ipairs(Places.collections) do near("collection", -0.5, c.name, { title = c.name, collection = c }, { count = #c.members }) end
+        end
         return true
     end
     if looks("item") then

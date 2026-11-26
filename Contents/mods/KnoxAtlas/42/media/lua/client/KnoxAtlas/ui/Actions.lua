@@ -410,6 +410,63 @@ Actions.world = {
         when = function(ctx) return ctx.building ~= nil, "not a building entrance" end, children = doorChildren },
 }
 
+-- Picked results ----------------------------------------------------------------
+
+-- Puts the picked places on the route, in the order they were picked. Items and kinds of
+-- room are not one place: they are left for the player to choose a place for.
+function Actions.routePicked(replace)
+    local stops, open = {}, 0
+    for _, e in ipairs(Picked.list) do
+        local target = Select.resolve(e)
+        if target then stops[#stops + 1] = target else open = open + 1 end
+    end
+    if #stops == 0 then return false, "nothing picked is a single place" end
+    for i, target in ipairs(stops) do
+        if i == 1 and (replace or not Route.exists()) then Route.goTo(target) else Route.addStop(target, "last") end
+    end
+    if Actions.showTrip then Actions.showTrip() end
+    if open > 0 then Game.tell("pickedOpen", tostring(open)) end
+    return tostring(#stops) .. " stops"
+end
+
+Actions.picked = {
+    { id = "show", icon = "map_eye", label = function() return t("showOnMap") end, run = function() Select.picked() end },
+    { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() return ready(), "index not ready" end, run = function() return Actions.routePicked(true) end },
+    { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() return ready() and Route.exists(), "no route" end, run = function() return Actions.routePicked(false) end },
+    { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
+        local members, query = Picked.copy(), Picked.snapshot and Picked.snapshot.query
+        Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)
+            local function save() Places.saveCollection(name, members, query) end
+            if Places.find(Places.collections, name) then Ask.confirm("collection.replace", t("replaceAsk", name), save) else save() end
+        end)
+        return "asked for a name"
+    end },
+    { id = "compare", label = function() return t("compare") end, when = function()
+        local items = 0
+        for _, e in ipairs(Picked.list) do if e.kind == "item" then items = items + 1 end end
+        return items >= 2, "fewer than two items"
+    end, run = function() Select.compare() end },
+    { id = "clear", label = function() return t("pickedClear") end, run = function()
+        Picked.clear()
+        if Select.current and (Select.current.kind == "picked" or Select.current.kind == "compare") then Select.clear() end
+    end },
+}
+
+-- A saved collection: picks its members again and shows them.
+function Actions.openCollection(collection)
+    Picked.clear()
+    Picked.addAll(collection.members, collection.query and { query = collection.query, total = #collection.members })
+    Select.picked()
+end
+
+-- Saves what is in the search field under a name.
+function Actions.saveSearch(query)
+    Ask.text("search.save", t("saveSearchAsk"), "", function(name)
+        local function save() Places.saveSearch(name, query, KnoxAtlas.activeMods()) end
+        if Places.find(Places.searches, name) then Ask.confirm("search.replace", t("replaceAsk", name), save) else save() end
+    end)
+end
+
 -- Items --------------------------------------------------------------------
 
 local function findJob(ctx)

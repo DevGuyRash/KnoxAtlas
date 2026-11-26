@@ -357,7 +357,16 @@ local function onTick()
     Log.guard("map:expire", Install.expire)
 end
 
-Game.onStartOver = function() Select.clear() end
+Game.onStartOver = function()
+    Select.clear()
+    require("KnoxAtlas/Picked").clear()
+end
+
+-- The picked ones on the map follow the list.
+require("KnoxAtlas/Picked").onChange = function()
+    local sel = Select.current
+    if sel and (sel.kind == "picked" or sel.kind == "compare") then Select.refresh() end
+end
 
 -- A part of the mod that keeps failing rests for a minute; the player is told once.
 Log.onRest = function(name)

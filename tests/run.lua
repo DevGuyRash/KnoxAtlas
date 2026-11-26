@@ -957,6 +957,32 @@ test("ALL_OF finds buildings where each could be, and remembered containers hold
     eq(select(2, Search.run("ALL_OF(nails, zzzz) WITHIN building", 0, 0, 10)), "nothing")
 end)
 
+-- Picking and keeping ------------------------------------------------------------------
+local Picked = require "KnoxAtlas/Picked"
+test("picks survive other searches, and say how many a search hides", function()
+    index() Picked.clear()
+    local hammers = Search.run("hammer", 0, 0, 20)
+    Picked.toggle(Picked.entry(hammers[1])) Picked.toggle(Picked.entry(hammers[2]))
+    eq(Picked.count(), 2)
+    local nails = Search.run("nails", 0, 0, 20)
+    eq(Picked.hiddenBy(nails), 2, "both are hidden by a search for nails") eq(Picked.hiddenBy(hammers), 0)
+    Picked.toggle(Picked.entry(hammers[1])) eq(Picked.count(), 1, "ticking again lets it go")
+    eq(Picked.addAll({ Picked.entry(nails[1]), Picked.entry(hammers[2]) }, { query = "x", total = 2 }), 1, "no doubles")
+    eq(Picked.snapshot.query, "x") Picked.clear() eq(Picked.count(), 0) eq(Picked.snapshot, nil)
+end)
+test("collections and saved searches are kept, found and replaced by name", function()
+    index() files = {} Store.open(1) Places.load() Picked.clear()
+    local rows = Search.run("hammer", 0, 0, 20)
+    for i = 1, 3 do Picked.toggle(Picked.entry(rows[i])) end
+    Places.saveCollection("Tools", Picked.copy(), "hammer") Places.saveSearch("Hammers", "hammer cat:tool", { "A", "B" })
+    Places.saveSearch("Hammers", "hammer", { "A" })
+    Places.load()
+    eq(#Places.collections, 1) eq(#Places.collections[1].members, 3) eq(Places.collections[1].members[1].kind, "item")
+    eq(#Places.searches, 1) eq(Places.searches[1].query, "hammer", "the newer one replaced it")
+    eq(Search.run("tools", 0, 0, 20)[1].kind, "collection") eq(Search.run("kind:search hammers", 0, 0, 20)[1].search.query, "hammer")
+    Places.removeCollection("Tools") Places.removeSearch("Hammers") Places.load() eq(#Places.collections, 0) eq(#Places.searches, 0)
+end)
+
 -- Log ----------------------------------------------------------------------------------
 test("an interaction is logged from intent to outcome with one id", function()
     local lines = {}
