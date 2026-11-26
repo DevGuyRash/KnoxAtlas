@@ -113,7 +113,7 @@ local function memoryJob(x, y)
                         local state = Memory.buildings[id]
                         if state then
                             if state.entered then out.entered = out.entered + 1 end
-                            if state.done or (state.whole and (state.known or 0) > 0 and Memory.looked(state) >= state.known) then out.searched = out.searched + 1 end
+                            if Memory.isSearched(id) then out.searched = out.searched + 1 end
                         end
                     end
                     return false

@@ -7,7 +7,9 @@
 local Store = require "KnoxAtlas/Store"
 local Log = require "KnoxAtlas/Log"
 local Util = require "KnoxAtlas/Util"
-local Memory = { cells = {}, buildings = {}, buildingList = {}, vehicles = {}, dirtyCells = {}, dirty = false, byItem = {}, version = 0, total = 0 }
+local Memory = { cells = {}, buildings = {}, buildingList = {}, vehicles = {}, dirtyCells = {}, dirty = false, byItem = {}, version = 0, total = 0,
+    -- Basements under each building, by id; what the map is, not what was seen, so reset() leaves it.
+    under = {} }
 
 local CELL = 300
 
@@ -218,15 +220,53 @@ end
 -- remembered one by one.
 function Memory.looked(state) return state and (state.seen or 0) + (state.forgotten or 0) or 0 end
 
+-- What is known of a building's containers, and what is left unknown. Besides the count of
+-- the building itself: the basements under it (Memory.under, from World.linker), each
+-- counted or not, and rooms below ground in its own definition that were not loaded when it
+-- was counted (state.below). Returns { known, looked, complete, missing }: `known` and
+-- `looked` are at least these many whenever `complete` is false, and `missing` is how many
+-- below-ground parts were never counted. A basement nobody entered is a part never counted,
+-- not an empty one.
+local function counted(id)
+    local state = Memory.buildings[id]
+    local known, looked = (state and state.known) or 0, Memory.looked(state)
+    local missing = (state and state.below) and 1 or 0
+    for _, under in ipairs(Memory.under[id] or {}) do
+        local bs = Memory.buildings[under]
+        if bs then
+            known, looked = known + (bs.known or 0), looked + Memory.looked(bs)
+        end
+        if not (bs and bs.whole and (bs.known or 0) > 0) then missing = missing + 1 end
+    end
+    return known, looked, missing, state ~= nil and state.whole == true and missing == 0
+end
+
+function Memory.totals(id)
+    local known, looked, missing, complete = counted(id)
+    return { known = known, looked = looked, missing = missing, complete = complete }
+end
+
+-- Every container counted was looked into, and the count is of everything there is.
+local function searched(id)
+    local known, looked, _, complete = counted(id)
+    return complete and known > 0 and looked >= known
+end
+
+-- Done, by the player's word or by the count.
+function Memory.isSearched(id)
+    local state = Memory.buildings[id]
+    return state ~= nil and (state.done == true or searched(id))
+end
+
 -- nil, "entered", "partial", "done" (every container counted has been looked into) or
 -- "marked" (the player said so). A count made while part of the building was not
--- loaded can never make it done.
+-- loaded, or without the basements under it, can never make it done.
 function Memory.progress(b)
     local state = Memory.buildings[b.id]
     if not state then return nil end
     if state.done then return "marked" end
-    if state.whole and state.known and state.known > 0 and Memory.looked(state) >= state.known then return "done" end
-    if Memory.looked(state) > 0 then return "partial" end
+    if searched(b.id) then return "done" end
+    if select(2, counted(b.id)) > 0 then return "partial" end
     return state.entered and "entered" or nil
 end
 
@@ -326,7 +366,7 @@ local function restored(row)
 end
 
 local ACCEPT = {
-    buildings = function(row) return type(row.id) == "string" and row or nil end,
+    buildings = function(row) return type(row.id) == "string" and (row.below == nil or Util.whole(row.below, 0, 1e6)) and row or nil end,
     cells = function(row) return type(row.cell) == "string" and row or nil end,
     vehicles = function(row)
         if type(row.key) ~= "string" or type(row.x) ~= "number" or type(row.y) ~= "number" or (row.cargo ~= nil and type(row.cargo) ~= "table") then return nil end

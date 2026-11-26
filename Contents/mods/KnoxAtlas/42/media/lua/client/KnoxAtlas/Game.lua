@@ -174,6 +174,14 @@ function Game.buildIndex()
     end
     Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end))
     Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end))
+    -- Which building each basement lies under, so a building's totals can say a basement was not counted.
+    Work.add("basements", lazily(function() return World.linker(function(x, y) return getWorld():getMetaGrid():getBuildingAt(x, y) end) end), function()
+        Memory.under = World.under
+        Memory.version = Memory.version + 1
+        local linked = 0
+        for _, list in pairs(World.under) do linked = linked + #list end
+        Log.info("basements", { found = World.basements, linked = linked })
+    end)
     Work.add("loot", lazily(function()
         return Loot.builder({ suburbs = SuburbsDistributions, procedural = ProceduralDistributions and ProceduralDistributions.list, vehicles = VehicleDistributions,
             modifier = function(item)

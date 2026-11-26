@@ -446,6 +446,7 @@
   "UI_KnoxAtlas_roadLost": "%1: this road choice no longer matches the map",
   "UI_KnoxAtlas_roadLostHelp": "It is not being used. Right-click to forget it.",
   "UI_KnoxAtlas_searchedOfKnown": "%1 of at least %2 containers searched",
+  "UI_KnoxAtlas_searchedOfBelow": "%1 of at least %2 containers searched; a basement was never loaded to be counted",
   "UI_KnoxAtlas_stopSkipped": "Skipped",
   "UI_KnoxAtlas_whyNoRoad": "straight line: no road nearby",
   "UI_KnoxAtlas_whyNoWay": "straight line: no connected road",

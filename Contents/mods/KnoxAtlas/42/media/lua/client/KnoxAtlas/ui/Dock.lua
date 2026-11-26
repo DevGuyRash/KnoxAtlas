@@ -260,7 +260,7 @@ local function targetView(sel)
         local b = target.ref
         local state = Memory.building(b.id)
         local progress = Memory.progress(b)
-        if progress then sub = sub .. "  -  " .. ((state.known or 0) > 0 and not state.done and Actions.searchedText(state) or t("progress_" .. progress)) end
+        if progress then sub = sub .. "  -  " .. ((state.known or 0) > 0 and not state.done and Actions.searchedText(b.id) or t("progress_" .. progress)) end
         buildingRows(b, rows, sel)
         -- The rule is per container; show the most hopeful one.
         for _, record in ipairs(Memory.inBuilding(b)) do

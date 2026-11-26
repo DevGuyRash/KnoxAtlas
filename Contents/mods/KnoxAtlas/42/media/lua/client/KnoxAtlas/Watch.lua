@@ -95,6 +95,9 @@ function Watch.survey(square, done)
     local rooms, r, known, present, looked = def:getRooms(), 0, 0, {}, {}
     -- Only a count of every room, with all of it loaded from start to end, is the whole.
     local whole = def:isFullyStreamedIn() == true
+    -- Rooms below ground that were not loaded: a basement is the likeliest part of a building
+    -- never to have been loaded, and it is said so rather than counted as empty.
+    local below = 0
     local squares, q = nil, 0
     Work.add("survey", function()
         if squares then
@@ -122,11 +125,15 @@ function Watch.survey(square, done)
             return false
         end
         if r >= rooms:size() then return true end
-        local room = rooms:get(r):getIsoRoom()
+        local def2 = rooms:get(r)
+        local room = def2:getIsoRoom()
         r = r + 1
         -- IsoRoom.containers stays empty for loaded rooms, so look at the squares.
         if room then squares, q = room:getSquares(), 0 end
-        if not room or squares:size() == 0 then whole = false end
+        if not room or squares:size() == 0 then
+            whole = false
+            if def2:getZ() < 0 then below = below + 1 end
+        end
         return false
     end, function()
         local state = Memory.building(b.id)
@@ -135,6 +142,7 @@ function Watch.survey(square, done)
         if loaded or known > ((state and state.known) or 0) then
             state = Memory.markBuilding(b.id, "known", known)
             Memory.markBuilding(b.id, "whole", loaded or nil)
+            Memory.markBuilding(b.id, "below", (not loaded and below > 0) and below or nil)
         end
         local gone = 0
         if loaded then

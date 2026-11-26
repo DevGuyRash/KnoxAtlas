@@ -787,10 +787,13 @@ local function changeText(record)
 end
 Actions.changeText = changeText
 
--- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count.
-function Actions.searchedText(state)
-    local seen, known = tostring(Memory.looked(state)), tostring((state and state.known) or 0)
-    if state and state.whole then return t("searchedOf", seen, known) end
+-- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
+-- and with a note when a basement was never counted.
+function Actions.searchedText(id)
+    local total = Memory.totals(id)
+    local seen, known = tostring(total.looked), tostring(total.known)
+    if total.complete then return t("searchedOf", seen, known) end
+    if total.missing > 0 then return t("searchedOfBelow", seen, known) end
     return t("searchedOfKnown", seen, known)
 end
 
@@ -833,7 +836,7 @@ local function doorChildren(ctx)
     local b = ctx.building
     local state = Memory.building(b.id)
     return {
-        { id = "status", info = true, label = function() return Actions.searchedText(state) end,
+        { id = "status", info = true, label = function() return Actions.searchedText(b.id) end,
             when = function() return state ~= nil and (state.known or 0) > 0, "nothing counted yet" end },
         { id = "done", label = t("markDone"), when = function() return not (state and state.done), "already marked" end, run = function() Memory.markBuilding(b.id, "done", true) end },
         { id = "undone", label = t("markNotDone"), when = function() return state ~= nil and state.done == true, "not marked" end, run = function() Memory.markBuilding(b.id, "done", nil) end },

@@ -1049,6 +1049,61 @@ test("a new history that cannot be recorded is not begun", function()
     isClient = function() return false end Store.readOnly = false
 end)
 
+-- Basements: BuildingDef.isBasement() is "the first room is below ground" and a basement is a building of its
+-- own placed under another (javap -c zombie.basements.Basements.createBasementBuildingDefs) ----------------------
+local function list(rows) return { size = function() return #rows end, get = function(_, i) return rows[i + 1] end } end
+local function defAt(x, y, z, ...)
+    local rooms = {}
+    for _, n in ipairs({ ... }) do rooms[#rooms + 1] = { getName = function() return n end, getZ = function() return z end } end
+    return { getRooms = function() return list(rooms) end, getX = function() return x end, getY = function() return y end, getX2 = function() return x + 10 end, getY2 = function() return y + 10 end }
+end
+test("a building's totals stay 'at least' until the basement under it was counted too", function()
+    Memory.reset()
+    Memory.under = { b1 = { "b1x" } }
+    Memory.markBuilding("b1", "known", 3) Memory.markBuilding("b1", "whole", true)
+    for i = 1, 3 do Memory.observe(seen({ Axe = i }, 1, { key = "k" .. i }), true) end
+    local b = { id = "b1" }
+    local total = Memory.totals("b1")
+    eq(total.complete, false, "the whole building was counted, its basement never")
+    eq(total.missing, 1) eq(total.known, 3) eq(total.looked, 3)
+    eq(Memory.progress(b), "partial", "all three looked into is not done while a basement is unknown")
+    eq(Memory.isSearched("b1"), false)
+    -- The basement is entered and counted with part of it not loaded: still not whole.
+    Memory.markBuilding("b1x", "entered", 2) Memory.markBuilding("b1x", "known", 2)
+    eq(Memory.totals("b1").missing, 1, "a basement counted part-loaded is still not counted") eq(Memory.totals("b1").known, 5, "but what was counted adds up, as at least")
+    Memory.markBuilding("b1x", "whole", true)
+    total = Memory.totals("b1")
+    eq(total.complete, true) eq(total.known, 5) eq(total.looked, 3, "none of the two in the basement looked into")
+    eq(Memory.progress(b), "partial")
+    Memory.observe(seen({ Axe = 1 }, 1, { key = "u1", building = "b1x" }), true) Memory.observe(seen({ Axe = 1 }, 1, { key = "u2", building = "b1x" }), true)
+    eq(Memory.progress(b), "done") eq(Memory.isSearched("b1"), true) eq(Memory.totals("b1").looked, 5)
+    Memory.markBuilding("b1", "below", 1)
+    eq(Memory.totals("b1").complete, false, "rooms below ground in its own definition that were not loaded") eq(Memory.progress(b), "partial")
+    Memory.markBuilding("b1", "below", nil)
+    eq(Memory.progress(b), "done")
+    Memory.markBuilding("b1", "done", true) eq(Memory.progress(b), "marked", "the player's word needs no count")
+    Memory.under = {}
+    Memory.reset()
+end)
+test("basements are found as buildings with their first room below ground and linked to the building above them", function()
+    local step = World.builder(list({ defAt(0, 0, 0, "bedroom", "kitchen"), defAt(2, 2, -1, "basement"), defAt(500, 500, -1, "basement"), defAt(100, 0, 0, "grocery") }))
+    while not step() do end
+    eq(World.basements, 2) eq(World.roomTotal, 5)
+    local above = World.buildings[1]
+    local function at(x, y)
+        -- IsoMetaGrid.getBuildingAt(x, y) looks at ground level: only the buildings above ground.
+        for _, b in ipairs(World.buildings) do
+            if not b.basement and x >= b.x and x <= b.x2 and y >= b.y and y <= b.y2 then return { getX = function() return b.x end, getY = function() return b.y end, getX2 = function() return b.x2 end, getY2 = function() return b.y2 end } end
+        end
+        return nil
+    end
+    local link = World.linker(at)
+    while not link() do end
+    eq(#World.under[above.id], 1) eq(World.under[above.id][1], World.buildings[2].id) eq(World.buildings[2].over, above.id)
+    eq(World.buildings[3].over, nil, "a basement with nothing above any of its points stays unlinked: not known")
+    eq(World.under[World.buildings[4].id], nil, "a building with no basement has none listed")
+end)
+
 -- Work -------------------------------------------------------------------------------
 local Work = require "KnoxAtlas/Work"
 test("a job that replaces or cancels itself is neither finished nor run on", function()
