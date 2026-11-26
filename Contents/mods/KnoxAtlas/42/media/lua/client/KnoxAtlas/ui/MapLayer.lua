@@ -31,11 +31,49 @@ local function projector(map)
     local px, py = cx - 400, cy + 300
     local ex, ey = x0 - 400 * ax + 300 * bx, y0 - 400 * ay + 300 * by
     if math.abs(ex - api:worldToUIX(px, py)) + math.abs(ey - api:worldToUIY(px, py)) > 1.5 then
-        return function(x, y) return api:worldToUIX(x, y), api:worldToUIY(x, y) end
+        return function(x, y) return api:worldToUIX(x, y), api:worldToUIY(x, y) end, nil
     end
+    -- Also a key for the view: the same key, the same place on screen for every point.
+    local key = string.format("%.3f,%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.6f", cx, cy, x0, y0, ax, ay, bx, by)
     return function(x, y)
         local dx, dy = x - cx, y - cy
         return x0 + dx * ax + dy * bx, y0 + dx * ay + dy * by
+    end, key
+end
+
+-- The route's drawing calls, kept while they are drawn so a frame with the same view and
+-- route can draw them again without working them out (a flat list, ten values a call).
+-- They go to the panel's Java object straight away, as ISUIElement:drawLine and drawRect
+-- do after their checks (vanilla ISUIElement.lua): with hundreds of dashes a frame, the
+-- two Lua calls before each one cost more than drawing it.
+local REC, RECN = nil, 0
+local function drawLineKept(map, x1, y1, x2, y2, width, a, r, g, b)
+    local jo = map.javaObject
+    if jo then jo:DrawLine(nil, x1, y1, x2, y2, width, r, g, b, a) end
+    if REC then
+        REC[RECN + 1], REC[RECN + 2], REC[RECN + 3], REC[RECN + 4], REC[RECN + 5] = 1, x1, y1, x2, y2
+        REC[RECN + 6], REC[RECN + 7], REC[RECN + 8], REC[RECN + 9], REC[RECN + 10] = width, a, r, g, b
+        RECN = RECN + 10
+    end
+end
+local function drawRectKept(map, x, y, w, h, a, r, g, b)
+    local jo = map.javaObject
+    if jo and not map.isCollapsed then jo:DrawTextureScaledColor(nil, x, y, w, h, r, g, b, a) end
+    if REC then
+        REC[RECN + 1], REC[RECN + 2], REC[RECN + 3], REC[RECN + 4], REC[RECN + 5] = 2, x, y, w, h
+        REC[RECN + 6], REC[RECN + 7], REC[RECN + 8], REC[RECN + 9], REC[RECN + 10] = a, r, g, b, 0
+        RECN = RECN + 10
+    end
+end
+local function replay(map, list, n)
+    local jo = map.javaObject
+    if not jo or map.isCollapsed then return end
+    for i = 1, n, 10 do
+        if list[i] == 1 then
+            jo:DrawLine(nil, list[i + 1], list[i + 2], list[i + 3], list[i + 4], list[i + 5], list[i + 7], list[i + 8], list[i + 9], list[i + 6])
+        else
+            jo:DrawTextureScaledColor(nil, list[i + 1], list[i + 2], list[i + 3], list[i + 4], list[i + 6], list[i + 7], list[i + 8], list[i + 5])
+        end
     end
 end
 
@@ -63,7 +101,7 @@ local function line(map, x1, y1, x2, y2, width, c, a)
         end
         x1, y1, x2, y2 = x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy
     end
-    map:drawLine(nil, x1, y1, x2, y2, width, a, c[1], c[2], c[3])
+    drawLineKept(map, x1, y1, x2, y2, width, a, c[1], c[2], c[3])
 end
 
 -- Points that stray less than `tolerance` from the line are left out. Works along the
@@ -179,7 +217,7 @@ local function polyline(map, to, stretch, scale, wide, narrow, dark, c)
             if i > 1 then line(map, SX[i - 1], SY[i - 1], x, y, width, colour, 1) end
             -- Fills the notch thick lines leave at a bend, where it can be seen.
             if scale > 1 and i < n and x > 4 and y > 4 and x < w - 4 and y < h - 4 then
-                map:drawRect(x - width / 2 + 0.5, y - width / 2 + 0.5, width - 1, width - 1, 1, colour[1], colour[2], colour[3])
+                drawRectKept(map, x - width / 2 + 0.5, y - width / 2 + 0.5, width - 1, width - 1, 1, colour[1], colour[2], colour[3])
             end
         end
     end
@@ -198,8 +236,21 @@ local function dashed(map, to, x1, y1, x2, y2, c)
     -- Only the dashes that can be on screen.
     local w, h = map.width, map.height
     if (ax < 0 and bx < 0) or (ay < 0 and by < 0) or (ax > w and bx > w) or (ay > h and by > h) then return end
-    -- How much of it is on screen, for the next frame's spacing (at most the screen across).
-    map.kaDashed = (map.kaDashed or 0) + math.min(d, w + h)
+    -- How much of it is on screen, for the next frame's spacing: the part inside the panel
+    -- (cut at its edges as line() does); a line that only passes by counts for nothing.
+    local t0, t1, dx, dy = 0, 1, bx - ax, by - ay
+    for side = 1, 4 do
+        local p = side == 1 and -dx or side == 2 and dx or side == 3 and -dy or dy
+        local q = side == 1 and ax or side == 2 and w - ax or side == 3 and ay or h - ay
+        if p == 0 then
+            if q < 0 then return end
+        else
+            local r = q / p
+            if p < 0 then if r > t0 then t0 = r end else if r < t1 then t1 = r end end
+        end
+    end
+    if t1 <= t0 then return end
+    map.kaDashed = (map.kaDashed or 0) + d * (t1 - t0)
     local period = math.max(14, (map.kaDashedBefore or 0) / DASHES)
     local n = math.floor(d / period) + 1
     local first, last = 0, n - 1
@@ -220,7 +271,7 @@ local function dashed(map, to, x1, y1, x2, y2, c)
     for i = first, last do
         local x2, y2 = x1 + ex, y1 + ey
         if x1 >= 0 and x1 <= w and y1 >= 0 and y1 <= h and x2 >= 0 and x2 <= w and y2 >= 0 and y2 <= h then
-            map:drawLine(nil, x1, y1, x2, y2, 3, 0.9, r, g, b)
+            drawLineKept(map, x1, y1, x2, y2, 3, 0.9, r, g, b)
         else
             line(map, x1, y1, x2, y2, 3, c, 0.9)
         end
@@ -231,8 +282,17 @@ end
 local DARK = { 0.03, 0.05, 0.1 }
 
 local LATER = { 0.35, 0.5, 0.75 }
-local function drawRoute(map, to, scale, mini)
+local function drawRoute(map, to, scale, mini, view)
     local x, y = Game.position()
+    -- The same view, route, position and second as a frame before: its calls again. Once a
+    -- second they are worked out afresh (undiscovered stretches, settings, colours).
+    local key = view and table.concat({ view, Route.version, Route.legSerial or 0, #Route.legs, math.floor(x), math.floor(y),
+        math.floor(getTimestampMs() / 1000), map.width, map.height, scale }, "|")
+    if key and map.kaRouteKey == key then
+        replay(map, map.kaRouteCalls, map.kaRouteN)
+        return
+    end
+    REC, RECN = {}, 0
     rebuilt = false
     map.kaDashedBefore, map.kaDashed = map.kaDashed or 0, 0
     for i = #Route.legs, 1, -1 do
@@ -251,6 +311,8 @@ local function drawRoute(map, to, scale, mini)
             if leg.endGap > 3 then dashed(map, to, leg.pts[n - 1], leg.pts[n], leg.stop.x, leg.stop.y, c) end
         end
     end
+    map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
+    REC, RECN = nil, 0
 end
 
 -- A square pin with a symbol. Returns its rectangle when it is on screen.
@@ -329,7 +391,7 @@ function MapLayer.draw(map)
     local hits = {}
     MapLayer.hits = hits
     local scale = map.mapAPI:getWorldScale()
-    local to = projector(map)
+    local to, view = projector(map)
     local function hit(rect, target) if rect then rect.target = target hits[#hits + 1] = rect end end
     local labels = Options.get("labels")
 
@@ -338,7 +400,7 @@ function MapLayer.draw(map)
         if scale > 0.6 then drawBuildings(map, to) end
     end
 
-    if #Route.legs > 0 then drawRoute(map, to, scale, false) end
+    if #Route.legs > 0 then drawRoute(map, to, scale, false, view) end
 
     -- Pins that would overlap are merged into one with a count.
     local groups, order = {}, {}
@@ -415,8 +477,8 @@ end
 function MapLayer.drawMini(map)
     if not Options.get("minimap") then return end
     if #Route.legs == 0 and #Select.pins == 0 then return end
-    local to = projector(map)
-    if #Route.legs > 0 then drawRoute(map, to, map.mapAPI:getWorldScale(), true) end
+    local to, view = projector(map)
+    if #Route.legs > 0 then drawRoute(map, to, map.mapAPI:getWorldScale(), true, view) end
     local function dot(x, y, icon, c)
         local ux, uy = to(x, y)
         if ux > 8 and uy > 8 and ux < map.width - 8 and uy < map.height - 8 then pin(map, ux, uy, icon, c, 14) end

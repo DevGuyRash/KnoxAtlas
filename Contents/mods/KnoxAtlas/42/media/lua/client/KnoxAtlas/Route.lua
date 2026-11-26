@@ -228,6 +228,8 @@ function Route.calculate(reason, scope)
         end
     end
     measure()
+    -- The legs on show changed (some only for now): drawings of the old ones are stale.
+    Route.legSerial = (Route.legSerial or 0) + 1
     local kept = #Route.legs - #todo
     local i, step, out = 1, nil, nil
     local function advance()
@@ -280,12 +282,26 @@ Route.orderProblem, Route.wouldCycle, Route.repairOrder = Order.problem, Order.w
 -- While a change is tried out on a copy for a preview, nothing is remembered or worked out.
 local quiet = false
 
+-- A draft restore is one undo step for the plan and one for the list of recent plans:
+-- `Route.draftStep` remembers which undo entry it was (by its place in the stack), the
+-- draft taken out and the copy of the plan it replaced that went in.
+Route.draftStep, Route.draftRedo = nil, nil
 local function remember()
     if quiet then return end
     Route.undo[#Route.undo + 1] = Route.plan and copy(Route.plan) or false
-    if #Route.undo > 20 then table.remove(Route.undo, 1) end
+    if #Route.undo > 20 then
+        table.remove(Route.undo, 1)
+        if Route.draftStep then
+            Route.draftStep.at = Route.draftStep.at - 1
+            if Route.draftStep.at < 1 then Route.draftStep = nil end
+        end
+    end
     -- A new change is a new branch: what was undone cannot be redone onto it.
-    Route.redo = {}
+    Route.redo, Route.draftRedo = {}, nil
+end
+
+local function withoutDraft(d)
+    for i, x in ipairs(Route.drafts) do if x == d then table.remove(Route.drafts, i) return end end
 end
 
 local function changed(reason)
@@ -302,7 +318,8 @@ end
 -- stops reached since stay reached (and roads driven, driven).
 local function keepProgress(restored, live)
     -- Only within one trip: another route's stop 1 is not this one's.
-    if not restored or not live or restored.trip == nil or restored.trip ~= live.trip then return end
+    if not restored or not live or restored.trip == nil or restored.trip ~= live.trip then return false end
+    local changedAny = false
     -- The name it is saved under now, if it was renamed since.
     restored.name, restored.from = live.name, live.from
     local reached, passed = {}, {}
@@ -310,14 +327,27 @@ local function keepProgress(restored, live)
     for _, v in ipairs(live.vias or {}) do if v.passed then passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] = true end end
     for _, s in ipairs(restored.stops) do
         local r = reached[s.id]
-        if r and not s.done then s.done, s.skipped, s.withoutRoad = true, r.skipped, r.withoutRoad end
+        if r and not s.done then s.done, s.skipped, s.withoutRoad, changedAny = true, r.skipped, r.withoutRoad, true end
     end
-    for _, v in ipairs(restored.vias or {}) do if passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] then v.passed = true end end
+    for _, v in ipairs(restored.vias or {}) do
+        if passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] and not v.passed then v.passed, changedAny = true, true end
+    end
+    return changedAny
 end
 
 function Route.undoLast()
+    local at = #Route.undo
     local last = table.remove(Route.undo)
     if last == nil then return false end
+    -- Undoing a draft restore puts the draft back among the recent plans.
+    local step = Route.draftStep
+    if step and step.at == at then
+        if step.kept then withoutDraft(step.kept) end
+        table.insert(Route.drafts, 1, step.draft)
+        while #Route.drafts > Route.DRAFTS do table.remove(Route.drafts) end
+        Route.Drafts.dirty = true
+        Route.draftStep, Route.draftRedo = nil, { draft = step.draft, kept = step.kept, at = #Route.redo + 1 }
+    end
     Route.redo[#Route.redo + 1] = Route.plan and copy(Route.plan) or false
     keepProgress(last, Route.plan)
     Route.plan = last or nil
@@ -326,8 +356,17 @@ function Route.undoLast()
 end
 
 function Route.redoLast()
+    local at = #Route.redo
     local nextPlan = table.remove(Route.redo)
     if nextPlan == nil then return false end
+    local step = Route.draftRedo
+    if step and step.at == at then
+        withoutDraft(step.draft)
+        if step.kept then table.insert(Route.drafts, 1, step.kept) end
+        while #Route.drafts > Route.DRAFTS do table.remove(Route.drafts) end
+        Route.Drafts.dirty = true
+        Route.draftRedo, Route.draftStep = nil, { draft = step.draft, kept = step.kept, at = #Route.undo + 1 }
+    end
     Route.undo[#Route.undo + 1] = Route.plan and copy(Route.plan) or false
     keepProgress(nextPlan, Route.plan)
     Route.plan = nextPlan or nil
@@ -417,7 +456,8 @@ function Route.preview(change, done, serial)
         if reuse then
             local l = {}
             for k, v in pairs(reuse) do l[k] = v end
-            l.stop = input.stop
+            -- The copy's own stop and road choices, so ticking a road off marks the plan's.
+            l.stop, l.vias = input.stop, input.choices
             p.legs[i], i = l, i + 1
             return false
         end
@@ -467,7 +507,7 @@ function Route.apply(p)
     -- Following or paused is as it is now, not as it was when the preview began; and
     -- stops reached and roads driven while it was worked out stay so.
     p.plan.active = Route.plan and Route.plan.active or false
-    if Route.plan then keepProgress(p.plan, Route.plan) end
+    local progressed = Route.plan and keepProgress(p.plan, Route.plan)
     Route.plan = p.plan
     Route.dirty = true
     Route.version = Route.version + 1
@@ -475,8 +515,10 @@ function Route.apply(p)
     Route.legSerial = (Route.legSerial or 0) + 1
     for _, l in ipairs(Route.legs) do l.waiting, l.pending = nil, nil end
     Route.length = p.length
-    Log.step("route preview applied", { length = Util.round(p.length), revision = Route.version })
+    Log.step("route preview applied", { length = Util.round(p.length), revision = Route.version, progressed = progressed or nil })
     if Route.onChange then Route.onChange("preview applied") end
+    -- Reached or driven while the preview was worked out: its legs were for the way before.
+    if progressed then Route.calculate("progress while previewing") end
     return true
 end
 
@@ -1243,17 +1285,22 @@ function Route.keepDraft(plan, why)
     Route.Drafts.dirty = true
 end
 
--- A draft back as the plan, as it was (reached stops stay reached); the plan it replaces
--- becomes a draft in turn. The draft stays in the list too, so undoing the restore (or
--- changing the plan) never loses it; let go again unchanged, it is kept once.
+-- A draft back as the plan, as it was (reached stops stay reached): it leaves the list,
+-- and the plan it replaces goes in. Undo takes both back (Route.draftStep).
 function Route.restoreDraft(i)
     local d = Route.drafts[i]
     if not d then return false end
+    table.remove(Route.drafts, i)
     Route.Drafts.dirty = true
     -- Progress on a saved route's trip is kept for taking up again, as when loading another.
     if Route.onLeave then Route.onLeave(Route.plan) end
-    if Route.plan then Route.keepDraft(Route.plan, "replaced") end
+    local kept = nil
+    if Route.plan then
+        Route.keepDraft(Route.plan, "replaced")
+        kept = Route.drafts[1]
+    end
     remember()
+    Route.draftStep = { draft = d, kept = kept, at = #Route.undo }
     Route.plan = copy(d)
     Route.plan.draftWhy, Route.plan.active = nil, false
     Route.plan.vias, Route.plan.avoid, Route.plan.prefer = Route.plan.vias or {}, Route.plan.avoid or {}, Route.plan.prefer or {}

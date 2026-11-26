@@ -2510,13 +2510,18 @@ end)
 
 test("noticed: a whole query in brackets keeps its kind and filters for menus and search", function()
     local q = Query.parse("(kind:item axe)")
-    eq(table.concat(Query.kinds(q), ","), "item", "the search still looks at items only")
+    eq(#Query.kinds(q), 1) eq(table.concat(Query.kinds(q)[1], ","), "item", "the search still looks at items only")
     eq(Query.hasFilter(q, "kind", "item"), true, "and the menu shows it ticked")
     eq(Query.print(Query.toggle(q, "kind", "place")), "(kind:item,place axe)", "another kind widens it where it is")
     eq(Query.print(Query.toggle(q, "kind", "item")), "(axe)", "clicking it again takes it out of the group")
-    eq(table.concat(Query.kinds(Query.parse("kind:item (kind:item,place axe)")), ","), "item", "both must hold: only items")
-    eq(#Query.kinds(Query.parse("kind:item kind:place")), 0, "no kind is both")
+    eq(#Query.kinds(Query.parse("kind:item (kind:item,place axe)")), 2, "both conditions must hold")
     eq(Query.kinds(Query.parse("kind:item | axe")), nil, "an either does not restrict the kind")
+    -- Through a real search: values match as parts of the kind, as when a result is judged.
+    index()
+    local found = titles("(kind:item kind:it) hammer")
+    eq(found[1], "Hammer", "kind:it is items too")
+    eq(#titles("(kind:item hammer)"), #titles("kind:item hammer"), "brackets around the whole change nothing")
+    eq(#titles("kind:item kind:place hammer"), 0, "nothing is both an item and a place")
     eq(Query.hasFilter(Query.parse("NOT (kind:item axe)"), "kind", "item"), false, "left out is not asked for")
 end)
 test("noticed: undoing a restored draft keeps the draft; applying a preview keeps roads driven meanwhile", function()
@@ -2546,6 +2551,72 @@ test("noticed: undoing a restored draft keeps the draft; applying a preview keep
     Route.env.background = nil
     eq(type(got), "table") eq(Route.apply(got), true)
     eq(Route.plan.vias[1].passed, true, "driven before the preview was applied")
+    Route.clear() Route.drafts = {}
+end)
+
+test("noticed, review: a preview's reused legs tick off the plan's roads; the oldest draft restored survives an undo; off-screen lines do not thin the dashes", function()
+    town2() px, py = 100, 10 now = 0
+    Route.clear() Route.drafts = {}
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.calculate("test")
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    local got
+    Route.preview(function() return Route.addStop({ name = "Later", x = 10, y = 100 }, "last") end, function(p) got = p end)
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(Route.apply(got), true)
+    local leg = Route.legs[1]
+    eq(leg.vias and leg.vias[1], Route.plan.vias[1], "the reused leg's road is the plan's own")
+    -- Five drafts and a plan of its own: the fifth restored, then undone, is still a draft.
+    Route.clear() Route.drafts = {}
+    for k = 1, 6 do Route.goTo({ name = "P" .. k, x = k * 10, y = 100 }) end
+    eq(#Route.drafts, 5) eq(Route.drafts[5].stops[1].name, "P1")
+    Route.restoreDraft(5)
+    eq(Route.plan.stops[1].name, "P1")
+    Route.undoLast()
+    local kept = false
+    for _, d in ipairs(Route.drafts) do if d.stops[1].name == "P1" then kept = true end end
+    eq(kept, true, "P1 is still a recent plan")
+    Route.clear() Route.drafts = {}
+end)
+
+test("noticed, second review: restoring a draft loses none, undo and redo move it back and forth; a road driven after a preview is applied is ticked off", function()
+    town2() px, py = 0, 100
+    Route.clear() Route.drafts = {}
+    for k = 1, 6 do Route.goTo({ name = "P" .. k, x = k * 10, y = 100 }) end
+    local function names()
+        local out = {}
+        for i, d in ipairs(Route.drafts) do out[i] = d.stops[1].name end
+        return table.concat(out, ",")
+    end
+    eq(names(), "P5,P4,P3,P2,P1")
+    local at
+    for i, d in ipairs(Route.drafts) do if d.stops[1].name == "P3" then at = i end end
+    Route.restoreDraft(at)
+    eq(Route.plan.stops[1].name, "P3") eq(names(), "P6,P5,P4,P2,P1", "none lost, and the plan on show is not listed")
+    Route.undoLast()
+    eq(Route.plan.stops[1].name, "P6") eq(names(), "P3,P5,P4,P2,P1")
+    Route.redoLast()
+    eq(Route.plan.stops[1].name, "P3") eq(names(), "P6,P5,P4,P2,P1")
+    -- Drive the chosen road after a detour preview was applied.
+    Route.clear() Route.drafts = {}
+    px, py = 100, 10 now = 0
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.start() Route.calculate("test")
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    local got
+    Route.preview(function() return Route.addStop({ name = "Later", x = 10, y = 100 }, "last") end, function(p) got = p end)
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(Route.apply(got), true)
+    for _, p in ipairs({ { 100, 60 }, { 100, 99 }, { 200, 100 }, { 298, 100 }, { 300, 90 }, { 300, 12 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py, 0) end
+    eq(stopNamed("Goal").done, true) eq(Route.plan.vias[1].passed, true) eq(stopNamed("Goal").withoutRoad, nil)
     Route.clear() Route.drafts = {}
 end)
 

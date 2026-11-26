@@ -706,21 +706,16 @@ Query.NA = NA
 
 -- The kinds a tree can match at all, when it says so at its top (kind:item hammer); nil
 -- when anything might.
--- The kinds a query can find, from the kind conditions that must hold (at the top or in
--- a group); several of them leave only the kinds every one names. nil: any kind.
+-- The kind conditions that must hold (at the top or in a group), each as its list of
+-- values: a kind can be found only if every list has a value it contains (values match
+-- as parts of the name, as Query.eval does: kind:it is items). nil: any kind.
 function Query.kinds(tree)
     local out = nil
     for _, node in ipairs(mustHave(tree, "kind")) do
-        if not out then
-            out = {}
-            for _, v in ipairs(node.values) do out[#out + 1] = v end
-        else
-            local keep = {}
-            for _, v in ipairs(out) do
-                for _, w in ipairs(node.values) do if v == w then keep[#keep + 1] = v break end end
-            end
-            out = keep
-        end
+        out = out or {}
+        local values = {}
+        for _, v in ipairs(node.values) do values[#values + 1] = v end
+        out[#out + 1] = values
     end
     return out
 end
