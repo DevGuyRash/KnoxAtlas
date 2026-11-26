@@ -143,7 +143,14 @@ function Places.load()
     end) or {}
     Places.progress = {}
     for _, row in ipairs(Store.load("trips", function(row) return type(row.name) == "string" and type(row.done) == "table" and type(row.skipped) == "table" and row or nil end) or {}) do
-        Places.progress[row.name] = { done = row.done, skipped = row.skipped, passed = type(row.passed) == "table" and row.passed or nil }
+        local passed = nil
+        if type(row.passed) == "table" then
+            passed = {}
+            for _, p in ipairs(row.passed) do
+                if type(p) == "table" and type(p.stop) == "number" and type(p.x) == "number" and type(p.y) == "number" then passed[#passed + 1] = p end
+            end
+        end
+        Places.progress[row.name] = { done = row.done, skipped = row.skipped, passed = passed }
     end
     Places.searches = Store.load("searches", function(row) return type(row.name) == "string" and type(row.query) == "string" and row or nil end) or {}
     Places.hiddenFolders = {}

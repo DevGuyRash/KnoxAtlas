@@ -69,6 +69,9 @@ local function faults()
     return n
 end
 
+-- Every journey starts from no route, so one journey's end is not the next one's start.
+Route.clear()
+Route.undo, Route.redo = {}, {}
 local done, before = {}, faults()
 for i = 1, steps do
     local a = actions[rand(#actions)]

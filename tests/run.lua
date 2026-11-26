@@ -1932,5 +1932,17 @@ test("explore seed 7: the way back stays last when it was reached and the order 
     eq(Route.plan.stops[#Route.plan.stops].back, true)
 end)
 
+test("explore seed 3: a saved route whose order held only because a stop was reached is put right on load", function()
+    files = {} Store.open(1) Places.load()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 }) Route.addStop({ name = "B", x = 200, y = 100 }, "last")
+    Route.setRule(stopNamed("B"), "after", stopNamed("A").id)
+    Route.setDone(stopNamed("A"), true) Route.moveStop(stopNamed("B"), 1)
+    eq(names(), "B,A", "allowed while A is reached")
+    Places.saveRoute("Loop", Route.export())
+    Route.load(Places.findRoute("Loop"))
+    eq(Route.orderProblem(Route.plan.stops), nil, "the rule holds on the new trip") eq(names(), "A,B") eq(Route.lastRepair, 1)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
