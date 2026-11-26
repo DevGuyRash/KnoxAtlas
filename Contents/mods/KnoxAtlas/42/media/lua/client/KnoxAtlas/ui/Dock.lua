@@ -388,7 +388,7 @@ local function memoryView(sel)
     if #m.nearest > 0 then
         rows[#rows + 1] = { header = true, title = t("memoryNearest") }
         for _, row in ipairs(m.nearest) do add(row) end
-    else rows[#rows + 1] = { title = t("memoryNothing") } end
+    else for _, line in ipairs(Theme.wrap(t("memoryNothing"), 360)) do rows[#rows + 1] = { title = line } end end
     return { title = t("memory"), sub = t("memorySummary", tostring(m.containers), tostring(m.entered), tostring(m.searched)), rows = rows, icon = "map_eye" }
 end
 
