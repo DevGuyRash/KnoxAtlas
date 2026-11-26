@@ -227,7 +227,9 @@ Game.KEPT = {
         after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("journal")) end },
     { name = "revisit", module = require "KnoxAtlas/Revisit" },
     { name = "travel", module = require "KnoxAtlas/Travel" },
+    { name = "drafts", module = Route.Drafts },
 }
+Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
 local function loader()
     local stage, step = 1, nil
@@ -271,10 +273,16 @@ local function loader()
             Route.objective, Route.avoidHighways = prefs.objective or "fast", prefs.avoidHighways or false
             Options.hud = prefs.hud
             Route.plan, Route.undo, Route.dirty = nil, {}, false
-            -- Recent plans, each checked like a saved route.
-            Route.drafts = {}
-            for _, d in ipairs(type(prefs.drafts) == "table" and prefs.drafts or {}) do
-                if type(d) == "table" and Places.aRoute(d) and #Route.drafts < Route.DRAFTS then Route.drafts[#Route.drafts + 1] = d end
+            -- Recent plans are a file of their own (Game.KEPT); a save from before that has
+            -- them in prefs, each checked like a saved route.
+            if #Route.drafts == 0 and type(prefs.drafts) == "table" then
+                local dropped = 0
+                for _, d in ipairs(prefs.drafts) do
+                    if type(d) == "table" and Places.aRoute(d) and #Route.drafts < Route.DRAFTS then Route.drafts[#Route.drafts + 1] = d
+                    else dropped = dropped + 1 end
+                end
+                Route.Drafts.dirty = #Route.drafts > 0
+                Log.info("drafts", { what = "moved from prefs", kept = #Route.drafts, dropped = dropped })
             end
             if type(prefs.plan) == "table" and Places.aRoute(prefs.plan) and #prefs.plan.stops > 0 then
                 Route.plan = prefs.plan
@@ -319,7 +327,7 @@ end
 
 local function savePrefs()
     if not (Route.dirty or Route.paceDirty) then return end
-    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan, drafts = Route.drafts } })
+    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan } })
     if ok then Route.dirty, Route.paceDirty = false, false end
 end
 
@@ -481,12 +489,22 @@ end
 -- Forgets what is kept of a source: its copy emptied, its choices dropped.
 function Game.forgetSource(id)
     local Packs = require "KnoxAtlas/Packs"
-    local ok = Store.save("pack-" .. id, {})
+    if Work.busy("packs") then
+        Log.info("packs", { what = "not forgotten", provider = id, why = "packs are being read" })
+        return false
+    end
+    -- The kept copy is emptied first; if that fails nothing else changes. A pack that was
+    -- refused ("?mod") has no kept copy, and its name is no file name.
+    local hasFile = string.find(id, "^[%w_%-%.]+$") ~= nil
+    if hasFile and not Store.save("pack-" .. id, {}) then
+        Log.error("packs", { what = "not forgotten", provider = id, why = "its kept copy could not be written" })
+        return false
+    end
     Packs.forget(id)
-    local step = Packs.reindexJob()
-    Work.now("packsIndex", step)
-    Log.info("packs", { what = "forgotten", provider = id, ok = ok })
-    return Game.saveSources() and ok
+    Work.now("packsIndex", Packs.reindexJob())
+    local saved = Game.saveSources()
+    Log.info("packs", { what = "forgotten", provider = id, file = hasFile, sources = saved })
+    return saved
 end
 
 function Game.saveSources()

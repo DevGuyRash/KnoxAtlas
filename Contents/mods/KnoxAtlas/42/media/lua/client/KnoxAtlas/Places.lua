@@ -460,7 +460,7 @@ end
 local function template(plan)
     local t = copy(plan)
     t.active = nil
-    for _, s in ipairs(t.stops or {}) do s.done, s.skipped = nil, nil end
+    for _, s in ipairs(t.stops or {}) do s.done, s.skipped, s.withoutRoad = nil, nil, nil end
     for _, v in ipairs(t.vias or {}) do v.passed = nil end
     return t
 end

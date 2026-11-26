@@ -394,6 +394,7 @@ function Search.job(text, x, y, limit, env)
     end
     local sources, si, sj = nil, 1, 1
     phases[#phases + 1] = function()
+        -- Called with all six arguments (the Kahlua trap in docs/developing.md).
         local function near(kind, bonus, text, row, extra, more)
             if row.x and env.along and fields.along then
                 extra = extra or {}
@@ -415,7 +416,7 @@ function Search.job(text, x, y, limit, env)
             end
             local vehicles = {}
             if looks("vehicle") then for _, v in pairs(Memory.vehicles) do if v.own then vehicles[#vehicles + 1] = v end end end
-            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }) end)
+            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }, nil, nil) end)
             add("saved", Places.list, function(place)
                 local tags = {}
                 for i, tag in ipairs(place.tags or {}) do tags[i] = tag end
@@ -423,8 +424,8 @@ function Search.job(text, x, y, limit, env)
                     { tag = place.tags and tags or nil, folder = place.folder and string.lower(place.folder) or nil, floor = place.z },
                     place.note and { { string.lower(place.note), "note" } } or nil)
             end)
-            add("route", Places.routes, function(route) near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops, tag = route.tags }) end)
-            add("search", Places.searches, function(saved) near("search", -0.5, saved.name, { title = saved.name, search = saved }) end)
+            add("route", Places.routes, function(route) near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops, tag = route.tags }, nil) end)
+            add("search", Places.searches, function(saved) near("search", -0.5, saved.name, { title = saved.name, search = saved }, nil, nil) end)
             add("setting", env.settings or {}, function(st) near("setting", 0.5, st.name, { title = st.name, setting = st.id }, nil, { { string.lower(st.tip), "explanation" } }) end)
             local Packs = require "KnoxAtlas/Packs"
             add("source", Packs.list, function(id)
@@ -432,7 +433,7 @@ function Search.job(text, x, y, limit, env)
                 near("source", 0.3, m and m.name or id, { title = m and m.name or id, source = id }, { source = { string.lower(id) } },
                     m and { { string.lower(m.attribution), "explanation" }, { string.lower(id), "explanation" } } or nil)
             end)
-            add("collection", Places.collections, function(c) near("collection", -0.5, c.name, { title = c.name, collection = c }, { count = #c.members }) end)
+            add("collection", Places.collections, function(c) near("collection", -0.5, c.name, { title = c.name, collection = c }, { count = #c.members }, nil) end)
             si, sj = 1, 1
         end
         for _ = 1, batch * 2 do

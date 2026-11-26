@@ -21,6 +21,7 @@ FilterMenu.KINDS = { "item", "place", "building", "container", "fixture", "stree
 local function term(field, v)
     v = string.gsub(string.lower(tostring(v)), '"', "")
     v = Util.trim((string.gsub(v, "%c", " ")))
+    if v == "" then return nil end
     return Query.term(field, { v })
 end
 FilterMenu.term = term
@@ -29,12 +30,32 @@ FilterMenu.term = term
 -- smaller end first (compared in the field's unit), or nil when it is not two numbers.
 -- Ages and weights are never below zero, so a dash between numbers is only a separator;
 -- a unit written once (2-5d) is the unit of both ends.
+-- Fields whose values can be below zero (floor -1 is a basement): there a minus sign right
+-- before a number, at the start or after a space or comma, is a sign, not a separator.
+local SIGNED = { floor = true }
 local function rangeText(field, v)
     local low = string.lower(tostring(v))
-    local n = {}
-    for w in string.gmatch(low, "%d+%.?%d*%a*") do n[#n + 1] = w end
-    local rest = string.gsub(string.gsub(string.gsub(low, "%d+%.?%d*%a*", "#"), "to", " "), "and", " ")
-    rest = string.gsub(rest, "%.%.", " ")
+    low = string.gsub(low, "%.%.", " to ")
+    local n, signed = {}, SIGNED[field]
+    local number = "%d+%.?%d*%a*"
+    local i = 1
+    while i <= #low do
+        local s, e = string.find(low, number, i)
+        if not s then break end
+        local sign = ""
+        if string.sub(low, s - 1, s - 1) == "-" then
+            local before = string.sub(low, 1, s - 2)
+            if string.match(before, "^%s*$") or string.match(before, "[%s,]$") then
+                -- A minus sign, not a separator: a value below zero, which only some fields have.
+                if not signed then return nil end
+                sign = "-"
+            end
+        end
+        n[#n + 1] = sign .. string.sub(low, s, e)
+        i = e + 1
+    end
+    local rest = string.gsub(low, signed and "%-?" .. number or number, "#")
+    rest = string.gsub(string.gsub(rest, "to", " "), "and", " ")
     local _, dashes = string.gsub(rest, "%-", "")
     if #n ~= 2 or dashes > 1 or not string.match(rest, "^%s*#[%s,%-]*#%s*$") then return nil end
     local u1, u2 = string.match(n[1], "%a*$"), string.match(n[2], "%a*$")
@@ -94,8 +115,12 @@ function FilterMenu.add(tree, job, apply)
     local function typed(id, label, ask, make)
         return { id = id, label = label, run = function()
             Ask.text("filter." .. id, ask, "", function(v)
-                local ok, why = adding(make(v))
-                if not ok then Game.tell("filterBad") end
+                local text = make(v)
+                local ok = text and adding(text)
+                if not ok then
+                    if not text then Log.warn("filter", { what = "not added", typed = v, why = "nothing usable typed" }) end
+                    Game.tell("filterBad")
+                end
             end)
             return "asked"
         end }
@@ -182,10 +207,14 @@ function FilterMenu.add(tree, job, apply)
     rows[#rows + 1] = { id = "words", label = t("flt_words"), children = function()
         return {
             typed("word", t("flt_word"), t("flt_wordAsk"), function(v)
-                -- One plain word if it can be written as one; else in quotes, as exact words.
-                local w = string.gsub(string.lower(v), "%s+", " ")
-                if string.match(w, "^[%w']+$") and w ~= "and" and w ~= "or" and w ~= "not" then return w end
-                return '"' .. string.gsub(v, '"', "") .. '"'
+                -- Each word on its own, so close spellings count for each; a word that cannot
+                -- be written plainly is put in quotes (and then has to be exact).
+                local out = {}
+                for w in string.gmatch(string.lower(string.gsub(tostring(v), '"', "")), "%S+") do
+                    if string.match(w, "^[%w']+$") and w ~= "and" and w ~= "or" and w ~= "not" then out[#out + 1] = w
+                    else out[#out + 1] = '"' .. w .. '"' end
+                end
+                return #out > 0 and table.concat(out, " ") or nil
             end),
             typed("exact", t("flt_exact"), t("flt_exactAsk"), function(v) return '"' .. string.gsub(v, '"', "") .. '"' end),
             typed("leaveOut", t("flt_leaveOut"), t("flt_leaveOutAsk"), function(v) return 'NOT "' .. string.gsub(v, '"', "") .. '"' end),

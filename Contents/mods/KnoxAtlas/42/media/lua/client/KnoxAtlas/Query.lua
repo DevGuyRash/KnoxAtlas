@@ -90,7 +90,12 @@ local function number(field, text)
     if type(text) ~= "string" then return nil end
     -- Written with an exponent (1e-11), as the printer does for numbers too small or big.
     local exp = string.match(text, "^%-?%d+%.?%d*[eE][%-+]?%d+$")
-    if exp then return tonumber(exp) end
+    if exp then
+        -- 1e999 is not a number anyone can compare with (it prints as inf).
+        local v = tonumber(exp)
+        if not v or v ~= v or v == math.huge or v == -math.huge then return nil end
+        return v
+    end
     local value, unit = string.match(text, "^(%-?%d+%.?%d*)(%a*)$")
     value = tonumber(value)
     if not value then return nil end
@@ -198,6 +203,8 @@ function Query.parse(text)
             if not peek() then return fail("unfinished") end
             if peek().t ~= ")" then return fail("syntax", "(") end
             take()
+            -- Conditions the player kept together in brackets stay one group.
+            if inner.op == "and" then inner.grouped = true end
             return inner
         end
         if t.t == "word" and t.v == "ALL_OF" and list[at + 1] and list[at + 1].t == "(" then
@@ -306,6 +313,9 @@ function Query.parse(text)
         return node.node ~= nil and nested(node.node, false)
     end
     if nested(tree, true) then return nil, "syntax", "ALL_OF" end
+    -- A whole query in brackets, such as a range on its own, is still one group (one chip),
+    -- as it is when other conditions stand beside it.
+    if tree.grouped then tree = { op = "and", list = { tree } } end
     return tree
 end
 
@@ -498,10 +508,17 @@ function Query.add(tree, text)
     return wrap(list)
 end
 
+-- A query that is one group in brackets, as the group itself.
+local function oneGroup(node)
+    if node.op == "and" and #node.list == 1 and node.list[1].op == "and" then return node.list[1] end
+    return node
+end
+
 -- `text` added as one condition, kept together (a range, a group): "(weight>=1 weight<=5)".
 function Query.addGroup(tree, text)
     local node, why, detail = Query.parse(text)
     if not node then return nil, why, detail end
+    node = oneGroup(node)
     if node.op == "allof" then return nil, "syntax" end
     local list = listOf(tree)
     list[#list + 1] = node
@@ -512,6 +529,7 @@ end
 function Query.replace(tree, index, text)
     local node, why, detail = Query.parse(text)
     if not node then return nil, why, detail end
+    node = oneGroup(node)
     if node.op == "allof" then return nil, "syntax" end
     local list = listOf(tree)
     if not list[index] then return nil, "syntax" end

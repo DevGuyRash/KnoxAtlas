@@ -2323,5 +2323,86 @@ test("best order is worked out in steps and previewed only if the route did not 
     Route.clear()
 end)
 
+-- Fourth review (Claude and GPT) -----------------------------------------------------------
+test("fourth review: the ground floor is a floor; a floor not known is any floor", function()
+    town2() px, py = 100, 10
+    Route.goTo({ name = "Ground", x = 300, y = 10, z = 0 }) Route.start()
+    Trip.update(300, 10, 2)
+    eq(Route.plan.stops[1].done, nil, "upstairs is not the ground floor")
+    Trip.update(300, 10, 0)
+    eq(Route.plan.stops[1].done, true)
+    Route.goTo({ name = "Anywhere", x = 300, y = 10 }) Route.start()
+    Trip.update(300, 10, 2)
+    eq(Route.plan.stops[1].done, true, "no floor known: reached on any")
+end)
+test("fourth review: driving the chosen road to a stop just past its end is driving it", function()
+    town2() px, py = 100, 10 now = 0
+    Route.goTo({ name = "End", x = 300, y = 110 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.start()
+    Route.calculate("test")
+    for _, p in ipairs({ { 100, 60 }, { 100, 99 }, { 130, 100 }, { 160, 100 }, { 190, 100 }, { 220, 100 }, { 250, 100 }, { 280, 100 }, { 289, 100 } }) do
+        now = now + 1000 px, py = p[1], p[2] Trip.update(px, py, 0)
+    end
+    eq(Route.plan.stops[1].done, true, "reached at (289, 100), 14.9 tiles away")
+    eq(Route.plan.vias[1].passed, true) eq(Route.plan.stops[1].withoutRoad, nil)
+end)
+test("fourth review: 'reached without its road' belongs to one trip", function()
+    town2() px, py = 100, 10
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.start()
+    Trip.update(300, 10, nil)
+    eq(Route.plan.stops[1].withoutRoad, true)
+    local saved = Places.template(Route.export())
+    eq(saved.stops[1].withoutRoad, nil, "not in a saved route")
+    Route.start()
+    eq(Route.plan.stops[1].done, nil) eq(Route.plan.stops[1].withoutRoad, nil, "a new trip starts clean")
+end)
+test("fourth review: recent plans keep a plan once, and come back as they were", function()
+    town2() px, py = 0, 100
+    Route.clear() Route.drafts = {}
+    Route.goTo({ name = "A", x = 100, y = 100 })
+    Route.goTo({ name = "B", x = 200, y = 100 })
+    Route.undoLast()
+    eq(Route.plan.stops[1].name, "A")
+    Route.goTo({ name = "B", x = 200, y = 100 })
+    local count = 0
+    for _, d in ipairs(Route.drafts) do if d.stops[1].name == "A" then count = count + 1 end end
+    eq(count, 1, "A once, after go to, undo and go to again")
+    Route.goTo({ name = "C", x = 300, y = 100 }) Route.addStop({ name = "D", x = 350, y = 100 }, "last")
+    Route.setDone(stopNamed("C"), true)
+    Route.clear()
+    eq(Route.drafts[1].stops[1].name, "C")
+    eq(Route.restoreDraft(1), true)
+    eq(Route.plan.stops[1].name, "C") eq(Route.plan.stops[1].done, true, "a reached stop stays reached")
+    -- Kept as a file of their own, a draft a line, each checked like a saved route.
+    local rows = Route.Drafts.rows()
+    local back = {}
+    for _, r in ipairs(rows) do back[#back + 1] = Route.Drafts.accept(r) end
+    eq(#back, #rows) eq(Route.Drafts.accept({ stops = "nonsense" }), nil)
+    Route.Drafts.load(back) eq(#Route.drafts, #rows)
+    Route.clear() Route.drafts = {}
+end)
+test("fourth review: a range on its own stays a range; ranges with signs and dots; numbers that read back", function()
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local alone = Query.parse(Query.print(Query.addGroup(Query.parse(""), "weight>=1 weight<=5")))
+    eq(#Query.parts(alone), 1, "one chip after printing and reading back")
+    local rows = FilterMenu.part(alone, Query.parts(alone)[1], function() end)
+    local ids = {}
+    for _, r in ipairs(rows) do ids[r.id] = true end
+    eq(ids.changeRange, true) eq(ids.ungroup, true)
+    eq(Query.print(alone), "(weight>=1 weight<=5)")
+    eq(FilterMenu.rangeText("floor", "1 to -1"), "floor>=-1 floor<=1", "a basement is below zero")
+    eq(FilterMenu.rangeText("floor", "-2 to 0"), "floor>=-2 floor<=0")
+    eq(FilterMenu.rangeText("floor", "1-3"), "floor>=1 floor<=3", "a dash between numbers is still a separator")
+    eq(FilterMenu.rangeText("weight", "1..5"), "weight>=1 weight<=5")
+    eq(FilterMenu.rangeText("weight", "1 to -1"), nil, "a weight is never below zero: two dashes or a sign is refused")
+    eq(Query.parse("weight=1e999"), nil, "too big to compare with")
+    eq(FilterMenu.term("cat", ""), nil) eq(FilterMenu.term("cat", '""'), nil)
+    eq(Util.parseCoords("(10835,10144]"), nil, "brackets that do not match")
+    eq(Util.parseCoords("[10835, 10144]"), 10835)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

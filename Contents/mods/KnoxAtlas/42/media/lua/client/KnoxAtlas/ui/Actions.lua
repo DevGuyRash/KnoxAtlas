@@ -251,10 +251,11 @@ local function stopChildren(ctx)
             return rows
         end },
         { id = "floor", label = t("stopFloor"), children = function()
-            local rows = {}
+            -- Not known: reached on any floor. A floor chosen: reached only there.
+            local rows = { { id = "zAny", label = t("floorAny"), checked = function() return stop.z == nil end, run = function() return Route.setRule(stop, "z", nil) end } }
             for z = -2, 6 do
                 local label = Theme.floor(z, true)
-                rows[#rows + 1] = { id = "z" .. z, label = label, checked = function() return (stop.z or 0) == z end, run = function() return Route.setRule(stop, "z", z) end }
+                rows[#rows + 1] = { id = "z" .. z, label = label, checked = function() return stop.z == z end, run = function() return Route.setRule(stop, "z", z) end }
             end
             return rows
         end },
@@ -746,6 +747,15 @@ function Actions.revisitText(record)
     -- How the forecasts have done so far, so a number can be judged.
     local r = Revisit.reliability(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
     if r then text = text .. "  -  " .. t("revisitScore", tostring(r.n), string.format("%.2f", r.brier), string.format("%.2f", r.base)) end
+    -- And how forecasts like this one turned out: the bin it falls in.
+    if r and a.p then
+        for _, bin in ipairs(r.bins) do
+            if a.p / 100 >= bin.from and (a.p / 100 < bin.to or bin.to >= 1) then
+                text = text .. "  -  " .. t("revisitBin", tostring(math.floor(bin.from * 100)), tostring(math.floor(bin.to * 100)), tostring(math.floor(bin.found * bin.n + 0.5)), tostring(bin.n))
+                break
+            end
+        end
+    end
     return text
 end
 
@@ -963,10 +973,18 @@ function Actions.sourceMenu(id)
             when = function() return Packs.usable(id), "not in use" end,
             run = function() Packs.prefer(id, field) return changed(field) end }
     end
-    rows[#rows + 1] = { id = "forget", label = t("source_forget"), when = function() return p.state ~= "ok" or p.from == "cache", "its pack is in use" end,
+    -- Only what is kept with the world can be forgotten: an installed pack would be read
+    -- again on the next load (turn it off instead). Not while packs are being read.
+    rows[#rows + 1] = { id = "forget", label = t("source_forget"),
+        when = function()
+            if Work.busy("packs") then return false, "packs are being read" end
+            return p.from ~= "pack", "its pack is installed (turn it off instead)"
+        end,
         run = function()
             Ask.confirm("source.forget", t("source_forgetAsk", (m and m.name) or id), function()
-                if not Game.forgetSource(id) then Game.tell("saveFailed") end
+                if not Game.forgetSource(id) then Game.tell("saveFailed") return false end
+                Select.refresh()
+                return true
             end)
             return "asked"
         end }

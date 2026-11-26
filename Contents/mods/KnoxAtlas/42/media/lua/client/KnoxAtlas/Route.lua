@@ -1022,7 +1022,7 @@ end
 function Route.start()
     if not Route.exists() then return false end
     if not Route.nextStop() then
-        for _, s in ipairs(Route.plan.stops) do s.done, s.skipped = nil, nil end
+        for _, s in ipairs(Route.plan.stops) do s.done, s.skipped, s.withoutRoad = nil, nil, nil end
         for _, v in ipairs(Route.plan.vias) do v.passed = nil end
     end
     Route.plan.active = true
@@ -1051,7 +1051,7 @@ function Route.load(plan, how)
     remember()
     if Route.onLeave then Route.onLeave(Route.plan) end
     -- A plan of its own (not a trip on a saved route) is kept to take back.
-    if Route.plan and not Route.plan.from then Route.keepDraft(Route.plan, "replaced") end
+    if Route.plan then Route.keepDraft(Route.plan, "replaced") end
     Route.plan = copy(plan)
     Route.plan.trip = Route.newTrip()
     Route.plan.from = plan.rid
@@ -1059,7 +1059,7 @@ function Route.load(plan, how)
     Route.plan.objective = Route.plan.objective or Route.objective or "fast"
     Route.plan.nextId = Route.plan.nextId or (#Route.plan.stops + 1)
     Route.plan.active = false
-    for _, s in ipairs(Route.plan.stops) do s.done, s.skipped = nil, nil end
+    for _, s in ipairs(Route.plan.stops) do s.done, s.skipped, s.withoutRoad = nil, nil, nil end
     for _, v in ipairs(Route.plan.vias) do v.passed = nil end
     local x, y = Route.env.position()
     for _, s in ipairs(Route.plan.stops) do if s.back then s.x, s.y = math.floor(x), math.floor(y) end end
@@ -1172,25 +1172,65 @@ function Route.dwellSeconds()
 end
 
 -- Plans let go of (replaced by another or cleared), the last few, newest first, to take
--- back from the route menu: a plan is never lost by starting another.
+-- back from the route menu. Only the last DRAFTS are kept: older ones are let go.
 Route.DRAFTS = 5
 Route.drafts = {}
+
+-- Two plans with the same stops in the same order, rules and progress included.
+local function samePlan(a, b)
+    if not a or not b or #a.stops ~= #b.stops then return false end
+    for i, s in ipairs(a.stops) do
+        local o = b.stops[i]
+        if s.name ~= o.name or s.x ~= o.x or s.y ~= o.y or s.z ~= o.z or s.done ~= o.done or s.locked ~= o.locked
+            or s.optional ~= o.optional or s.after ~= o.after or s.dwell ~= o.dwell then return false end
+    end
+    return true
+end
+
 function Route.keepDraft(plan, why)
     if not plan or #plan.stops == 0 then return end
+    -- The same plan again (after an undo, or loaded and let go unchanged) is kept once.
+    for i, d in ipairs(Route.drafts) do
+        if samePlan(d, plan) then table.remove(Route.drafts, i) break end
+    end
     local d = copy(plan)
     d.active, d.draftWhy = false, why
     table.insert(Route.drafts, 1, d)
     while #Route.drafts > Route.DRAFTS do table.remove(Route.drafts) end
-    Route.dirty = true
+    Route.Drafts.dirty = true
 end
 
+-- A draft back as the plan, as it was (reached stops stay reached); the plan it replaces
+-- becomes a draft in turn.
 function Route.restoreDraft(i)
     local d = Route.drafts[i]
     if not d then return false end
     table.remove(Route.drafts, i)
-    Route.load(d)
+    Route.Drafts.dirty = true
+    if Route.plan then Route.keepDraft(Route.plan, "replaced") end
+    remember()
+    Route.plan = copy(d)
+    Route.plan.draftWhy, Route.plan.active = nil, false
+    Route.plan.vias, Route.plan.avoid, Route.plan.prefer = Route.plan.vias or {}, Route.plan.avoid or {}, Route.plan.prefer or {}
+    Route.plan.trip = Route.plan.trip or Route.newTrip()
+    changed("draft restored")
     return true
 end
+
+-- Drafts as a file of their own, a draft a line (Game.KEPT): read a line a step on
+-- load, written when the game saves. `valid(row)` is set by Game (Places.aRoute).
+Route.Drafts = { dirty = false }
+function Route.Drafts.accept(row)
+    if Route.Drafts.valid and Route.Drafts.valid(row) then return row end
+    return nil
+end
+function Route.Drafts.load(rows)
+    Route.drafts = {}
+    for _, d in ipairs(rows) do if #Route.drafts < Route.DRAFTS then Route.drafts[#Route.drafts + 1] = d end end
+    Route.Drafts.dirty = false
+end
+function Route.Drafts.rows() return Route.drafts end
+function Route.Drafts.reset() Route.Drafts.load({}) end
 
 -- Seconds to cover a distance at the pace learned from this player.
 function Route.seconds(tiles)
