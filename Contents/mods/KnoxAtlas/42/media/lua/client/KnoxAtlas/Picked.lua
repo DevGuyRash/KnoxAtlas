@@ -77,7 +77,7 @@ end
 -- Clearing keeps the list once, so it can be brought back.
 function Picked.clear()
     local n = #Picked.list
-    if n > 0 then Picked.cleared = { list = Picked.list, snapshot = Picked.snapshot } end
+    if n > 0 then Picked.cleared = { list = Picked.list, snapshot = Picked.snapshot, at = getTimestampMs and getTimestampMs() or 0 } end
     Picked.list, Picked.byKey, Picked.snapshot = {}, {}, nil
     Picked.clears = Picked.clears + 1
     changed("cleared", n)

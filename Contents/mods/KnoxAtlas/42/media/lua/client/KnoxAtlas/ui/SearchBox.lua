@@ -265,12 +265,13 @@ end
 -- chip to bring them back.
 function SearchBox:syncBar()
     local n = Picked.count()
-    local back = n == 0 and Picked.cleared and #Picked.cleared.list or 0
+    -- The way back is offered for a minute, not for ever.
+    local back = n == 0 and Picked.cleared and getTimestampMs() - Picked.cleared.at < 60000 and #Picked.cleared.list or 0
     if n == 0 and back == 0 then
         if self.bar:isVisible() then self.bar:setVisible(false) end
         return 0
     end
-    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. self.lastText
+    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. self.lastText .. tostring(back)
     if stamp ~= self.barStamp then
         self.barStamp = stamp
         local chips
