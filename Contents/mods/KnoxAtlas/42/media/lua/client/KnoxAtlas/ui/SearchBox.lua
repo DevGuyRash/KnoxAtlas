@@ -531,7 +531,8 @@ function SearchBox:prerender()
     -- Shown for a search, or while the field is being typed in (an empty one offers + Filter).
     -- (and while the mouse is on the panel, so a click on + Filter is not lost when the
     -- field gives up focus).
-    local show = #self.list.rows > 0 and (Util.trim(self.lastText) ~= "" or self.entry:isFocused() or (self.panel:isVisible() and self.panel:isMouseOver()) or (self.menuOpen and Menus.isOpen()))
+    -- A boolean: the game's setVisible does not take nil.
+    local show = (#self.list.rows > 0 and (Util.trim(self.lastText) ~= "" or self.entry:isFocused() or (self.panel:isVisible() and self.panel:isMouseOver()) or (self.menuOpen and Menus.isOpen()))) and true or false
     if show then
         local h = math.min(self.list.total + 8, self.map.height * 0.6)
         self.panel:setX(self.x)
