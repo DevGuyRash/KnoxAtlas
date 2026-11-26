@@ -2057,5 +2057,51 @@ test("coordinates typed in any common way are read; anything else is not", funct
     eq(Util.parseCoords("10835, 10144, 99"), nil, "no such floor")
 end)
 
+-- Filters by clicking ---------------------------------------------------------------------------
+test("clicked edits say what typing would: leave out, either, add, all in one place, and back", function()
+    local tree = Query.parse("hammer cat:tool")
+    eq(Query.print(Query.negate(tree, 2)), "hammer -cat:tool")
+    eq(Query.print(Query.negate(Query.negate(tree, 2), 2)), "hammer cat:tool", "and back")
+    eq(Query.print(Query.orPrevious(tree, 2)), "hammer | cat:tool")
+    eq(Query.print(Query.splitOr(Query.orPrevious(tree, 2), 1)), "hammer cat:tool")
+    eq(Query.print(Query.add(tree, "age<48")), "hammer cat:tool age<48")
+    eq(Query.add(tree, "cat:"), nil, "what does not read as a filter is not added")
+    eq(Query.print(Query.allOf(tree, "building")), "ALL_OF(hammer, cat:tool) WITHIN building")
+    eq(Query.print(Query.unAllOf(Query.allOf(tree, "building"))), "hammer cat:tool")
+    eq(Query.allOf(Query.parse("hammer"), "building"), nil, "one condition is not all of several")
+    eq(Query.print(Query.without(Query.parse("axe"), 1)), "", "the last one removed leaves an empty search")
+    eq(#Query.parts(tree), 2) eq(Query.parts(tree)[1].text, "hammer")
+end)
+test("every choice in the + Filter menu adds a filter the search reads", function()
+    -- The menu module loads Theme, which asks the game for fonts.
+    UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+    getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+    getText = getText or function(k) return k end
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local tree = Query.parse("axe")
+    local job = { facets = { cat = { tool = 3, weapon = 1 }, mod = { base = 4 } }, labels = { tool = "Tools" } }
+    local applied = {}
+    local rows = FilterMenu.add(tree, job, function(t2) applied[#applied + 1] = Query.print(t2) end)
+    local function run(rs)
+        for _, r in ipairs(rs) do
+            local ok = (not r.when) or r.when()
+            if ok and r.children then run(r.children())
+            elseif ok and r.run and not string.find(r.id, "yped") and not ({ ["in"] = true, exact = true, leaveOut = true, pattern = true })[r.id] and not string.find(r.id, "Between") and not string.find(r.id, "allof") then
+                r.run()
+            end
+        end
+    end
+    run(rows)
+    eq(#applied > 20, true, "presets ran")
+    for _, text in ipairs(applied) do
+        local parsed, why = Query.parse(text)
+        eq(parsed ~= nil, true, text .. " " .. tostring(why))
+    end
+    local found = {}
+    for _, text in ipairs(applied) do found[text] = true end
+    eq(found["axe cat:tool"], true) eq(found["axe age<24"], true) eq(found["axe weight>10"], true) eq(found["axe seen>=2"], true)
+    eq(found["axe kind:listed"], true) eq(found["axe cat:?"], true) eq(found["axe has:weight"], true) eq(found["axe is:seen"], true)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

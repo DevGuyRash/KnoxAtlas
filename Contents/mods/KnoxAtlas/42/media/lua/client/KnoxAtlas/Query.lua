@@ -327,6 +327,7 @@ local function top(tree)
 end
 
 local function wrap(list)
+    if #list == 0 then return { op = "and", list = {} } end
     if #list == 1 then return list[1] end
     return { op = "and", list = list }
 end
@@ -370,6 +371,82 @@ function Query.filters(tree)
         if node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known" then out[#out + 1] = { index = i, text = show(node, "and") } end
     end
     return out
+end
+
+-- Every condition joined by AND at the top, words included, for showing as chips:
+-- { index, text, node }.
+function Query.parts(tree)
+    local out = {}
+    if tree.op == "allof" then return out end
+    for i, node in ipairs(top(tree)) do
+        if not (node.op == "and" and #node.list == 0) then out[#out + 1] = { index = i, text = show(node, "and"), node = node } end
+    end
+    return out
+end
+
+local function listOf(tree)
+    local out = {}
+    for i, node in ipairs(top(tree)) do out[i] = node end
+    return out
+end
+
+-- The condition at `index` turned round: left out if it was wanted, wanted if it was left out.
+function Query.negate(tree, index)
+    local list = listOf(tree)
+    local node = list[index]
+    if not node then return tree end
+    list[index] = node.op == "not" and node.node or { op = "not", node = node }
+    return wrap(list)
+end
+
+-- The condition at `index` joined to the one before it by OR: either will do.
+function Query.orPrevious(tree, index)
+    local list = listOf(tree)
+    local a, b = list[index - 1], list[index]
+    if not a or not b then return tree end
+    local items = {}
+    for _, n in ipairs(a.op == "or" and a.list or { a }) do items[#items + 1] = n end
+    for _, n in ipairs(b.op == "or" and b.list or { b }) do items[#items + 1] = n end
+    list[index - 1] = { op = "or", list = items }
+    table.remove(list, index)
+    return wrap(list)
+end
+
+-- An OR at `index` taken apart into conditions that must all hold again.
+function Query.splitOr(tree, index)
+    local list = listOf(tree)
+    local node = list[index]
+    if not node or node.op ~= "or" then return tree end
+    table.remove(list, index)
+    for k, n in ipairs(node.list) do table.insert(list, index + k - 1, n) end
+    return wrap(list)
+end
+
+-- `text` (in the query language) added as one more condition; nil and why when it does
+-- not read as one. Everything a menu adds goes through the parser, so a menu can never
+-- build what typing could not.
+function Query.add(tree, text)
+    local node, why, detail = Query.parse(text)
+    if not node then return nil, why, detail end
+    if node.op == "allof" then return nil, "syntax" end
+    local list = listOf(tree)
+    for _, n in ipairs(node.op == "and" and node.list or { node }) do list[#list + 1] = n end
+    return wrap(list)
+end
+
+-- The top conditions, each to be found in one building or one container: ALL_OF.
+function Query.allOf(tree, scope)
+    local list = listOf(tree)
+    if #list < 2 then return nil end
+    return { op = "allof", args = list, scope = scope }
+end
+
+-- ALL_OF back to plain conditions.
+function Query.unAllOf(tree)
+    if tree.op ~= "allof" then return tree end
+    local list = {}
+    for i, n in ipairs(tree.args) do list[i] = n end
+    return wrap(list)
 end
 
 function Query.without(tree, index)

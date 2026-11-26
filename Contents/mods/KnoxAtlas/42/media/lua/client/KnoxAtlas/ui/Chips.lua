@@ -1,6 +1,6 @@
 -- A row of small labels that wrap onto more lines: the filters in use, and filters
 -- the current results suggest. Clicking one runs it.
---   { text, count?, active? (a filter in use: shown with x), strong? (stands out), run }
+--   { text, count?, active? (a condition in use: its menu on click), strong? (stands out), run }
 require "ISUI/ISPanel"
 local Theme = require "KnoxAtlas/ui/Theme"
 local Log = require "KnoxAtlas/Log"

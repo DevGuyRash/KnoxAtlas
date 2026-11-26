@@ -228,10 +228,22 @@ end
 local SUGGEST = 5
 function SearchBox:showChips(job, text)
     local tree, chips = job.tree, {}
-    if not tree or job.problem or tree.op == "allof" then self.chips:setChips({}) return end
-    for _, f in ipairs(Query.filters(tree)) do
-        chips[#chips + 1] = { text = f.text, active = true, run = function() self:setQuery(Query.without(tree, f.index), text) end }
+    if not tree or job.problem then self.chips:setChips({}) return end
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local list = self.list
+    local function apply(out) self:setQuery(out, text) end
+    local function menu(rows) Menus.open(rows, { surface = "results", focus = list }, getMouseX(), getMouseY()) end
+    -- An ALL_OF query is one chip: back to plain conditions, or the other scope.
+    if tree.op == "allof" then
+        self.chips:setChips({ { text = t("flt_allOfChip_" .. tree.scope), active = true, run = function() menu(FilterMenu.allOf(tree, apply)) end } })
+        return
     end
+    -- Every condition in use, words too, each with its menu: remove, leave out, either.
+    for _, part in ipairs(Query.parts(tree)) do
+        chips[#chips + 1] = { text = part.text, active = true, run = function() menu(FilterMenu.part(tree, part, apply)) end }
+    end
+    -- Anything the query language can say, by clicking.
+    chips[#chips + 1] = { text = t("flt_add"), strong = true, run = function() menu(FilterMenu.add(tree, job, apply)) end }
     local filtered = Query.fieldsOf(tree)
     local function offer(field, counts, label)
         -- Another value for a field already filtered on would widen the search, not narrow it.
