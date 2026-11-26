@@ -422,7 +422,13 @@ local function restored(row)
 end
 
 local ACCEPT = {
-    buildings = function(row) return type(row.id) == "string" and (row.below == nil or Util.whole(row.below, 0, 1e6)) and row or nil end,
+    -- A building row whose count below ground makes no sense keeps the rest (entered, done):
+    -- only that field goes, and a building with no count below is not known to be whole.
+    buildings = function(row)
+        if type(row.id) ~= "string" then return nil end
+        if row.below ~= nil and not Util.whole(row.below, 0, 1e6) then row.below, row.whole = nil, nil end
+        return row
+    end,
     cells = function(row) return type(row.cell) == "string" and row or nil end,
     vehicles = function(row)
         if type(row.key) ~= "string" or type(row.x) ~= "number" or type(row.y) ~= "number" or (row.cargo ~= nil and type(row.cargo) ~= "table") then return nil end

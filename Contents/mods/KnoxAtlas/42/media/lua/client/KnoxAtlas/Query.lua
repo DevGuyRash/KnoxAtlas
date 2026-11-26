@@ -885,6 +885,11 @@ function Query.eval(tree, record, memo)
     if op == "has" or op == "cmp" or op == "unknown" or op == "known" then
         local value = record.field(tree.field)
         if value == false then return NA end
+        -- A field the record works out later (record.deferred: a region, looked up only if
+        -- the rest could match) is neither known nor not known yet: has:field and field:?
+        -- cannot be answered from it, only "maybe". A field a source did not give is another
+        -- thing: not known, for good, and field:? is true of it.
+        if value == nil and record.deferred and record.deferred[tree.field] and (op == "unknown" or op == "known") then return nil end
         if op == "unknown" then return value == nil, nil, value == nil and ("unknown=" .. tree.field) or nil end
         if op == "known" then return value ~= nil, nil, value ~= nil and ("known=" .. tree.field) or nil end
         if value == nil then return nil end

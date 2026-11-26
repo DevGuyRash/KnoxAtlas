@@ -256,7 +256,13 @@ local function build(sel, done)
         local job = Search.whereJob(sel.group, x, y, accept, 40)
         step, finish = job.step, function() sel.where = job.result end
     elseif sel.kind == "rooms" then
-        local job = World.withRoomsJob(sel.rooms, x, y, SHOWN, accept)
+        local only = accept
+        if sel.regions then
+            local set = {}
+            for _, r in ipairs(sel.regions) do set[r] = true end
+            only = function(b) return (not accept or accept(b)) and set[World.regionOf(b) or ""] == true end
+        end
+        local job = World.withRoomsJob(sel.rooms, x, y, SHOWN, only)
         step, finish = job.step, function() sel.list, sel.total, sel.hidden = job.list, job.total, job.hidden end
     elseif sel.kind == "picked" then
         local inner, out = pickedJob(Picked.copy(), x, y, accept)
@@ -305,7 +311,11 @@ function Select.set(sel, why, done)
 end
 
 function Select.item(group, done) Select.set({ kind = "item", title = group.name, group = group }, "item", done) end
-function Select.rooms(title, rooms, icon, done) Select.set({ kind = "rooms", title = title, rooms = rooms, icon = icon }, "rooms", done) end
+-- `regions` (optional): only buildings in those regions, as the search counted them.
+function Select.rooms(title, rooms, icon, regions, done)
+    if type(regions) == "function" then regions, done = nil, regions end
+    Select.set({ kind = "rooms", title = title, rooms = rooms, icon = icon, regions = regions }, "rooms", done)
+end
 function Select.memory() Select.set({ kind = "memory", title = Theme.t("memory") }, "memory") end
 function Select.picked() Select.set({ kind = "picked", title = Theme.t("picked") }, "picked") end
 function Select.compare() Select.set({ kind = "compare", title = Theme.t("compare") }, "compare") end

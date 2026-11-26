@@ -382,7 +382,10 @@ function Search.job(text, x, y, limit, env)
                 room = World.rooms[r]
                 if not room then return true end
                 r = r + 1
-                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room, evidence = EVIDENCE.map }, { room }, { count = true, region = wantRegion or nil }, nil))
+                local first = otherRecord("place", string.lower(Names.room(room)), { id = room, evidence = EVIDENCE.map }, { room }, { count = true, region = wantRegion or nil }, nil)
+                -- Its region is worked out below, building by building: "maybe" until then.
+                first.deferred = wantRegion and { region = true } or nil
+                local ok = Query.eval(tree, first)
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
                 list, i, known, regions, inRegion = World.byRoom[room], 1, 0, {}, {}
@@ -393,16 +396,29 @@ function Search.job(text, x, y, limit, env)
                     local id, n = room, known
                     local record = otherRecord("place", string.lower(Names.room(id)), { id = id, count = n, evidence = EVIDENCE.map, region = #regions > 0 and regions or nil }, { id }, #regions == 0 and { region = true } or nil, nil)
                     local ok, score, why = Query.eval(tree, record)
-                    take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n } end, nil, record)
+                    -- A region asked for and none of this kind in it: not a result, not "unknown".
+                    if wantRegion and n == 0 then ok = false end
+                    local inRegions = wantRegion and regions or nil
+                    take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n, regions = inRegions } end, nil, record)
                     room = nil
                     return false
                 end
                 local b = World.buildings[index]
                 if not env.knownBuilding or env.knownBuilding(b) then
-                    known = known + 1
                     if wantRegion then
+                        -- With a region asked for, only the buildings the query takes in their
+                        -- own region are counted (and shown when picked): each is judged on its
+                        -- region by the query itself, so either/not still mean what they say.
                         local region = World.regionOf(b)
-                        if region and not inRegion[region] then inRegion[region] = true regions[#regions + 1] = region end
+                        local one = otherRecord("place", string.lower(Names.room(room)), { id = room, evidence = EVIDENCE.map, region = region and { region } or nil },
+                            { room }, region == nil and { region = true } or nil, nil)
+                        local take1 = Query.eval(tree, one)
+                        if take1 == true then
+                            known = known + 1
+                            if region and not inRegion[region] then inRegion[region] = true regions[#regions + 1] = region end
+                        end
+                    else
+                        known = known + 1
                     end
                 end
                 i = i + 1
@@ -550,7 +566,7 @@ function Search.job(text, x, y, limit, env)
             end
             local vehicles = {}
             if looks("vehicle") then for _, v in pairs(Memory.vehicles) do if v.own then vehicles[#vehicles + 1] = v end end end
-            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y }, { evidence = EVIDENCE.seen }, nil) end)
+            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y, newest = v.at }, { evidence = EVIDENCE.seen }, nil) end)
             add("saved", Places.list, function(place)
                 local tags = {}
                 for i, tag in ipairs(place.tags or {}) do tags[i] = tag end
@@ -650,9 +666,11 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         if row.kind == "fixture" then return { "likely" } end
         if row.kind == "room" then return { row.seenHere and "seen" or "likely" } end
         local seen = row.seenParts or 0
+        -- A stop answers only for the parts it supplies (row.here), not the whole trip.
+        local asked = row.here and #row.here or #parts
         local out = {}
         if seen > 0 then out[#out + 1] = "seen" end
-        if seen < #parts then out[#out + 1] = "likely" end
+        if seen < asked then out[#out + 1] = "likely" end
         return out
     end
     local function add(kind, rank, make)
@@ -811,7 +829,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             for k = 2, #parts do if not holds(record, parts[k]) then all = false break end end
             if all then
                 local d = Util.dist(x, y, record.x, record.y)
-                add("container", d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, parts = names } end)
+                add("container", d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, parts = names, newest = record.at } end)
             end
         end
     end

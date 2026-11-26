@@ -2691,8 +2691,9 @@ test("a sparse group borrows from compatible groups beside it, with a prior wort
     -- (6 * 0.6875 + 1) / (6 + 2) = 5.125 / 8, not the (1 + 1) / (2 + 2) = 0.5 of a Beta(1, 1) prior.
     p, n = Revisit.estimate("g|sp|garage|2")
     near(p, 0.640625, 1e-9) eq(n, 2)
-    -- The group's own outcomes are not also the prior's: asking about a member leaves it out.
-    eq(Revisit.pool("g|sp|kitchen|2").outcomes, 22)
+    -- The group's own outcomes are not also the prior's: asking about a member leaves it out; and
+    -- the garage's 2 are too few to test, so they do not lend either: bedroom 10 + store 10.
+    eq(Revisit.pool("g|sp|kitchen|2").outcomes, 20)
     -- A group in another time bucket, mode or rules generation is not a sibling.
     eq(Revisit.pool("g|sp|garage|3").state, "own") eq(Revisit.pool("g|mp|garage|2").state, "own") eq(Revisit.pool("h|sp|garage|2").state, "own")
     Revisit.reset()
@@ -4347,6 +4348,15 @@ do
         -- would have looked (GPT's review): the nearest box within reach is found.
         stops = { { name = "By the bedroom", x = 2013, y = 5 }, { name = "Kitchen stop", x = 2065, y = 5 } }
         eq(#Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env), 2, "the building 3 tiles away is found")
+        -- Each stop answers for what it supplies: nails seen at one, a hammer seen at the other, no tables
+        -- needed (GPT's review: a stop said "seen and likely" against the whole trip).
+        Memory.observe({ key = "t1", x = 2005, y = 5, z = 0, type = "wardrobe", building = World.buildings[5].id, room = "bedroom", rid = "a", items = { ["Base.Hammer"] = 1 }, count = 1, at = 4 }, true)
+        Memory.observe({ key = "t2", x = 2065, y = 5, z = 0, type = "counter", building = World.buildings[6].id, room = "kitchen", rid = "b", items = { ["Base.Nails"] = 1 }, count = 1, at = 6 }, true)
+        stops = { { name = "Wardrobe stop", x = 2005, y = 5 }, { name = "Kitchen stop", x = 2065, y = 5 } }
+        for _, r in ipairs((Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env))) do
+            eq(#r.evidence, 1, r.title .. ": one class") eq(r.evidence[1], "seen", r.title .. " supplies what was seen there")
+        end
+        Memory.reset()
     end)
 
     test("facets compose: either within one, all across, with counts and the unknown kept apart", function()
@@ -4371,6 +4381,20 @@ do
     test("state, floor and region are facets where a record has them", function()
         scopeIndex()
         local function zone(kind, name) return { getType = function() return kind end, getName = function() return name end } end
+        -- Kinds of room with a region asked for (Claude's review): the kitchens at x 0 (West Point),
+        -- 1000 (Muldraugh) and 2060 (no region). Only the matching ones are counted, and has:region
+        -- is answered building by building, not dropped as "not known" before they are looked at.
+        World.zonesAt = function(x) if x > 1500 then return list({ zone("TownZone", "") }) end return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        local function kitchens(q)
+            for _, r in ipairs((Search.run(q, 0, 0, 20, { now = 10 }))) do if r.room == "kitchen" then return r.count, r.regions end end
+            return nil
+        end
+        local n, regions = kitchens("kind:place kitchen region:westpoint")
+        eq(n, 1, "only the West Point kitchen is counted") eq(regions[1], "westpoint")
+        eq((kitchens("kind:place kitchen has:region")), 2, "the two in a region, not none")
+        eq((kitchens("kind:place kitchen")), 3, "with no region asked for, all three")
+        for _, b in ipairs(World.buildings) do b.region = nil end
         World.zonesAt = function(x) return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
         Places.list = { { name = "Shown", x = 1, y = 1, z = 2, id = 1 }, { name = "Hid", x = 2, y = 2, z = 0, hidden = true, id = 2 }, { name = "Plain", x = 600, y = 2, id = 3 } }
         eq(names("kind:saved state:hidden"), "Hid") eq(names("kind:saved state:shown"), "Plain,Shown")
@@ -4766,6 +4790,17 @@ test("final review: the way in worked out again does not turn round in the middl
     eq(reversed, false, "no turn back at the part's end on Main St")
     eq(leg.length >= whole - 1, true, "the way in is no shorter than the route the planner allows: " .. leg.length .. " vs " .. whole)
     Route.clear() Route.resetUndo()
+end)
+
+test("final review: groups too small to test for agreement are not pooled on trust", function()
+    -- Claude's case: kitchen 4/4, office 4/4, bedroom 0/4, storage 0/4, garage 1/2, hall 1/2 - all
+    -- below the 5 outcomes a group needs to be tested. Nothing shows they agree (they plainly do not).
+    pooled({ ["g|sp|kitchen|2"] = { 4, 0 }, ["g|sp|office|2"] = { 4, 0 }, ["g|sp|bedroom|2"] = { 0, 4 },
+        ["g|sp|storage|2"] = { 0, 4 }, ["g|sp|garage|2"] = { 1, 1 }, ["g|sp|hall|2"] = { 1, 1 } })
+    eq(Revisit.pool("g|sp|shop|2").state, "own", "no two groups large enough to test: not pooled")
+    local p = Revisit.estimate("g|sp|kitchen|2")
+    near(p, (1 + 4) / (2 + 4), 1e-9, "kitchen stands on its own Beta(1, 1): 5/6, not pulled to 0.73")
+    Revisit.reset()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

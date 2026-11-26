@@ -157,8 +157,11 @@ function Revisit.pool(key)
     local own = Revisit.groups[key]
     if own and own.s + own.f >= P.least then tested[#tested + 1] = own end
     for _, g in ipairs(tested) do ts, tn = ts + g.s, tn + g.s + g.f end
-    local pbar = tn > 0 and ts / tn or 0
-    if #tested >= 2 and pbar > 0 and pbar < 1 then
+    -- "Only while they agree": agreement has to be shown, by at least two groups large enough
+    -- to test. Fewer, and nothing says they are one model: not pooled.
+    if #tested < 2 then return out end
+    local pbar = ts / tn
+    if pbar > 0 and pbar < 1 then
         local q = 0
         for _, g in ipairs(tested) do
             local n = g.s + g.f
@@ -170,9 +173,15 @@ function Revisit.pool(key)
             return out
         end
     end
+    -- The prior is the donors that were tested and agree; groups too small to test do not
+    -- lend (Claude's review: four outcomes from a kind that plainly disagreed pulled the prior).
+    local TS, TN = 0, 0
+    for _, g in ipairs(others) do if g.s + g.f >= P.least then TS, TN = TS + g.s, TN + g.s + g.f end end
+    if TN < P.outcomes then return out end
     out.state = "pooled"
-    out.mean = (1 + S) / (2 + N)
-    out.strength = Util.clamp(N / P.per, P.kmin, P.kmax)
+    out.outcomes = TN
+    out.mean = (1 + TS) / (2 + TN)
+    out.strength = Util.clamp(TN / P.per, P.kmin, P.kmax)
     return out
 end
 

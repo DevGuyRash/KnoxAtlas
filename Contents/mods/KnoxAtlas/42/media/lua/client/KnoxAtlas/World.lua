@@ -193,9 +193,6 @@ function World.regionOf(b)
     return b.region or nil
 end
 
--- A building's id: its box. A basement can have the very box of the house above it (4 do on
--- the 42.22.2 map), so it gets the level of its first room as well; a building above
--- ground keeps the plain box, which is how memory saved before knew it.
 -- A building's id is its box, as it always was (memory and stops saved before keep finding
 -- their building). Only a basement whose box is the very box of a building above ground (4 on
 -- the 42.22.2 map) is told apart, by its level: the building above keeps the plain id.

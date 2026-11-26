@@ -119,7 +119,7 @@ function SearchBox:pick(result, how)
         end)
     elseif result.kind == "place" or result.kind == "fixture" then
         local category = Names.category(result.room)
-        Select.rooms(result.title, { result.room }, category and category.icon, function(sel)
+        Select.rooms(result.title, { result.room }, category and category.icon, result.regions, function(sel)
             local first = sel.list[1]
             if first then Actions.centerOn(first.building.cx, first.building.cy) end
         end)

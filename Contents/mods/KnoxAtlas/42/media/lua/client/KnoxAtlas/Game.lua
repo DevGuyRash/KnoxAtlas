@@ -459,6 +459,9 @@ local function saveSoon()
     Work.add("save", step, function()
         saving = nil
         savePrefs()
+        -- The world's age, so a crash after this loses at most a couple of minutes of what the
+        -- journal takes to have been seen (not the whole session since it began).
+        Store.stamp(getGameTime():getWorldAgeHours())
         -- Recent plans, in steps, when they changed: a crash loses at most a couple of minutes.
         if Route.Drafts.dirty and not Work.busy("draftsSave") then
             local dstep, dout = Store.saveJob("drafts", Route.Drafts.rows())
