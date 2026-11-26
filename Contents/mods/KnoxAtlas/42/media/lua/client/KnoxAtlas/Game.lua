@@ -5,6 +5,7 @@ local Snap = require "KnoxAtlas/Snap"
 local Work = require "KnoxAtlas/Work"
 local Util = require "KnoxAtlas/Util"
 local Items = require "KnoxAtlas/Items"
+local Recipes = require "KnoxAtlas/Recipes"
 local Loot = require "KnoxAtlas/Loot"
 local World = require "KnoxAtlas/World"
 local Roads = require "KnoxAtlas/Roads"
@@ -163,6 +164,8 @@ end
 
 function Game.buildIndex()
     Game.ready = false
+    -- The metagrid zones at a point, for the map's regions (World.regionAt).
+    World.zonesAt = function(x, y) return getWorld():getMetaGrid():getZonesAt(math.floor(x), math.floor(y), 0) end
     local modifiers = {}
     -- Set up one step at a time: even finding what there is to read takes a moment.
     local function lazily(make)
@@ -173,6 +176,8 @@ function Game.buildIndex()
         end
     end
     Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end))
+    -- After the items: a recipe lists the items it makes and needs by name.
+    Work.add("recipes", lazily(function() return Recipes.builder(getScriptManager():getAllCraftRecipes(), getScriptManager():getAllBuildableRecipes()) end))
     Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end))
     Work.add("loot", lazily(function()
         return Loot.builder({ suburbs = SuburbsDistributions, procedural = ProceduralDistributions and ProceduralDistributions.list, vehicles = VehicleDistributions,
@@ -188,7 +193,7 @@ function Game.buildIndex()
     Work.add("roads", lazily(function() return Roads.builder(raw) end), function()
         raw = nil
         Game.ready = true
-        Log.info("index", { items = #Items.groups, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes, roadParts = #Roads.parts,
+        Log.info("index", { items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes, roadParts = #Roads.parts,
             lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
         if Route.exists() then Route.calculate("index ready") end
     end)

@@ -85,6 +85,34 @@ function World.title(b)
     return b.title
 end
 
+-- The map's own region at a point: the game's metagrid zones of type "Region" (Muldraugh,
+-- West Point, ...), which the map files register. `World.zonesAt(x, y)` is set by Game
+-- (getWorld():getMetaGrid():getZonesAt) so this stays plain Lua. Returns the name the map
+-- itself shows (its MapLabel text) in lower case, or the zone's own name where it has no
+-- label; nil where the game gives none: no region is unknown, not "outside every region".
+function World.regionAt(x, y)
+    if not World.zonesAt or not x or not y then return nil end
+    local zones = World.zonesAt(x, y)
+    if not zones then return nil end
+    for i = 0, zones:size() - 1 do
+        local zone = zones:get(i)
+        if zone:getType() == "Region" then
+            local raw = zone:getName()
+            if raw and raw ~= "" then
+                local label = getTextOrNull and getTextOrNull("MapLabel_" .. raw)
+                return string.lower(label or raw)
+            end
+        end
+    end
+    return nil
+end
+
+-- The region of a building (its middle), worked out once.
+function World.regionOf(b)
+    if b.region == nil then b.region = World.regionAt(b.cx, b.cy) or false end
+    return b.region or nil
+end
+
 function World.icon(b)
     local kind = World.kind(b)
     local category = kind and Names.category(kind)
