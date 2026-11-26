@@ -459,7 +459,9 @@ function Route.preview(change, done, serial)
     -- When legs were still being worked out, the length now is only rough.
     local unsure = Route.busy or false
     for _, l in ipairs(Route.legs) do if l.pending or l.waiting then unsure = true end end
-    local p = { plan = trial, legs = {}, revision = Route.version, length = 0, before = 0, unsure = unsure }
+    local ox, oy = Route.env.position()
+    -- Where the legs are worked out from, put in place with them.
+    local p = { plan = trial, legs = {}, revision = Route.version, length = 0, before = 0, unsure = unsure, originX = ox, originY = oy }
     local i, step, out = 1, nil, nil
     local b, bstep, bout = 1, nil, nil
     local function advance()
@@ -543,6 +545,7 @@ function Route.apply(p)
     Route.dirty = true
     Route.version = Route.version + 1
     Route.legs = p.legs
+    Route.originX, Route.originY = p.originX or Route.originX, p.originY or Route.originY
     Route.legSerial = (Route.legSerial or 0) + 1
     for _, l in ipairs(Route.legs) do l.waiting, l.pending = nil, nil end
     Route.length = p.length

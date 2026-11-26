@@ -2719,5 +2719,54 @@ test("noticed, fourth review: undo gives back the list of recent plans exactly; 
     Route.clear() Route.drafts = {} Route.resetUndo()
 end)
 
+test("noticed, final review: a preview's origin goes in with its legs; a leg off the panel costs no drawing; a change in what is known of a leg is never replayed over", function()
+    town2() px, py = 100, 10
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 60 }, "last")
+    Route.calculate("test")
+    px, py = 120, 10
+    local got
+    Route.preview(Route.reverse, function(p) got = p end)
+    eq(Route.apply(got), true)
+    eq(Route.originX, 120, "the connector starts where the preview measured it from") eq(Route.originY, 10)
+    Route.clear() Route.resetUndo()
+    local MapLayer = require "KnoxAtlas/ui/MapLayer"
+    local Game = require "KnoxAtlas/Game"
+    local savedPos, savedLegs, savedClock, savedKnown = Game.position, Route.legs, getTimestampMs, Game.known
+    local savedAll = Options.get("unexplored")
+    Game.position = function() return 0, 0, 0 end
+    getTimestampMs = function() return 5000 end
+    local calls = {}
+    local map = { width = 400, height = 400, javaObject = { DrawLine = function(_, _, x1, y1, x2, y2) calls[#calls + 1] = { x1, y1 } end, DrawTextureScaledColor = function() end } }
+    local function to(x, y) return x, y end
+    -- A road leg wholly to the left of the panel: nothing drawn, and its stretches are
+    -- not worked out while it is out of sight.
+    Game.known = function() return true end
+    local road = { pts = { -900, 50, -700, 50, -500, 80 }, stop = { x = -500, y = 80 }, startGap = 0, endGap = 0 }
+    Route.legs = { road }
+    MapLayer.drawRoute(map, to, 1, false, nil)
+    eq(#calls, 0)
+    -- A leg partly undiscovered, kept and replayed; once its refresh is due and the rest
+    -- has been found, the next frames draw it as road rather than replaying the dashes.
+    local widths = {}
+    map.javaObject.DrawLine = function(_, _, x1, y1, x2, y2, width) widths[#widths + 1] = width end
+    Game.known = function(x) return x < 150 end
+    local visible = { pts = { 50, 50, 200, 50, 350, 80 }, stop = { x = 350, y = 80 }, startGap = 0, endGap = 0 }
+    Route.legs = { visible }
+    for _ = 1, 3 do MapLayer.drawRoute(map, to, 1, false, "view") end
+    eq(map.kaRouteKey ~= nil, true, "kept") eq(visible.runsDone, false)
+    local function dashes() local n = 0 for _, wd in ipairs(widths) do if wd == 3 then n = n + 1 end end return n end
+    eq(dashes() > 0, true, "the undiscovered part is dashed")
+    local rev = MapLayer.runsRev
+    Game.known = function() return true end
+    getTimestampMs = function() return 5000 + 4000 + 350 + 1 end
+    MapLayer.drawRoute(map, to, 1, false, "view")
+    eq(MapLayer.runsRev > rev, true, "what is known of it changed")
+    widths = {}
+    MapLayer.drawRoute(map, to, 1, false, "view")
+    eq(dashes(), 0, "drawn as road now, not replayed as before")
+    Game.position, Route.legs, getTimestampMs, Game.known = savedPos, savedLegs, savedClock, savedKnown
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
