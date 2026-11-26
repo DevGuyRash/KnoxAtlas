@@ -44,22 +44,49 @@ function Ask.tell(intent, text)
     return box
 end
 
--- Two answers and a cancel, as a menu where the pointer is, for a choice between two ways
--- of doing something.
+-- Two answers and a cancel, for a choice between two ways of doing something. Lines in
+-- `text` are separated by "\\n" as in the game's own dialogs.
 function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
-    local menu = ISContextMenu.get(0, getMouseX(), getMouseY())
-    menu:addOption(text, nil, nil).notAvailable = true
-    local function pick(fn, which)
+    local lines = {}
+    for line in string.gmatch(string.gsub(text, "\\n", "\n") .. "\n", "(.-)\n") do lines[#lines + 1] = line end
+    local font = UIFont.Small
+    local tm = getTextManager()
+    local w = 0
+    for _, line in ipairs(lines) do w = math.max(w, tm:MeasureStringX(font, line)) end
+    local buttons = { firstLabel, secondLabel, getText("UI_Cancel") }
+    local bw = 0
+    for _, label in ipairs(buttons) do bw = math.max(bw, tm:MeasureStringX(font, label) + 24) end
+    w = math.max(w + 32, bw * 3 + 40)
+    local lineH = tm:getFontHeight(font)
+    local h = 20 + #lines * lineH + 16 + lineH + 10 + 14
+    local panel = ISPanel:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h)
+    panel:initialise()
+    panel.backgroundColor = { r = 0, g = 0, b = 0, a = 0.85 }
+    panel.moveWithMouse = true
+    local function close(fn, which)
+        panel:setVisible(false)
+        panel:removeFromUIManager()
+        if not fn then trace:finish(false, "cancelled") return end
         Log.current = trace
         local ok, result = Log.guard("ask:" .. intent, fn)
         trace:finish(ok and result ~= false, which)
     end
-    menu:addOption(firstLabel, nil, function() pick(first, "first") end)
-    menu:addOption(secondLabel, nil, function() pick(second, "second") end)
-    if JoypadState.players[1] then setJoypadFocus(0, menu) end
-    return menu
+    local x = (w - (bw * 3 + 16)) / 2
+    local actions = { function() close(first, "first") end, function() close(second, "second") end, function() close(nil) end }
+    for i, label in ipairs(buttons) do
+        local button = ISButton:new(x + (i - 1) * (bw + 8), h - lineH - 24, bw, lineH + 10, label, panel, actions[i])
+        button:initialise()
+        panel:addChild(button)
+    end
+    panel.render = function(self)
+        for i, line in ipairs(lines) do self:drawTextCentre(line, w / 2, 14 + (i - 1) * lineH, 1, 1, 1, 1, font) end
+    end
+    panel:addToUIManager()
+    panel:setAlwaysOnTop(true)
+    if JoypadState.players[1] then setJoypadFocus(0, panel) end
+    return panel
 end
 
 -- A yes or no question, for what cannot be undone.
