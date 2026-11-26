@@ -144,7 +144,7 @@ def check_mechanics(game):
         ("construction, seen hours and safehouse (respawnInChunk)", all(w in area for w in ("constructionPreventsLootRespawn", "seenHoursPreventLootRespawn", "safehousePreventsLootRespawn", "haveConstruction", "getHoursSinceLastSeen", "SafeHouse.getSafeHouse"))),
         ("looted containers only, not corpses, player-built or composters (respawnInChunk)", all(w in area for w in ("isHasBeenLooted", "IsoDeadBody", "IsoThumpable", "IsoCompost")) and "ItemContainer.explored" in area),
         ("strictly fewer than the limit (respawnInContainer)", re.search(r"maxItemsForLootRespawn.*?getValue:\(\)I\s+\d+: istore_3\s+\d+: iload_2\s+\d+: iload_3\s+\d+: if_icmplt", container, re.S) is not None),
-        ("the refill is the ordinary loot roll, and looted is cleared only when it added something (respawnInContainer)", "ItemPickerJava.fillContainer" in container and "setHasBeenLooted:(Z)V" in container),
+        ("the refill is the ordinary loot roll, and looted is cleared only when it added something (respawnInContainer)", re.search(r"fillContainer.*?if_icmpne\s+\d+\s+\d+: return.*?setHasBeenLooted:\(Z\)V", container, re.S) is not None),
     ]
     for what, ok in facts:
         if not ok:

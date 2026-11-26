@@ -101,10 +101,12 @@ function Restock.status(rules, c, place, now)
 end
 
 -- A server option, so it only exists on one.
+-- Single player has no server rule (false); a client that cannot read the option does not know (nil).
 function Restock.safehouseRule()
     if not isClient() then return false end
     local o = getServerOptions():getOptionByName("SafehousePreventsLootRespawn")
-    return o ~= nil and o:getValue() == true
+    if o == nil then return nil end
+    return o:getValue() == true
 end
 
 local function inSafehouse(x, y)
@@ -125,7 +127,7 @@ function Restock.rules()
     end
     -- A rule this game does not have stays nil: unknown, not zero.
     return { interval = value("HoursForLootRespawn"), maxItems = value("MaxItemsForLootRespawn"),
-        seenHours = value("SeenHoursPreventLootRespawn") or 0, construction = value("ConstructionPreventsLootRespawn") == true, safehouse = Restock.safehouseRule(),
+        seenHours = value("SeenHoursPreventLootRespawn") or 0, construction = value("ConstructionPreventsLootRespawn"), safehouse = Restock.safehouseRule(),
         unverified = (Restock.verdict ~= nil and Restock.verdict.state ~= "verified") or nil }
 end
 

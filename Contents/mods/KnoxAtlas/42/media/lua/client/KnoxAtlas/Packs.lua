@@ -504,8 +504,9 @@ function Packs.settingsRows()
     for _, id in ipairs(Packs.list) do
         local p = Packs.providers[id]
         local l = Packs.ledger[id] or {}
-        if p.manifest then
-            rows[#rows + 1] = { id = id, off = Packs.settings.off[id] or nil, mod = p.mod, version = p.manifest.version, workshop = l.workshop, since = l.since, read = l.read,
+        -- A source whose copy was let go has no manifest, but it is still the player's choices.
+        if p.manifest or Packs.ledger[id] then
+            rows[#rows + 1] = { id = id, off = Packs.settings.off[id] or nil, mod = p.mod or l.mod, version = p.manifest and p.manifest.version or nil, workshop = l.workshop, since = l.since, read = l.read,
                 firstVersion = l.firstVersion, access = l.access, schema = l.schema, retention = l.retention, approved = l.approved, expired = l.expired }
         end
     end
@@ -539,10 +540,10 @@ function Packs.applySettings(rows)
             if row.off == true then Packs.settings.off[row.id] = true end
             Packs.known[#Packs.known + 1] = row.id
             if type(row.mod) == "string" then Packs.modOf[row.mod] = row.id end
-            -- A source with no ledger yet was in use before there was one: the player had it on, so
-            -- it counts as allowed, said so.
-            Packs.ledger[row.id] = { workshop = row.workshop, since = row.since, read = row.read, firstVersion = row.firstVersion, access = row.access, schema = row.schema,
-                retention = row.retention, approved = row.approved or (row.since == nil and "earlier" or nil), expired = row.expired }
+            -- A source with no ledger yet was there before there was one: unless the player had turned it
+            -- off, it counts as allowed by having been left on, said so.
+            Packs.ledger[row.id] = { mod = row.mod, workshop = row.workshop, since = row.since, read = row.read, firstVersion = row.firstVersion, access = row.access, schema = row.schema,
+                retention = row.retention, approved = row.approved or ((row.since == nil and row.off ~= true) and "earlier" or nil), expired = row.expired }
         elseif type(row.first) == "string" and Packs.settings.first[row.first] and type(row.ids) == "table" then
             for _, id in ipairs(row.ids) do if type(id) == "string" then table.insert(Packs.settings.first[row.first], id) end end
         end
@@ -571,8 +572,9 @@ function Packs.loadJob(env)
         local says = (fresh and fresh.manifest) or (kept and kept.manifest)
         local purge, expired = false, false
         if kept and says then
+            -- Counted from when the pack was last read well, whether it is installed (and broken) or gone.
             if Packs.keepDays(says) == 0 then purge, kept = true, nil
-            elseif now and l.read and not fresh and now - l.read > Packs.keepDays(says) * 86400 then purge, expired, kept = true, true, nil end
+            elseif now and l.read and not (fresh and fresh.cols) and now - l.read > Packs.keepDays(says) * 86400 then purge, expired, kept = true, true, nil end
         end
         -- The clock of a copy that was kept before the ledger starts when the ledger does.
         if kept and now and not l.read then l.read = now end
@@ -586,7 +588,7 @@ function Packs.loadJob(env)
             if older then use, state, why = "cache", "stale", refusedWhy
             else use, state, why = nil, refusal, refusedWhy end
         end
-        local p = { id = id, mod = mod, state = state, why = why }
+        local p = { id = id, mod = mod, state = state, why = why, refused = refusal }
         if purge then p.purge = true end
         if expired then p.why = "its kept copy was dropped after " .. tostring(Packs.keepDays(says)) .. " days without its pack" end
         if use == "pack" then
@@ -596,7 +598,8 @@ function Packs.loadJob(env)
         elseif use == "cache" then
             p.manifest, p.cols, p.from, p.sum = kept.manifest, kept.cols, "cache", kept.sum
         else
-            p.manifest = (fresh and fresh.manifest) or (kept and kept.manifest)
+            -- What the source was, even with its copy let go: its ledger and the player's choices stay with it.
+            p.manifest = (fresh and fresh.manifest) or (kept and kept.manifest) or says
         end
         -- The ledger: where it came from and when, and what its provider says of the data.
         if p.manifest then

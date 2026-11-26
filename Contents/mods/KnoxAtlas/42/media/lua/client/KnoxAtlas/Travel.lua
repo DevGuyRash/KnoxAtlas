@@ -121,7 +121,9 @@ end
 -- One trip's total as a sample. Before it joins the earlier ones, the interval they gave for it is
 -- held against what it took (Travel.cover): trips not used to make an interval are what judge it.
 function Travel.commit(expected, actual)
-    local lo, hi = Travel.interval(expected)
+    -- The interval as it was before any widening: the widening is what this judges, so it must not be
+    -- judged by its own result (that would widen, then narrow, then widen again).
+    local lo, hi = Travel.interval(expected, true)
     if lo then
         local c = Travel.cover
         if c.n >= Travel.COVER then c.hit, c.n = c.hit * (Travel.COVER - 1) / Travel.COVER, Travel.COVER - 1 end
@@ -154,7 +156,7 @@ end
 
 -- An interval around the expected time of a trip from how earlier trips went: about 90 in 100
 -- within it, if they are like those; nil until there are five trips.
-function Travel.interval(expected)
+function Travel.interval(expected, unwidened)
     local s = Travel.eta
     if not s or s.n < 5 then return nil end
     -- A prediction interval for the next trip: Student's t for the few trips there are, and
@@ -167,7 +169,7 @@ function Travel.interval(expected)
     -- Past the table, the value for the smallest degrees in each band (the wider one).
     local T2 = { [11] = 1.796, [12] = 1.782, [13] = 1.771, [14] = 1.761, [15] = 1.753 }
     local tq = T[df] or T2[df] or (df <= 20 and 1.746) or (df <= 30 and 1.721) or (df <= 60 and 1.697) or 1.671
-    local w = tq * sd * math.sqrt(1 + 1 / s.n) * Travel.widening()
+    local w = tq * sd * math.sqrt(1 + 1 / s.n) * (unwidened and 1 or Travel.widening())
     return expected * math.exp(s.mean - w), expected * math.exp(s.mean + w)
 end
 

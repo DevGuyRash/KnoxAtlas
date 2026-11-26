@@ -183,8 +183,11 @@ function Game.buildIndex()
     Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end))
     Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end))
     -- Which building each basement lies under, so a building's totals can say a basement was not counted.
-    Work.add("basements", lazily(function() return World.linker(function(x, y) return getWorld():getMetaGrid():getBuildingAt(x, y) end) end), function()
+    -- Until that is done (or if it fails) a building's totals are not complete (Memory.underKnown).
+    Memory.underKnown = false
+    Work.add("basements", lazily(function() return World.linker(function(x, y) return getWorld():getMetaGrid():getBuildingAt(x, y, 0) end) end), function()
         Memory.under = World.under
+        Memory.underKnown = true
         Memory.version = Memory.version + 1
         local linked = 0
         for _, list in pairs(World.under) do linked = linked + #list end
@@ -611,7 +614,8 @@ function Game.checkManifest()
         if before.game ~= now.game or before.mods ~= now.mods or (before.layout ~= nil and before.layout ~= now.layout) then Game.tell("indexChanged") end
     end
     -- Written in the background: a first write creates files, which takes a while.
-    if not before or #changed > 0 then
+    -- (Also once for a manifest from before the layout of the mods was kept.)
+    if not before or #changed > 0 or before.layout == nil then
         local step, out = Store.saveJob("manifest", { now })
         Work.add("manifestSave", step, function() if not out.ok then Log.warn("manifest", { what = "not saved" }) end end)
     end

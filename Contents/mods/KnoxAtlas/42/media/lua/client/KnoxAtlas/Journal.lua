@@ -79,7 +79,15 @@ function Journal.gap(info, now, days)
     if not Journal.WHY[info.why] or not Util.num(info.since) or not Util.num(info.at) or info.since > info.at then return nil end
     for i = #Journal.entries, math.max(1, #Journal.entries - 20), -1 do
         local e = Journal.entries[i]
-        if e.kind == "gap" and e.why == info.why and e.key == info.key and e.since == info.since then return e end
+        if e.kind == "gap" and e.why == info.why and e.key == info.key and e.since == info.since then
+            -- Still not seen: the span goes on to now.
+            if info.at > e.at then
+                e.at = info.at
+                Journal.dirty = true
+                Journal.version = Journal.version + 1
+            end
+            return e
+        end
     end
     return push({ kind = "gap", at = info.at, since = info.since, why = info.why, key = info.key, x = info.x, y = info.y, z = info.z, name = info.name }, now, days)
 end
@@ -165,8 +173,10 @@ local function entryOf(row)
         end
     end
     if row.t == "gap" and num(row.at) and num(row.since) and row.since <= row.at and Journal.WHY[row.why] then
-        -- Where it was, when it was about one container; a span of the whole world has no place.
-        local here = type(row.key) == "string" and num(row.x) and num(row.y)
+        -- Where it was, when it was about one container; a span of the whole world has no place. A row
+        -- that names a container without its position is not read, not widened to the whole world.
+        local here = row.key ~= nil
+        if here and not (type(row.key) == "string" and num(row.x) and num(row.y)) then return nil end
         return { kind = "gap", at = row.at, since = row.since, why = row.why, key = here and row.key or nil, x = here and row.x or nil, y = here and row.y or nil,
             z = here and num(row.z) and row.z or nil, name = here and type(row.name) == "string" and row.name or nil }
     end

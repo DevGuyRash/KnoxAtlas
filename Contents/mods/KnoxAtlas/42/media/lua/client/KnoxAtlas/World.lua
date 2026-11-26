@@ -75,11 +75,13 @@ function World.builder(list)
     end
 end
 
--- Which building each basement lies under, as a job. `at(x, y)` gives the building def on the
--- ground at a tile (IsoMetaGrid.getBuildingAt, which looks at level 0), or nil. A basement
--- is tried at its middle and just inside its four corners; one with nothing above any of
--- them stays unlinked, which is the same as not knowing. World.under[id] lists the ids of
--- the basements under the building `id`.
+-- Which building each basement lies under, as a job. `at(x, y)` gives the building def that has a
+-- room on the ground floor at a tile, or nil: IsoMetaGrid.getBuildingAt(x, y, 0), which asks the
+-- chunk's rooms at that level. (The two-argument getBuildingAt takes the first building whose
+-- bounding box holds the tile, a basement included, so it is not used.) A basement is probed at its
+-- middle and just inside its four corners and goes under the building most of those land in; one
+-- with nothing above any of them stays unlinked, and no building is qualified by it.
+-- World.under[id] lists the ids of the basements under the building `id`.
 function World.linker(at)
     local i = 1
     World.under = {}
@@ -90,15 +92,20 @@ function World.linker(at)
             i = i + 1
             if b.basement then
                 local probes = { { b.cx, b.cy }, { b.x + 1, b.y + 1 }, { b.x2 - 1, b.y + 1 }, { b.x + 1, b.y2 - 1 }, { b.x2 - 1, b.y2 - 1 } }
+                local votes, best, bestVotes = {}, nil, 0
                 for _, p in ipairs(probes) do
                     local above = World.fromDef(at(math.floor(p[1]), math.floor(p[2])))
                     if above and not above.basement then
-                        local list = World.under[above.id]
-                        if not list then list = {} World.under[above.id] = list end
-                        list[#list + 1] = b.id
-                        b.over = above.id
-                        break
+                        votes[above.id] = (votes[above.id] or 0) + 1
+                        -- The first to reach the most votes keeps the lead: the middle's building on a tie.
+                        if votes[above.id] > bestVotes then best, bestVotes = above, votes[above.id] end
                     end
+                end
+                if best then
+                    local list = World.under[best.id]
+                    if not list then list = {} World.under[best.id] = list end
+                    list[#list + 1] = b.id
+                    b.over = best.id
                 end
             end
         end

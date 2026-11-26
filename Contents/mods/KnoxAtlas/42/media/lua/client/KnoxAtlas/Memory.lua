@@ -253,19 +253,28 @@ function Memory.looked(state) return state and (state.seen or 0) + (state.forgot
 -- was counted (state.below). Returns { known, looked, complete, missing }: `known` and
 -- `looked` are at least these many whenever `complete` is false, and `missing` is how many
 -- below-ground parts were never counted. A basement nobody entered is a part never counted,
--- not an empty one.
+-- not an empty one; one counted whole with nothing in it is counted. Until the basements have
+-- been linked to their buildings (Memory.underKnown) nothing is complete.
+local EMPTY = {}
+Memory.underKnown = true
+
+-- known, looked, missing, complete, and whether every part was looked into by its own count (one
+-- part's extra looks never stand in for another's missing ones).
 local function counted(id)
     local state = Memory.buildings[id]
     local known, looked = (state and state.known) or 0, Memory.looked(state)
+    local every = looked >= known
     local missing = (state and state.below) and 1 or 0
-    for _, under in ipairs(Memory.under[id] or {}) do
+    for _, under in ipairs(Memory.under[id] or EMPTY) do
         local bs = Memory.buildings[under]
         if bs then
-            known, looked = known + (bs.known or 0), looked + Memory.looked(bs)
+            local k, l = bs.known or 0, Memory.looked(bs)
+            known, looked = known + k, looked + l
+            if l < k then every = false end
         end
-        if not (bs and bs.whole and (bs.known or 0) > 0) then missing = missing + 1 end
+        if not (bs and bs.whole and bs.known ~= nil) then missing = missing + 1 end
     end
-    return known, looked, missing, state ~= nil and state.whole == true and missing == 0
+    return known, looked, missing, state ~= nil and state.whole == true and missing == 0 and Memory.underKnown ~= false, every
 end
 
 function Memory.totals(id)
@@ -275,8 +284,8 @@ end
 
 -- Every container counted was looked into, and the count is of everything there is.
 local function searched(id)
-    local known, looked, _, complete = counted(id)
-    return complete and known > 0 and looked >= known
+    local known, looked, _, complete, every = counted(id)
+    return complete and every and known > 0 and looked >= known
 end
 
 -- Done, by the player's word or by the count.
@@ -292,8 +301,9 @@ function Memory.progress(b)
     local state = Memory.buildings[b.id]
     if not state then return nil end
     if state.done then return "marked" end
-    if searched(b.id) then return "done" end
-    if select(2, counted(b.id)) > 0 then return "partial" end
+    local known, looked, _, complete, every = counted(b.id)
+    if complete and every and known > 0 and looked >= known then return "done" end
+    if looked > 0 then return "partial" end
     return state.entered and "entered" or nil
 end
 
@@ -390,6 +400,7 @@ local function restored(row)
     end
     if type(row.at) ~= "number" then row.at = 0 end
     if row.epoch ~= nil and not Util.whole(row.epoch, 0, 1e6) then row.epoch = nil end
+    if row.rs ~= nil and not Util.whole(row.rs, 0, 1e6) then row.rs = nil end
     -- Only a table of type names to type names; anything else is not what the game declared.
     if row.becomes ~= nil then
         local becomes = nil

@@ -96,6 +96,7 @@ local function describe(container, key, sq, parent)
     local b = building and World.fromDef(building:getDef()) or nil
     return { key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(), type = container:getType(),
         name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n, becomes = becomes, epoch = Revisit.worldEpoch > 0 and Revisit.worldEpoch or nil,
+        rs = Revisit.rulesSerial > 0 and Revisit.rulesSerial or nil,
         at = getGameTime():getWorldAgeHours(), looted = looted(container), playerMade = instanceof(parent, "IsoThumpable") or instanceof(parent, "IsoCompost") or nil }
 end
 
@@ -206,8 +207,9 @@ local function see(container, why, fresh)
     -- A revisit of loot that was taken from: evidence for the revisit model, whatever it found.
     -- Looted is known in single player; a multiplayer client is never told, and its
     -- revisits are kept in groups of their own.
-    -- Not when the baseline is from another world generation: that is not evidence about this one.
-    if fresh and old and not rebased and (old.looted == true or (isClient() and old.looted == nil)) and not record.mine and not record.playerMade and not old.gone then
+    -- Not when the baseline is from another world generation, or from before the loot rules last changed:
+    -- the whole interval would be put down to rules that were only in force for part of it.
+    if fresh and old and not rebased and (old.rs or 0) == (record.rs or 0) and (old.looted == true or (isClient() and old.looted == nil)) and not record.mine and not record.playerMade and not old.gone then
         local Restock = require "KnoxAtlas/Restock"
         local Names = require "KnoxAtlas/Names"
         local cat = record.room and Names.category(record.room)

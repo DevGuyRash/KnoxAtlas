@@ -21,7 +21,12 @@ local Revisit = { groups = {}, scores = {}, seen = {}, dirty = false, version = 
     -- Counters that start new generations: one for the world being generated differently, one for
     -- rules that are not in a group's key (what the construction and safehouse options say). With
     -- the last profile and rules seen, so a change between sessions is noticed too.
-    worldEpoch = 0, rulesEpoch = 0, world = nil, rulesSeen = nil }
+    worldEpoch = 0, rulesEpoch = 0, world = nil, rulesSeen = nil,
+    -- Goes up whenever any loot rule changed; a container seen under another serial is not a baseline
+    -- for revisit evidence (an interval A, then B, then A again still separates what was seen under each).
+    rulesSerial = 0,
+    -- How many groups each scope (generation and mode) has: a scope with none keeps no scores.
+    scopeGroups = {} }
 
 Revisit.BUCKETS = { 24, 72, 168, 720 } -- hours: under a day, three days, a week, a month, more
 Revisit.WINDOW = 24 -- hours: revisits in one building within one window are one outcome
@@ -58,7 +63,14 @@ local function parentOf(key)
     return scope and (scope .. "|*|" .. bucket) or nil
 end
 
-local function link(key, on)
+-- A group joins or leaves its parent and its scope. A scope left with no group keeps no scores
+-- (past the most groups a generation that is no longer used would otherwise leave its coverage for
+-- good), except the one `keep` names, which is being started.
+local function link(key, on, keep)
+    local scope = Revisit.scopeOf(key)
+    local n = (Revisit.scopeGroups[scope] or 0) + (on and 1 or -1)
+    Revisit.scopeGroups[scope] = n > 0 and n or nil
+    if n <= 0 and scope ~= keep then Revisit.scores[scope] = nil end
     local parent = parentOf(key)
     if not parent then return end
     local set = Revisit.members[parent]
@@ -67,6 +79,7 @@ local function link(key, on)
         set[key] = true
     elseif set then
         set[key] = nil
+        if Util.isEmpty(set) then Revisit.members[parent] = nil end
     end
 end
 
@@ -87,7 +100,7 @@ local function group(key)
         end
         if n >= Revisit.MOST_GROUPS and leastKey then
             Revisit.groups[leastKey] = nil
-            link(leastKey, false)
+            link(leastKey, false, scope)
         end
         g = { s = 0, f = 0 }
         Revisit.groups[key] = g
@@ -311,11 +324,7 @@ function Revisit.noteWorld(profile)
     local same = old ~= nil
     for _, name in ipairs(Revisit.WORLD) do if (old and old[name]) ~= merged[name] then same = false end end
     Revisit.world = merged
-    if #changed > 0 then
-        Revisit.worldEpoch = Revisit.worldEpoch + 1
-        -- What was weighed about the interval was weighed about another world.
-        Revisit.hypo = Hypotheses.new()
-    end
+    if #changed > 0 then Revisit.worldEpoch = Revisit.worldEpoch + 1 end
     if #changed > 0 or not same then
         Revisit.dirty = true
         Revisit.version = Revisit.version + 1
@@ -345,6 +354,7 @@ function Revisit.noteRules(rules)
     local fresh = old == nil
     for _, name in ipairs(Revisit.RULES) do if old and old[name] ~= merged[name] then fresh = true end end
     Revisit.rulesSeen = merged
+    if #changed > 0 then Revisit.rulesSerial = Revisit.rulesSerial + 1 end
     -- Only a change the key does not carry needs a generation of its own.
     local others = false
     for _, name in ipairs(changed) do if name == "construction" or name == "safehouse" then others = true end end
@@ -380,7 +390,7 @@ function Revisit.rows()
     end
     if Revisit.rulesSeen or Revisit.rulesEpoch > 0 then
         local r = Revisit.rulesSeen or {}
-        rows[#rows + 1] = { t = "rules", epoch = Revisit.rulesEpoch, interval = r.interval, maxItems = r.maxItems, seenHours = r.seenHours, construction = r.construction, safehouse = r.safehouse }
+        rows[#rows + 1] = { t = "rules", epoch = Revisit.rulesEpoch, serial = Revisit.rulesSerial > 0 and Revisit.rulesSerial or nil, interval = r.interval, maxItems = r.maxItems, seenHours = r.seenHours, construction = r.construction, safehouse = r.safehouse }
     end
     return rows
 end
@@ -393,7 +403,7 @@ function Revisit.accept(row)
     if row.t == "seen" and type(row.id) == "string" then return row end
     if row.t == "world" and require("KnoxAtlas/Util").whole(row.epoch, 0, 1e6) and (row.maps == nil or type(row.maps) == "string") and (row.seed == nil or type(row.seed) == "string")
         and (row.cells == nil or type(row.cells) == "string") then return row end
-    if row.t == "rules" and require("KnoxAtlas/Util").whole(row.epoch, 0, 1e6) and (row.interval == nil or num(row.interval)) and (row.maxItems == nil or num(row.maxItems))
+    if row.t == "rules" and require("KnoxAtlas/Util").whole(row.epoch, 0, 1e6) and (row.serial == nil or require("KnoxAtlas/Util").whole(row.serial, 0, 1e6)) and (row.interval == nil or num(row.interval)) and (row.maxItems == nil or num(row.maxItems))
         and (row.seenHours == nil or num(row.seenHours)) and (row.construction == nil or type(row.construction) == "boolean") and (row.safehouse == nil or type(row.safehouse) == "boolean") then return row end
     if row.t == "hypo" and type(row.w) == "table" and #row.w == Hypotheses.SIZE and num(row.n) then
         local sum = 0
@@ -431,7 +441,7 @@ function Revisit.load(rows)
         elseif row.t == "world" and Revisit.accept(row) then
             Revisit.worldEpoch, Revisit.world = row.epoch, { maps = row.maps, seed = row.seed, cells = row.cells }
         elseif row.t == "rules" and Revisit.accept(row) then
-            Revisit.rulesEpoch = row.epoch
+            Revisit.rulesEpoch, Revisit.rulesSerial = row.epoch, row.serial or 0
             Revisit.rulesSeen = { interval = row.interval, maxItems = row.maxItems, seenHours = row.seenHours, construction = row.construction, safehouse = row.safehouse }
         elseif row.t == "seen" and type(row.id) == "string" and not Revisit.seen[row.id] and (Revisit.seenCount or 0) < Revisit.MOST_SEEN then
             Revisit.seen[row.id] = true
@@ -440,12 +450,16 @@ function Revisit.load(rows)
             Revisit.seenCount = (Revisit.seenCount or 0) + 1
         end
     end
+    -- Scores of a scope none of whose groups is kept are not kept.
+    for id in pairs(Revisit.scores) do
+        if not Revisit.scopeGroups[id] then Revisit.scores[id] = nil end
+    end
     Revisit.dirty = false
 end
 
 function Revisit.reset()
     Revisit.groups, Revisit.scores, Revisit.hypo, Revisit.members = {}, {}, Hypotheses.new(), {}
-    Revisit.worldEpoch, Revisit.rulesEpoch, Revisit.world, Revisit.rulesSeen = 0, 0, nil, nil
+    Revisit.worldEpoch, Revisit.rulesEpoch, Revisit.world, Revisit.rulesSeen, Revisit.rulesSerial, Revisit.scopeGroups = 0, 0, nil, nil, 0, {}
     Revisit.seen, Revisit.seenCount, Revisit.dirty, Revisit.order, Revisit.head, Revisit.tail = {}, 0, false, {}, 1, 0
     Revisit.version = Revisit.version + 1
 end

@@ -1025,7 +1025,10 @@ function Actions.sourceMenu(id)
     -- The ledger: where it came from, how its data may be used, its schema and how long a copy is kept.
     for _, line in ipairs(Actions.sourceLedger(id)) do rows[#rows + 1] = { id = "ledger", info = true, label = line } end
     rows[#rows + 1] = { id = "allow", label = t("source_allow"),
-        when = function() return p.state == "unapproved" and Game.loaded and not Work.busy("packs"), "nothing to allow" end,
+        when = function()
+            local l = Packs.ledger[id]
+            return p.refused == "unapproved" and not (l and l.approved) and Game.loaded and not Work.busy("packs"), "nothing to allow"
+        end,
         run = function()
             Packs.approve(id, getTimestamp())
             changed("allowed")
