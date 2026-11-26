@@ -541,6 +541,7 @@ function SearchBox:show(text, job, began)
     local Packs = require "KnoxAtlas/Packs"
     local missing = #Packs.problems()
     if job.packsBusy then rows[#rows + 1] = { title = t("sourcesBusy"), icon = "map_book" } end
+    if job.recipesMissing then rows[#rows + 1] = { title = t("recipesMissing") } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()

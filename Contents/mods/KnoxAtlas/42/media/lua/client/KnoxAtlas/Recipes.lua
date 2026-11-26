@@ -40,14 +40,17 @@ function Recipes.builder(craft, build)
     -- a plain name when it accepts anything.
     local function line(io, input)
         local rt = io:getResourceType()
+        local kind, got = nil, nil
         if rt == ResourceType.Item then
             if input and io:isAcceptsAnyItem() then return nil, "any item" end
-            return "item", input and io:getPossibleInputItems() or io:getPossibleResultItems()
+            kind, got = "item", input and io:getPossibleInputItems() or io:getPossibleResultItems()
         elseif rt == ResourceType.Fluid then
             if input and io:isAcceptsAnyFluid() then return nil, "any fluid" end
-            return "fluid", input and io:getPossibleInputFluids() or io:getPossibleResultFluids()
+            kind, got = "fluid", input and io:getPossibleInputFluids() or io:getPossibleResultFluids()
         end
-        return nil, nil
+        -- A list the game does not give is an empty one here (and the recipe stays).
+        if not got then return nil, nil end
+        return kind, got
     end
 
     local function finish()

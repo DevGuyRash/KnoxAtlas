@@ -22,6 +22,9 @@
 | Loot | `SuburbsDistributions`, `ProceduralDistributions.list`, `VehicleDistributions`; the roll is `ItemPickerJava.doRollItemInternal` | 0.7 s for 117,000 entries |
 | Streets | `UIWorldMap` > `getStreetsAPI()` > `getEditorAPI():setStreetData(file)`. `WorldMapStreets` itself is not exposed to Lua | 0.3 s with the junction graph |
 | Restock rule | `zombie.LootRespawn` | |
+| Crafting and building recipes | `getScriptManager():getAllCraftRecipes()` and `getAllBuildableRecipes()` (the lists the crafting and build windows use). Per recipe `getTranslationName()`, `getCategory()`, `getModID()`, `getInputs()`, `getOutputs()`; per input `getResourceType()` (compare with `ResourceType.Item`), `getPossibleInputItems()`, `isAcceptsAnyItem()`; per output `getPossibleResultItems()`. `getPossibleResultItems()` warns in the game's log for an output that is not an item, so only item outputs are asked. Found with javap and the game's `ISWidgetTooltipInput.lua` | not measured |
+| Item tags (aliases) | `Item:getTags():toArray()`, read with `ipairs` as the game's Lua reads `InventoryItem:getTags()` (which returns the script's own set). Tags are registered in camel case (`base:BallPeenHammer`) | |
+| Regions | `getWorld():getMetaGrid():getZonesAt(x, y, 0)`; zones of type `Region` have the region's name (`WestPoint`), shown by the map as `MapLabel_<name>`. The map files' `regions.lua` is registered by `media/lua/server/metazones/metazoneHandler.lua` on `OnLoadMapZones`; whether a multiplayer client has those zones was not checked, and where it has none a region is not known | |
 | Discovered areas | `WorldMapVisited.getInstance():isKnown(x, y)` | |
 
 All of it is built a millisecond or so per frame after loading, faster while someone waits at the search field. Nothing is cached on disk.

@@ -704,5 +704,6 @@
   "UI_KnoxAtlas_searchNoTrip": "There is no route with stops to look along",
   "UI_KnoxAtlas_searchUncovered": "No stop of the route can supply %1",
   "UI_KnoxAtlas_searchUncoveredUnknown": "%1 stops are not in or beside a building, so what they hold is not known",
+  "UI_KnoxAtlas_recipesMissing": "The game's recipes could not all be read, so some may be missing (the log says why)",
   "UI_KnoxAtlas_tripUnknownStops": "%1 stops are not in or beside a building and could not be checked"
 }

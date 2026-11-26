@@ -2845,8 +2845,8 @@ do
     --   4 (5000,0) toolstore              5 (2000,0) bedroom      6 (2060,0) kitchen
     -- Tables: kitchen counter 40% nails; bedroom wardrobe 20% hammer; toolstore shelves 50% each.
     local function scopeIndex()
-        local step = Items.builder(list({ tagged("Hammer", "Base.Hammer", "Tool", "base:ball_peen_hammer"), tagged("Nails", "Base.Nails", "Material"),
-            tagged("Hand Saw", "Base.Saw", "Tool", "base:saw", "base:sharp_blade") }))
+        local step = Items.builder(list({ tagged("Hammer", "Base.Hammer", "Tool", "base:BallPeenHammer"), tagged("Nails", "Base.Nails", "Material"),
+            tagged("Hand Saw", "Base.Saw", "Tool", "base:Saw", "mymod:sharp_blade", "base:HDD") }))
         while not step() do end
         step = World.builder(list({ building(0, 0, "kitchen", "bedroom"), building(1000, 0, "kitchen"), building(40, 0, "bedroom"), building(5000, 0, "toolstore"),
             building(2000, 0, "bedroom"), building(2060, 0, "kitchen") }))
@@ -3023,6 +3023,7 @@ do
         eq(rows[1].why[1], "name=hammer", "its own name first")
         rows = Search.run("tag:blade", 0, 0, 10, {})
         eq(#rows, 1) eq(rows[1].title, "Hand Saw") eq(rows[1].why[1], "tag=sharp blade")
+        eq(#Search.run("tag:hdd", 0, 0, 10, {}), 1, "a run of capitals stays one word") eq(#Search.run("tag:\"saw\"", 0, 0, 10, {}), 1, "the namespace is not part of it")
         eq(#Search.run("tag:?", 0, 0, 10, {}), 0, "tags that could be read and are none are none")
         -- Items taken from a game that would not give tags have an unknown tag list.
         local step = Items.builder(list({ item("Plain", "Base.Plain", "Tool") }))

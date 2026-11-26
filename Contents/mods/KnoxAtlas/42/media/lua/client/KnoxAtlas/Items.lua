@@ -8,14 +8,16 @@ Items.BLOCK = 200
 
 -- The item tags the game gives a script (Item:getTags(), a set of ItemTag; its toArray is
 -- read the way the game's own Lua reads InventoryItem:getTags()), as words another name
--- for the item can be searched by: "base:ball_peen_hammer" is "ball peen hammer". Nil when
+-- for the item can be searched by: "base:BallPeenHammer" is "ball peen hammer" (the game
+-- registers them in camel case, as ItemTag.BALL_PEEN_HAMMER's "BallPeenHammer"). Nil when
 -- the game would not give them, which is said once in the log and kept in Items.tagError.
 local function tagWords(script)
     local ok, out = pcall(function()
         local words = {}
         for _, tag in ipairs(script:getTags():toArray()) do
-            local word = string.match(string.lower(tostring(tag)), "([^:]*)$")
-            word = word and string.gsub(word, "_", " ")
+            -- "base:BallPeenHammer" (a registry name, namespace first) as "ball peen hammer".
+            local word = string.match(tostring(tag), "([^:]*)$")
+            word = word and string.lower((string.gsub(string.gsub(word, "(%l)(%u)", "%1 %2"), "_", " ")))
             if word and word ~= "" then words[#words + 1] = word end
         end
         return words

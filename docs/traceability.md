@@ -14,7 +14,7 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | DEP-06 | Build and platform scope | partly | Claims are for 42.22.2 on Linux only; no other build or platform was run. |
 | DAT-01 | Game-first extraction | met | Items, rooms, buildings, roads and loot are read from the running game; checked in the game (single player, lab). |
 | DAT-02 | Active configuration | partly | Active mods, sandbox loot rules and map are read; changes mid-session are not followed. |
-| DAT-03 | Universal catalog | partly | Items, places, streets, saved places, routes, vehicles, settings, listed places and sources in one search; recipes not indexed. |
+| DAT-03 | Universal catalog | partly | Items, places, streets, saved places, routes, vehicles, settings, listed places, sources and crafting recipes (the crafting and building lists, by name, category, what they make and need) in one search; a recipe is found with nothing known of where its items are; unit tests; recipes and tags not yet checked in the game. Vehicle definitions and other kinds of definition are not indexed. |
 | DAT-04 | Safe discovery | met | No server scripts are run; packs are data only (Packs.lua); unit tests. |
 | DAT-05 | Incremental invalidation | partly | A manifest of game version, KnoxAtlas version and active mods is compared on each load; changes are logged and said. The index itself is rebuilt each session in the background, not by partition. |
 | DAT-06 | Evidence separation | partly | Seen, likely (loot tables) and listed (packs) are separate kinds; no general evidence model. |
@@ -41,13 +41,13 @@ Totals: 27 met, 82 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | UX-07 | Waypoints and collections | met | Saved places with notes, tags, folders, floors, visibility, import and export; unit tests; checked in the game (single player, lab). |
 | UX-08 | Action clarity | partly | Actions live in menus with conditions; no usability study. |
 | QRY-01 | Typed query model | met | Typed query parse and print; everything it can say can also be built by clicking (+ Filter and each condition's menu), through the same parser; unit tests; checked in the game (single player, lab). |
-| QRY-02 | Granular facets | partly | Kind, category, mod and source facets with counts; a floor field for saved and listed places (unit tests); no region or floor facets. |
-| QRY-03 | Explicit match scope | partly | ALL_OF WITHIN building or container; no room or area scope. |
+| QRY-02 | Granular facets | partly | Kind, category, mod, source, evidence, freshness, state, region and floor facets with counts, in chips and + Filter; several values of one facet are either, different facets are all, and those with no value are counted apart (unit tests); region is the map's own Region zone and is not known where the game gives none (a multiplayer client was not checked); no access or detour facet; not yet checked in the game. |
+| QRY-03 | Explicit match scope | partly | ANY, ALL and NOT, and ALL_OF within container, room, building, area (N tiles) and trip (the stops of the route), each with its own meaning, in the parser, printer, evaluation, + Filter and the ALL_OF chip (unit tests); not yet checked in the game. |
 | QRY-04 | Unknown semantics | met | Unknown and does-not-apply are separate and counted; unit tests. |
 | QRY-05 | Real safe regex | partly | Regex with a step limit; not fuzzed. |
-| QRY-06 | Universal names and aliases | partly | Names, ids and typos; no alias table. |
+| QRY-06 | Universal names and aliases | partly | Names, IDs, typos and the game's item tags as aliases, said as such in the result (unit tests); not yet checked in the game; no aliases beyond what the engine gives. |
 | QRY-07 | Saved searches | met | Saved searches with the mods and language they were made with; unit tests; checked in the game (single player, lab). |
-| QRY-08 | Explanation | partly | Each result says why it matched; not every field. |
+| QRY-08 | Explanation | partly | Each result says what each condition matched, its evidence class and, where known, how long ago it was seen (unit tests); not yet checked in the game; the row's one line is cut to fit. |
 | QRY-09 | Persistent multiselection | met | Picks survive filtering with a snapshot; unit tests; checked in the game (single player, lab). |
 | QRY-10 | Batch workflows | met | Show, collection, tag, compare, add to route, new route from picks; checked in the game (single player, lab). |
 | QRY-11 | Corridor and detour | partly | along<N is a map distance to the route; Detour to here works out the driving detour per place; unit tests. |

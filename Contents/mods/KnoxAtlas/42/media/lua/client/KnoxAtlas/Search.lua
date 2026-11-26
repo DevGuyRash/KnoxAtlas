@@ -502,6 +502,8 @@ function Search.job(text, x, y, limit, env)
         end
     end
     if looks("recipe") then
+        -- Recipes that could not all be read (the log says why) are not "no recipes".
+        if not Recipes.ready then job.recipesMissing = true end
         -- Crafting and building recipes, a few at a time. A recipe is a definition: it is
         -- found whether or not anything is known of where its items are.
         local r = 1
