@@ -5,11 +5,11 @@
 | Files | Job |
 |---|---|
 | `Items`, `World`, `Loot`, `Roads` | What the running game defines: items, every building and room, loot tables, streets |
-| `Search`, `Route`, `Trip`, `Memory`, `Places`, `Restock` | What the mod does with it. Plain Lua, tested outside the game |
+| `Search`, `Route`, `Trip`, `Memory`, `Places`, `Restock`, `Sightings` | What the mod does with it. Plain Lua, tested outside the game |
 | `Watch`, `Vehicles`, `Game`, `Store`, `Options`, `Install` | The only code that touches live objects, files, events and native screens |
 | `Log`, `Snap`, `ActionLog` | The log |
 | `ui/Actions`, `ui/Menus` | Every action and the condition under which it applies; menus built from them |
-| `ui/SearchBox`, `ui/Dock`, `ui/MapLayer`, `ui/Hud`, `ui/Rows` | What is drawn |
+| `ui/SearchBox`, `ui/Dock`, `ui/Navigate`, `ui/MapLayer`, `ui/Hud`, `ui/Rows` | What is drawn (`ui/Navigate` makes the rows of the Navigate view and the maneuver lines; it draws nothing) |
 
 **Adding an action.** Put one entry in `ui/Actions.lua` with `id`, `label`, `when(ctx)` and `run(ctx)`. `when` returns true, or false and a short reason; the reason goes in the log. Return false from `run` when nothing changed. Use `children` for a submenu and `job(ctx)` (a step function and a table, see below) if the list takes work; `children(ctx, table)` is then asked when it is done. There is no other place to register it.
 
@@ -23,6 +23,7 @@
 | Streets | `UIWorldMap` > `getStreetsAPI()` > `getEditorAPI():setStreetData(file)`. `WorldMapStreets` itself is not exposed to Lua | 0.3 s with the junction graph |
 | Restock rule | `zombie.LootRespawn` | |
 | Discovered areas | `WorldMapVisited.getInstance():isKnown(x, y)` | |
+| Zombies the player can see | `IsoPlayer:getSpottedList()`: a `Stack` (exposed, with `Vector`, in `LuaManager$Exposer`) that `IsoPlayer.updateLOS` refills every frame with the objects whose `isVisibleToPlayer` is true, the player included; `instanceof(o, "IsoZombie")`, `isDead()`, `isFakeDead()`, `getX/Y/Z()`. Read from the bytecode with `javap -c`; vanilla Lua never calls it, so not yet run in the game | a few dozen entries at most |
 
 All of it is built a millisecond or so per frame after loading, faster while someone waits at the search field. Nothing is cached on disk.
 
@@ -80,6 +81,14 @@ tools/lab.py --root /tmp/lab stop
 ```sh
 (echo "EXPLORE_SEED=7 EXPLORE_STEPS=400"; cat lab/explore.lua) | tools/lab.py --root /tmp/lab lua - --timeout 200
 ```
+
+## Decisions
+
+**Turn costs (NAV-23) are not built.** The search is Dijkstra over junctions. A turn-aware one needs the incoming stretch and direction in the state, which doubles the states (two a stretch), and it makes a leg depend on how the leg before it ended, so reuse would have to carry that heading in each leg's signature and recalculate downstream legs when it changes. It is sound (non-negative costs keep the straight-line bound admissible, and it could be checked against a brute-force oracle like the part intervals are), but there is nothing to price a turn with: the game gives no traffic rules or turn delays, the `+6` a stretch of the fast objective and the three seconds a turn of the estimate are already stand-ins, and a penalty for angles or U-turns would be a number invented to fit. Only a ban on U-turns at junctions has a basis in the geometry (reversing onto the stretch just driven). Between two required points a shortest route never reverses onto the stretch it just left (it would come back to the junction it left); reversals happen only where a chosen road or a stop forces one, and then at a junction, never in the middle of a stretch (the tests on parts of a stretch pin that down). Revisit when the game's own turn behaviour can be read or measured in a real drive.
+
+**Parts of a stretch are for must-use only.** A stretch has no junction inside it, so any route driving part of it enters or leaves it at its ends or at a stop on it; preferring or avoiding a part could not be told from preferring or avoiding the whole stretch except for a stop in the middle of it. A part is kept as two points on the map and found on the road again (within 8 tiles, at least 3 tiles apart), not as an edge number, so it survives a restart.
+
+**What is previewed.** `Route.preview` says whether a change leaves every leg depending on the same things and the stops in the same order (`unchanged`). `Actions.edit` applies such a change at once and shows any other first. Moving a stop (menu or drag) is the one order change not shown first, since dragging is a direct edit with undo in the PRD.
 
 ## What is still to be built
 
