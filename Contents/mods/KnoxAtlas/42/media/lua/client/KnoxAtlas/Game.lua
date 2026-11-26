@@ -282,6 +282,9 @@ local function loader()
                     else dropped = dropped + 1 end
                 end
                 Route.Drafts.dirty = #Route.drafts > 0
+                -- Still written into prefs until their own file has been written once, so
+                -- a crash before that loses nothing.
+                Route.Drafts.fromPrefs = Route.Drafts.dirty or nil
                 Log.info("drafts", { what = "moved from prefs", kept = #Route.drafts, dropped = dropped })
             end
             if type(prefs.plan) == "table" and Places.aRoute(prefs.plan) and #prefs.plan.stops > 0 then
@@ -327,7 +330,7 @@ end
 
 local function savePrefs()
     if not (Route.dirty or Route.paceDirty) then return end
-    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan } })
+    local ok = Store.save("prefs", { { drive = Route.pace.drive, walk = Route.pace.walk, fuel = Vehicles.fuel, objective = Route.objective, avoidHighways = Route.avoidHighways, hud = Options.hud, plan = Route.plan, drafts = Route.Drafts.fromPrefs and Route.drafts or nil } })
     if ok then Route.dirty, Route.paceDirty = false, false end
 end
 
@@ -365,6 +368,8 @@ function Game.save(why)
     for _, k in ipairs(Game.KEPT) do
         if k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
     end
+    -- Drafts now in their own file: prefs can let go of them from the next save on.
+    if Route.Drafts.fromPrefs and not Route.Drafts.dirty then Route.Drafts.fromPrefs = nil end
     Store.stamp(getGameTime():getWorldAgeHours())
     Log.debug("save", { why = why, cells = cells, ms = getTimestampMs() - began })
 end

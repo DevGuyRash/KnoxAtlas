@@ -332,10 +332,17 @@ local function word(w)
 end
 
 -- Enough digits that a number reads back exactly as it was.
+-- The shortest text this engine reads back as the same number: Kahlua's "%.17g" does not
+-- always read back exactly (probed in 42.22.2: 1e-11 printed as 9.9999999999999982e-12
+-- reads back as another number), so each precision is tried and checked with tonumber.
 local function numberText(n)
     if n == math.floor(n) and math.abs(n) < 1e15 then return string.format("%d", n) end
     local short = (string.gsub(string.gsub(string.format("%.10f", n), "0+$", ""), "%.$", ""))
     if tonumber(short) == n then return short end
+    for digits = 1, 17 do
+        local text = string.format("%." .. digits .. "g", n)
+        if tonumber(text) == n then return text end
+    end
     return string.format("%.17g", n)
 end
 
