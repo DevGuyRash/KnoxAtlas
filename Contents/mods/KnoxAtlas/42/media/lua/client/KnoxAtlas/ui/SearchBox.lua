@@ -262,7 +262,7 @@ function SearchBox:showChips(job, text)
         -- Another value for a field already filtered on would widen the search, not narrow it.
         if filtered[field] then return end
         local list = {}
-        for value, n in pairs(counts) do list[#list + 1] = { value = value, n = n } end
+        for value, n in pairs(counts or {}) do list[#list + 1] = { value = value, n = n } end
         -- Only worth offering where it narrows things down.
         if #list < 2 then return end
         table.sort(list, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.value < b.value end)
