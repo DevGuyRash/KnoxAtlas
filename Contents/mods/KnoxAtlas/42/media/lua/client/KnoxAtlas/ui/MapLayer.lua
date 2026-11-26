@@ -298,11 +298,24 @@ local function drawRoute(map, to, scale, mini, view)
     local key = view and table.concat({ view, Route.version, Route.legSerial or 0, #Route.legs, math.floor(x), math.floor(y),
         math.floor(now / 1000), map.width, map.height, scale }, "|")
     if key and map.kaRouteKey == key then
-        local due = false
+        -- A leg due an update gets it now (one a frame, as when drawing); only if what is
+        -- known of it changed is the route drawn afresh.
+        local same = true
+        rebuilt = false
         for i, leg in ipairs(Route.legs) do
-            if not leg.direct and runsDue(leg, i, all, now) then due = true break end
+            if not leg.direct and runsDue(leg, i, all, now) then
+                local before = leg.runs
+                local after = runsOf(leg, i)
+                if not before or #before ~= #after then same = false
+                else
+                    for k, run in ipairs(after) do
+                        if run.known ~= before[k].known or #run.pts ~= #before[k].pts then same = false break end
+                    end
+                end
+                break
+            end
         end
-        if not due then
+        if same then
             replay(map, map.kaRouteCalls, map.kaRouteN)
             return
         end
