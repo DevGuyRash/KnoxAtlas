@@ -39,27 +39,33 @@ function Places.load()
 end
 
 -- Kept by name, newest replacing an older one of the same name.
+-- Kept by name, newest replacing an older one of the same name. Nothing changes unless it
+-- is safely written: returns the row, or nil.
 local function keep(list, file, row, what)
-    for i, r in ipairs(list) do
-        if r.name == row.name then
-            list[i] = row
-            Store.save(file, list)
-            Log.step(what .. " replaced", { name = row.name })
-            return row
-        end
+    local copy = {}
+    for i, r in ipairs(list) do copy[i] = r end
+    local replaced = false
+    for i, r in ipairs(copy) do
+        if r.name == row.name then copy[i], replaced = row, true break end
     end
-    list[#list + 1] = row
-    Util.sortBy(list, function(r) return string.lower(r.name) end)
-    Store.save(file, list)
-    Log.step(what .. " saved", { name = row.name })
+    if not replaced then
+        copy[#copy + 1] = row
+        Util.sortBy(copy, function(r) return string.lower(r.name) end)
+    end
+    if not Store.save(file, copy) then return nil end
+    for i = #list, 1, -1 do list[i] = nil end
+    for i, r in ipairs(copy) do list[i] = r end
+    Log.step(what .. (replaced and " replaced" or " saved"), { name = row.name })
     return row
 end
 
 local function drop(list, file, name, what)
     for i, r in ipairs(list) do
         if r.name == name then
+            local copy = {}
+            for k, other in ipairs(list) do if k ~= i then copy[#copy + 1] = other end end
+            if not Store.save(file, copy) then return false end
             table.remove(list, i)
-            Store.save(file, list)
             Log.step(what .. " deleted", { name = name })
             return true
         end
@@ -78,10 +84,10 @@ function Places.saveCollection(name, members, query)
 end
 function Places.removeCollection(name) return drop(Places.collections, "collections", name, "collection") end
 
--- `mods` is the list of active mods when it was saved: the same words can mean other
--- things with other mods.
-function Places.saveSearch(name, query, mods)
-    return keep(Places.searches, "searches", { name = name, query = query, mods = mods }, "search")
+-- `made` is what it was made with ({ mods, game, language }): the same words can mean
+-- other things with other mods, another version or another language.
+function Places.saveSearch(name, query, made)
+    return keep(Places.searches, "searches", { name = name, query = query, made = made }, "search")
 end
 function Places.removeSearch(name) return drop(Places.searches, "searches", name, "search") end
 

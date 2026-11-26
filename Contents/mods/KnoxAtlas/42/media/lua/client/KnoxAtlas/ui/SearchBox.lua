@@ -97,7 +97,7 @@ end
 function SearchBox:close()
     self.entry:setText("")
     self.entry:unfocus()
-    self.lastText, self.shownFor, self.chooseWhenReady = "", nil, false
+    self.lastText, self.shownFor, self.chooseWhenReady, self.shown = "", nil, false, nil
     Work.cancel("search")
     self.list:setRows({})
     self.chips:setChips({})
@@ -164,7 +164,8 @@ function SearchBox:choose(i)
         return
     end
     local row = self.list.rows[i]
-    if row and row.result then self:pick(row.result, "keyboard") end
+    if row and row.result then self:pick(row.result, "keyboard")
+    elseif row and row.run then Log.guard("search:command", row.run, row) end
 end
 
 -- Searches over the next frames; what was found before stays until then.
@@ -228,31 +229,35 @@ function SearchBox:showChips(job, text)
     self.chips:setChips(chips)
 end
 
--- "Select all matching": the whole result, not just what is on show, as it is now. A
--- later change in the data does not change what was picked.
-local MOST = 1000
+-- "Pick all that match": every match of the search on show, worked out again in full.
+-- If the matches are no longer the ones counted (the data changed), or the picks were
+-- cleared meanwhile, nothing is picked; too many to pick is said rather than cut short.
+local MOST = 2000
 function SearchBox:pickAll(text, total)
+    if total > MOST then Game.tell("pickTooMany", tostring(MOST)) return end
     local x, y = Game.position()
-    local job = Search.job(text, x, y, math.min(total, MOST), { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours() })
+    local clears = Picked.clears
+    local job = Search.job(text, x, y, total, { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours() })
     Work.now("pickAll", job.step, function()
+        if Picked.clears ~= clears or self.shownFor ~= text then return end
+        if job.total ~= total then Game.tell("pickChanged") return end
         local entries = {}
         for _, r in ipairs(job.results) do entries[#entries + 1] = Picked.entry(r) end
         Picked.addAll(entries, { query = text, total = job.total })
-        if job.total > MOST then Game.tell("pickedMost", tostring(MOST)) end
     end)
 end
 
 -- The bar under the field while anything is picked.
 function SearchBox:syncBar()
     local n = Picked.count()
-    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. tostring(Route.exists())
+    local stamp = tostring(Picked.version) .. ":" .. tostring(self.shown) .. tostring(Route.exists()) .. self.lastText
     if n == 0 then
         if self.bar:isVisible() then self.bar:setVisible(false) end
         return 0
     end
     if stamp ~= self.barStamp then
         self.barStamp = stamp
-        local hidden = self.lastText ~= "" and self.shown and Picked.hiddenBy(self.shown) or 0
+        local hidden = Util.trim(self.lastText) ~= "" and self.shown and Picked.hiddenBy(self.shown) or 0
         local chips = { { text = hidden > 0 and t("pickedHidden", tostring(n), tostring(hidden)) or t("pickedCount", tostring(n)), strong = true, run = function() Select.picked() end } }
         for _, action in ipairs(Actions.picked) do
             local ok = not action.when or action.when({})
@@ -265,7 +270,6 @@ function SearchBox:syncBar()
 end
 
 function SearchBox:show(text, job, began)
-    self.lastProblem = job.problem
     local results, problem, total = job.results, job.problem, job.total
     self.shownFor = text
     local rows = {}
@@ -312,11 +316,14 @@ function SearchBox:show(text, job, began)
                 local category = Names.category(result.room)
                 if category then row.icon = category.icon end
             elseif result.kind == "search" then
-                local mods = table.concat(result.search.mods or {}, ",")
                 row.sub = result.search.query
-                -- Made with other mods, the same words may mean other things.
-                if result.search.mods and mods ~= table.concat(KnoxAtlas.activeMods(), ",") then row.right = t("otherMods") end
-            elseif result.kind == "collection" then row.right = t("membersCount", tostring(#result.collection.members))
+                -- Made with other mods, another version or language, the same words may mean other things.
+                local made, now = result.search.made, Actions.fingerprint()
+                if made and (table.concat(made.mods or {}, ",") ~= table.concat(now.mods, ",") or made.game ~= now.game or made.language ~= now.language) then row.right = t("otherMods") end
+                row.menu = function(_, sx, sy, list) Menus.open(Actions.savedSearch(result.search), { surface = "results", focus = list }, sx, sy) end
+            elseif result.kind == "collection" then
+                row.right = t("membersCount", tostring(#result.collection.members))
+                row.menu = function(_, sx, sy, list) Menus.open(Actions.savedCollection(result.collection), { surface = "results", focus = list }, sx, sy) end
             elseif result.d then row.right = Game.distance(result.d) end
             if result.kind == "saved" or result.kind == "vehicle" or result.kind == "street" then
                 row.menu = function(_, sx, sy, list)

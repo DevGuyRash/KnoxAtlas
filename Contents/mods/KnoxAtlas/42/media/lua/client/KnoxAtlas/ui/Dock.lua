@@ -290,7 +290,7 @@ local function pickedView(sel)
     for _, e in ipairs(Picked.list) do
         local f = found[e.key]
         local target = f and f.target
-        local group = e.kind == "item" and Items.byName[e.id]
+        local group = e.kind == "item" and Items.byType[e.id]
         local row = { title = e.title, icon = not group and KIND_ICON[e.kind] or nil, script = group and group.script or nil,
             sub = t("kind_" .. e.kind) .. (target and "" or ("  -  " .. t("pickedNotOne"))),
             right = target and Game.distance(Util.dist(x, y, target.x, target.y)) or nil,
@@ -311,7 +311,10 @@ local function compareView(sel)
     if not sel.compare then return { title = t("compare"), rows = { { title = Select.waitText(sel) } }, icon = "map_checkmark" } end
     for _, c in ipairs(sel.compare) do
         local weight = c.weight and string.format("%.2f", c.weight) or "?"
-        local sub = c.room and t("compareRow", weight, tostring(c.seen), t("chance" .. Loot.word(c.chance)), Names.room(c.room)) or t("compareNone", weight, tostring(c.seen))
+        local sub
+        if c.room then sub = t("compareRow", weight, tostring(c.seen), t("chance" .. Loot.word(c.chance)), Names.room(c.room))
+        elseif c.elsewhere then sub = t("compareElsewhere", weight, tostring(c.seen), t("found_" .. c.elsewhere))
+        else sub = t("compareNone", weight, tostring(c.seen)) end
         rows[#rows + 1] = { title = c.group.name, sub = sub, script = c.group.script, right = Items.categoryName(c.group), run = function() Select.item(c.group) end }
     end
     return { title = t("compare"), sub = t("pickedCount", tostring(#rows)), rows = rows, icon = "map_checkmark" }

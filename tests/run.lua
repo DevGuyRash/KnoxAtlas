@@ -983,6 +983,29 @@ test("collections and saved searches are kept, found and replaced by name", func
     Places.removeCollection("Tools") Places.removeSearch("Hammers") Places.load() eq(#Places.collections, 0) eq(#Places.searches, 0)
 end)
 
+test("a save that fails changes nothing and says so", function()
+    index() files = {} Store.open(1) Places.load()
+    local realWriter, realPrint = getFileWriter, print
+    getFileWriter, print = function() return nil end, function() end
+    eq(Places.saveSearch("x", "hammer", {}), nil) eq(#Places.searches, 0, "not kept in memory either")
+    getFileWriter, print = realWriter, realPrint
+    eq(Places.saveSearch("x", "hammer", {}).name, "x")
+end)
+test("a route made from many is planned, not started, and one undo brings back the old one", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "Old", x = 100, y = 100 }) Route.start()
+    local targets = {}
+    for i = 1, 30 do targets[i] = { name = "S" .. i, x = 10 * i, y = 100 } end
+    eq(Route.addMany(targets, true), 30) eq(#Route.plan.stops, 30) eq(Route.plan.active, false, "planned only")
+    Route.undoLast() eq(names(), "Old") eq(Route.plan.active, true)
+    local many = {}
+    for i = 1, 150 do many[i] = { name = "M" .. i, x = i, y = 100 } end
+    eq(Route.addMany(many, false), 99, "a route holds at most 100 stops")
+end)
+test("a picked item is kept by its ID, not its name, which changes with the language", function()
+    index() eq(Picked.entry(Search.run("sledgehammer", 0, 0, 5)[1]).key, "item:Base.Sledge")
+end)
+
 -- Log ----------------------------------------------------------------------------------
 test("an interaction is logged from intent to outcome with one id", function()
     local lines = {}

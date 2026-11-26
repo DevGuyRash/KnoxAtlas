@@ -427,12 +427,12 @@ function Actions.routePicked(replace)
         if target then stops[#stops + 1] = target else open = open + 1 end
     end
     if #stops == 0 then return false, "nothing picked is a single place" end
-    for i, target in ipairs(stops) do
-        if i == 1 and (replace or not Route.exists()) then Route.goTo(target) else Route.addStop(target, "last") end
-    end
+    -- One change: planned, not started, and one undo brings back what was there.
+    local added = Route.addMany(stops, replace or not Route.exists())
     if Actions.showTrip then Actions.showTrip() end
     if open > 0 then Game.tell("pickedOpen", tostring(open)) end
-    return tostring(#stops) .. " stops"
+    if added < #stops then Game.tell("routeFull", tostring(added)) end
+    return tostring(added) .. " stops"
 end
 
 Actions.picked = {
@@ -442,7 +442,7 @@ Actions.picked = {
     { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
         local members, query = Picked.copy(), Picked.snapshot and Picked.snapshot.query
         Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)
-            local function save() Places.saveCollection(name, members, query) end
+            local function save() if not Places.saveCollection(name, members, query) then Game.tell("saveFailed") end end
             if Places.find(Places.collections, name) then Ask.confirm("collection.replace", t("replaceAsk", name), save) else save() end
         end)
         return "asked for a name"
@@ -465,10 +465,33 @@ function Actions.openCollection(collection)
     Select.picked()
 end
 
+-- Right-click menus for a saved search and a collection in the results.
+function Actions.savedSearch(saved)
+    return { { id = "delete", label = t("routeDelete"), run = function()
+        Ask.confirm("search.delete", t("removeAsk", saved.name), function() if not Places.removeSearch(saved.name) then Game.tell("saveFailed") end end)
+        return "asked"
+    end } }
+end
+function Actions.savedCollection(collection)
+    return {
+        { id = "open", label = t("showOnMap"), run = function() Actions.openCollection(collection) end },
+        { id = "delete", label = t("routeDelete"), run = function()
+            Ask.confirm("collection.delete", t("removeAsk", collection.name), function() if not Places.removeCollection(collection.name) then Game.tell("saveFailed") end end)
+            return "asked"
+        end },
+    }
+end
+
+-- What a saved search depends on besides its words: the mods, the game's version and the
+-- language its names are in.
+function Actions.fingerprint()
+    return { mods = KnoxAtlas.activeMods(), game = getCore():getVersion(), language = tostring(Translator.getLanguage()) }
+end
+
 -- Saves what is in the search field under a name.
 function Actions.saveSearch(query)
     Ask.text("search.save", t("saveSearchAsk"), "", function(name)
-        local function save() Places.saveSearch(name, query, KnoxAtlas.activeMods()) end
+        local function save() if not Places.saveSearch(name, query, Actions.fingerprint()) then Game.tell("saveFailed") end end
         if Places.find(Places.searches, name) then Ask.confirm("search.replace", t("replaceAsk", name), save) else save() end
     end)
 end

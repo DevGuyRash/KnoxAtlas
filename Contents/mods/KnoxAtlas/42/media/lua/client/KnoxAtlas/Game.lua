@@ -255,7 +255,7 @@ function Game.startOver()
     Game.save("starting over")
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
     -- Nothing begun in the old history may end in the new one.
-    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route" }) do Work.cancel(key) end
+    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     Watch.reset()
     Route.clear()

@@ -56,8 +56,8 @@ local function pickedJob(entries, x, y, accept)
         found.target = Select.resolve(e)
         if found.target then
             found.pins[1] = { target = found.target, color = Theme.accent }
-        elseif e.kind == "item" and Items.byName[e.id] then
-            inner = Search.whereJob(Items.byName[e.id], x, y, accept, 3)
+        elseif e.kind == "item" and Items.byType[e.id] then
+            inner = Search.whereJob(Items.byType[e.id], x, y, accept, 3)
             take = function(job)
                 for k, row in ipairs(job.result.seen) do if k <= 2 then found.pins[#found.pins + 1] = { target = Targets.container(row.record), color = Theme.good } end end
                 for _, row in ipairs(job.result.likely) do found.pins[#found.pins + 1] = { target = Targets.building(row.building), color = Theme.accent } end
@@ -73,13 +73,15 @@ local function pickedJob(entries, x, y, accept)
     end, out
 end
 
+local function next2(t) return not Util.isEmpty(t) end
+
 -- Items side by side: weight, category, how many seen, and where each is likeliest.
 local function compareJob(entries)
     local out, i, step, sources = {}, 1, nil, nil
     return function()
         local e = entries[i]
         if not e then return true end
-        local group = e.kind == "item" and Items.byName[e.id]
+        local group = e.kind == "item" and Items.byType[e.id]
         if not group then i = i + 1 return false end
         if not step then
             step, sources = Loot.sourcesJob(group.types)
@@ -88,10 +90,21 @@ local function compareJob(entries)
         if not step() then return false end
         local bestRoom, best = nil, 0
         for room, info in pairs(sources.rooms) do if info.chance > best then bestRoom, best = room, info.chance end end
+        -- Not in a kind of room is not "nowhere": zombies, bags, vehicles and any room count.
+        local elsewhere = nil
+        if not bestRoom then
+            if next2(sources.anywhere) then elsewhere = "anywhere"
+            elseif next2(sources.zombies) then elsewhere = "zombies"
+            elseif next2(sources.vehicles) then elsewhere = "vehicles"
+            elseif next2(sources.bags) then elsewhere = "bags"
+            else
+                for _, info in pairs(sources.rooms) do if info.special > 0 or #info.needs > 0 then elsewhere = "fixtures" end end
+            end
+        end
         local seen = 0
         for _, t in ipairs(group.types) do for _, record in pairs(Memory.byItem[t] or {}) do seen = seen + record.items[t] end end
         local ok, weight = pcall(function() return group.script:getActualWeight() end)
-        out[#out + 1] = { group = group, room = bestRoom, chance = best, seen = seen, weight = ok and weight or nil }
+        out[#out + 1] = { group = group, room = bestRoom, chance = best, elsewhere = elsewhere, seen = seen, weight = ok and weight or nil }
         i, step = i + 1, nil
         return false
     end, out

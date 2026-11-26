@@ -4,13 +4,14 @@
 -- kind = item | place | street | saved | vehicle | route | building | container | fixture
 local Util = require "KnoxAtlas/Util"
 local Log = require "KnoxAtlas/Log"
-local Picked = { list = {}, byKey = {}, version = 0, snapshot = nil }
+local Picked = { list = {}, byKey = {}, version = 0, snapshot = nil, clears = 0 }
 
 -- The record for a search result.
 function Picked.entry(result)
     local kind = result.kind
     local e = { kind = kind, title = result.title, x = result.x and Util.round(result.x), y = result.y and Util.round(result.y) }
-    if kind == "item" then e.id = result.group.name
+    -- An item by its ID, which does not change with the language as its name does.
+    if kind == "item" then e.id = result.group.types[1]
     elseif kind == "place" then e.id = result.room
     elseif kind == "street" then e.id = result.title
     elseif kind == "saved" then e.id = result.place.id
@@ -73,6 +74,7 @@ end
 function Picked.clear()
     local n = #Picked.list
     Picked.list, Picked.byKey, Picked.snapshot = {}, {}, nil
+    Picked.clears = Picked.clears + 1
     changed("cleared", n)
 end
 

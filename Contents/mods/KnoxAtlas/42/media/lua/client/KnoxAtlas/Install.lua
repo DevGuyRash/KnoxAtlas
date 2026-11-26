@@ -149,6 +149,8 @@ local function hookMap()
         if self.atlasDock then
             if on then Log.guard("map:dock", self.atlasDock.sync, self.atlasDock) else self.atlasDock:setVisible(false) end
         end
+        -- The bar of picked results goes with the search field.
+        if not on and self.atlasSearch and self.atlasSearch.bar then self.atlasSearch.bar:setVisible(false) end
     end
 
     local rightUp = ISWorldMap.onRightMouseUp
