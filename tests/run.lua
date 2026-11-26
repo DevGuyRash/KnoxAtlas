@@ -365,6 +365,109 @@ test("the shortest route matches an exhaustive search on random towns", function
     end
 end)
 
+-- A chosen part of a stretch (PRD 8, NAV-16): checked against Bellman-Ford over (junction,
+-- part driven yet), a different algorithm with the rule written out: the part counts when
+-- some traversal of the stretch, whole or begun or ended on it, covers it in an allowed way.
+test("a chosen part of a stretch is driven in the chosen way and the cost matches an exhaustive oracle", function()
+    math.randomseed(11)
+    local checked, mid, unreachable = 0, 0, 0
+    for _ = 1, 12 do
+        local raw = {}
+        for i = 0, 4 do
+            raw[#raw + 1] = street("H" .. i, 6, 0, i * 100 + math.random(0, 30), 400, i * 100 + math.random(0, 30))
+            raw[#raw + 1] = street("V" .. i, 6, i * 100 + math.random(0, 30), 0, i * 100 + math.random(0, 30), 430)
+        end
+        Roads.build(raw)
+        local long = {}
+        for _, e in ipairs(Roads.edges) do if e.length >= 80 and e.a ~= e.b then long[#long + 1] = e end end
+        local function at(e) return e.length * (0.25 + 0.5 * math.random()) end
+        for _ = 1, 10 do
+            local E = long[math.random(#long)]
+            local lo = E.length * (0.2 + 0.25 * math.random())
+            local hi = math.min(lo + 8 + E.length * 0.4 * math.random(), E.length * 0.85)
+            local Es, Et = long[math.random(#long)], long[math.random(#long)]
+            if math.random() < 0.3 then Es = E end
+            if math.random() < 0.3 then Et = E end
+            local ps, pt = at(Es), at(Et)
+            local choice = math.random(3) -- 1: from a to b, 2: from b to a, 3: either
+            local function ok(way) return choice == 3 or choice == way end
+            local sx, sy = Roads.pointAlong(Es.pts, Es.cum, ps)
+            local tx, ty = Roads.pointAlong(Et.pts, Et.cum, pt)
+            -- The oracle.
+            local inf, dist = math.huge, {}
+            for _, n in ipairs(Roads.nodes) do dist[n.id] = { [false] = inf, [true] = inf } end
+            local function relax(n, covered, cost) if cost < dist[n.id][covered] then dist[n.id][covered] = cost return true end return false end
+            local best = inf
+            local function covers(e, from, to) -- driven from position `from` to `to` along e
+                if e ~= E then return false end
+                if to >= from then return ok(1) and from <= lo and to >= hi end
+                return ok(2) and from >= hi and to <= lo
+            end
+            if Es == Et then
+                if covers(Es, ps, pt) then best = math.abs(pt - ps) end
+            end
+            relax(Es.a, covers(Es, ps, 0), ps) relax(Es.b, covers(Es, ps, Es.length), Es.length - ps)
+            local changed = true
+            while changed do
+                changed = false
+                for _, e in ipairs(Roads.edges) do
+                    if e.a ~= e.b then
+                        for _, c in ipairs({ false, true }) do
+                            if dist[e.a.id][c] < inf and relax(e.b, c or covers(e, 0, e.length), dist[e.a.id][c] + e.length) then changed = true end
+                            if dist[e.b.id][c] < inf and relax(e.a, c or covers(e, e.length, 0), dist[e.b.id][c] + e.length) then changed = true end
+                        end
+                    end
+                end
+            end
+            for _, c in ipairs({ false, true }) do
+                if dist[Et.a.id][c] < inf and (c or covers(Et, 0, pt)) then best = math.min(best, dist[Et.a.id][c] + pt) end
+                if dist[Et.b.id][c] < inf and (c or covers(Et, Et.length, pt)) then best = math.min(best, dist[Et.b.id][c] + Et.length - pt) end
+            end
+            -- The search.
+            local step, out = Roads.routeJob(sx, sy, tx, ty, { objective = "short" }, { E }, { choice < 3 and choice or nil }, { { lo, hi } })
+            while not step() do end
+            if best == inf then
+                -- A stretch on its own (no street crosses it): the search may leave the road for
+                -- the main network, which the oracle does not model; not compared.
+                unreachable = unreachable + 1
+            else
+                assert(out.route, "a route: " .. tostring(out.why))
+                near(out.route.length, best, 0.05, "part " .. string.format("%.0f-%.0f", lo, hi) .. " of a " .. string.format("%.0f", E.length) .. " stretch, choice " .. choice)
+                -- The span the route says it drove is the part.
+                local span = out.route.viaSpans[1]
+                assert(span, "the part is recorded")
+                near(span[2] - span[1], hi - lo, 0.05, "driven span")
+                if Es == E or Et == E then mid = mid + 1 end
+            end
+            checked = checked + 1
+        end
+    end
+    eq(checked, 120) eq(mid > 20, true, "the stops on the stretch itself were covered: " .. mid) eq(unreachable < 60, true, "most cases had a way: " .. unreachable)
+end)
+test("a part is driven in the chosen way: the way in turns round at the junction, never in the middle of the stretch", function()
+    -- Main St between the side streets (x=100 to x=300) is 200 long. Start on B St near
+    -- Main St, east of the part; the part is the 100 tiles from x=150 to x=250 and is to be
+    -- driven eastwards. Turning round in the middle of the stretch is not a thing roads
+    -- offer here, so the way in goes west along Main St past the part to the junction at
+    -- x=100 (10 down B St's end, then 200), turns round there and drives 50 east to the
+    -- part's start, then the 100 of the part: 10 + 200 + 50 + 100.
+    Roads.build({ street("Main St", 8, 0, 100, 400, 100), street("A St", 6, 100, 0, 100, 96), street("B St", 6, 300, 0, 300, 96), street("Back St", 6, 97, 0, 303, 0) })
+    local main
+    for _, e in ipairs(Roads.edges) do if e.street.name == "Main St" and e.a.x >= 99 and e.b.x <= 301 then main = e end end
+    local eastwards = main.a.x < main.b.x and 1 or 2
+    -- Positions along the stretch are measured from its end a: from x=100 when that is a, else from x=300.
+    local lo, hi = 50, 150
+    local r = Roads.route(300, 90, 250, 90, { objective = "short" }, { main }, { eastwards }, { { lo, hi } })
+    assert(r)
+    near(r.length, 10 + 200 + 50 + 100, 1)
+    -- Westwards instead: 10 to Main St, 50 west to the part's east end (x=250), the 100 of
+    -- the part to x=150, 50 more to the junction at x=100, round, and 150 east to x=250.
+    local westwards = eastwards == 1 and 2 or 1
+    r = Roads.route(300, 90, 250, 90, { objective = "short" }, { main }, { westwards }, { { lo, hi } })
+    assert(r)
+    near(r.length, 10 + 50 + 100 + 50 + 150, 1)
+end)
+
 -- Guidance ---------------------------------------------------------------------------
 local px, py, now, driving = 0, 0, 0, true
 Route.env = { position = function() return px, py end, driving = function() return driving end }
