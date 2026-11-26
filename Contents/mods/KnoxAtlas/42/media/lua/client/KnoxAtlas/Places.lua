@@ -90,8 +90,18 @@ function Places.aRoute(row)
         if ids[stop.id] then return nil end
         ids[stop.id] = true
     end
+    local byId = {}
+    for _, stop in ipairs(row.stops) do byId[stop.id] = stop end
     for _, stop in ipairs(row.stops) do
         if stop.after ~= nil and not ids[stop.after] then return nil end
+        -- Nothing after the way back, and no loop of rules: no order could keep them.
+        if stop.after ~= nil and byId[stop.after].back then return nil end
+        local at, seen = stop.after, {}
+        while at and not seen[at] do
+            if at == stop.id then return nil end
+            seen[at] = true
+            at = byId[at] and byId[at].after
+        end
         if stop.back then stop.locked = true end
     end
     for _, v in ipairs(row.vias or {}) do if type(v) == "table" and v.stop ~= nil and not ids[v.stop] then return nil end end
@@ -472,6 +482,7 @@ function Places.duplicateRoute(name)
     until not Places.findRoute(newName)
     local c = copy(r)
     c.name = newName
+    c.rid = newRid() -- a copy is another route: no trip on the original is its
     Places.routes[#Places.routes + 1] = c
     Util.sortBy(Places.routes, function(x) return string.lower(x.name) end)
     Log.step("route duplicated", { from = name, to = newName })

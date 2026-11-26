@@ -397,8 +397,8 @@ function Install.follow(map)
         if ownMini then
             local mini = getPlayerMiniMap and getPlayerMiniMap(0)
             if mini and mini.inner then mini.inner.mapAPI:setZoom(ownMini) end
-            ownMini, band, mapBand = nil, nil, nil
         end
+        ownMini, band, mapBand = nil, nil, nil
         return
     end
     if Trip.follow == nil then Trip.follow = true end

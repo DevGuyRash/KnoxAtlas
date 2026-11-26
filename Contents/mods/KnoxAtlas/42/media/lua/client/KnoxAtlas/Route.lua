@@ -291,6 +291,19 @@ end
 -- While a change is tried out on a copy for a preview, nothing is remembered or worked out.
 local quiet = false
 
+-- Whether making stop `id` come after stop `after` closes a loop of order rules.
+function Route.wouldCycle(stops, id, after)
+    local byId = {}
+    for _, s in ipairs(stops) do byId[s.id] = s end
+    local at, seen = after, {}
+    while at and not seen[at] do
+        if at == id then return true end
+        seen[at] = true
+        at = byId[at] and byId[at].after
+    end
+    return false
+end
+
 -- Puts each stop that comes before one it has to come after just after it, until the
 -- rules hold. Returns how many moves it took. Used when a saved route's order only held
 -- because a stop had been reached on the trip it was saved from.
@@ -406,9 +419,9 @@ function Route.preview(change, done)
     if not result then return false, why end
     -- The route as it is, from the same position, for comparing: legs that match are
     -- reused, the rest worked out with the copy's.
-    local base = {}
+    local base, bopts = {}, nil
     do
-        local bopts = options()
+        bopts = options()
         local x, y = Route.env.position()
         for _, stop in ipairs(saved.stops) do
             if not stop.done then
@@ -436,7 +449,8 @@ function Route.preview(change, done)
                 b = b + 1
                 return false
             end
-            if not bstep then bstep, bout = legJob(binput, opts) end
+            -- The route as it is, with its own rules, not the copy's.
+            if not bstep then bstep, bout = legJob(binput, bopts) end
             if bstep() then
                 p.before = p.before + bout.leg.length + bout.leg.startGap + bout.leg.endGap
                 same[binput.sig] = bout.leg
@@ -641,6 +655,10 @@ function Route.setRule(stop, rule, value)
         local other = nil
         for _, s in ipairs(Route.plan.stops) do if s.id == value then other = s end end
         if not other or other.id == stop.id then return false, "no such stop" end
+        -- Nothing comes after the way back, and two stops cannot each come after the other
+        -- (directly or through others): no order could keep such rules.
+        if other.back then return false, "after" end
+        if Route.wouldCycle(Route.plan.stops, stop.id, value) then return false, "after" end
         -- A rule the order already breaks is not taken; the player moves one first.
         local trial = {}
         for k, s in ipairs(Route.plan.stops) do trial[k] = s end
