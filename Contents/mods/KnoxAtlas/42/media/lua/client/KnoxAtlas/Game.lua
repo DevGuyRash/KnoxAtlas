@@ -17,6 +17,8 @@ local Watch = require "KnoxAtlas/Watch"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Options = require "KnoxAtlas/Options"
 local Restock = require "KnoxAtlas/Restock"
+local Revisit = require "KnoxAtlas/Revisit"
+local Journal = require "KnoxAtlas/Journal"
 local Game = { ready = false }
 
 function Game.player() return getSpecificPlayer(0) end
@@ -203,6 +205,52 @@ function Game.buildIndex()
     end)
 end
 
+-- What identifies how this world was generated, as far as this client can read it: the maps and,
+-- in single player, the saved generation seed and the bounds of the generated area
+-- (WorldGenParams is not loaded on a multiplayer client). Compared with the last session's by
+-- Revisit.noteWorld, which keeps evidence from one generation apart from another's.
+function Game.worldProfile()
+    local profile = { maps = tostring(getWorld():getMap()) }
+    local params = (not isClient() and WorldGenParams) and WorldGenParams.INSTANCE or nil
+    if params then
+        local seed = params:getSeedString()
+        if seed ~= nil then profile.seed = tostring(seed) end
+        profile.cells = tostring(math.floor(params:getMinXCell())) .. "," .. tostring(math.floor(params:getMinYCell())) .. "," .. tostring(math.floor(params:getMaxXCell())) .. "," .. tostring(math.floor(params:getMaxYCell()))
+    end
+    return profile
+end
+
+function Game.checkWorld(why)
+    local profile = Game.worldProfile()
+    local result, changed = Revisit.noteWorld(profile)
+    if result == "changed" then
+        local now = getGameTime():getWorldAgeHours()
+        -- Nothing is deleted: the evidence of the earlier generation stays, apart, and so do the
+        -- player's places and routes. Containers seen before are compared with from their next look.
+        Journal.gap({ why = "world", since = math.min(Store.lastAge or now, now), at = now }, now, Options.get("journal"))
+        Log.warn("world", { what = "generated differently", changed = changed, why = why, epoch = Revisit.worldEpoch, profile = profile })
+        Game.tell("worldChanged", table.concat(changed, ", "))
+    else
+        Log.debug("world", { what = result, why = why, profile = profile, epoch = Revisit.worldEpoch })
+    end
+    return result
+end
+
+-- The loot rules as the game says they are now, against those last seen. Checked on load and a few
+-- times a minute (an admin can change sandbox options while the game runs; there is no event for
+-- it): each check is a handful of option reads. A change starts a new generation of revisit evidence
+-- and is said.
+function Game.checkRules(why)
+    local rules = Restock.rules()
+    local result, changed = Revisit.noteRules(rules)
+    if result == "changed" then
+        Log.warn("rules", { what = "loot rules changed", changed = changed, why = why, generation = Revisit.generation(rules), interval = rules.interval, maxItems = rules.maxItems,
+            seenHours = rules.seenHours, construction = rules.construction, safehouse = rules.safehouse })
+        Game.tell("rulesChanged")
+    end
+    return result
+end
+
 -- Zombie population baked into the map (0..1), not live zombies. The map stores a
 -- byte per chunk; IsoMetaChunk turns it into 0.06 + 11.94 * (byte * 0.5 * population
 -- factor / 255). Undone here, real bytes are 0 in the wild and 1 to 10 in towns, and
@@ -310,6 +358,8 @@ local function loader()
                 Route.plan.trip = Route.plan.trip or Route.newTrip()
                 Log.info("route", { what = "restored", route = Route.summary() })
             end
+            Game.checkWorld("load")
+            Game.checkRules("load")
             Log.info("loaded", { places = #Places.list, routes = #Places.routes, containers = Memory.total, buildings = Util.count(Memory.buildings), vehicles = Util.count(Memory.vehicles) })
             return true
         end
@@ -509,21 +559,37 @@ end
 -- order. Compared with the last session's on load; what changed is logged and the player
 -- told once, since saved searches and remembered "could be here" may mean other things.
 function Game.manifest()
-    return { game = tostring(getCore():getVersion()), atlas = KnoxAtlas.version, mods = table.concat(KnoxAtlas.activeMods(), ";") }
+    -- `mods` is the active mods in load order (getActivatedMods: what the game loaded, not what is
+    -- subscribed); `layout` is each one's version folder and version as the game resolved them.
+    local layout = {}
+    for _, id in ipairs(KnoxAtlas.activeMods()) do
+        local info = getModInfoByID(id)
+        layout[#layout + 1] = id .. ":" .. tostring(info and info:getVersionDir() or "?") .. ":" .. tostring(info and info:getModVersion() or "?")
+    end
+    return { game = tostring(getCore():getVersion()), atlas = KnoxAtlas.version, mods = table.concat(KnoxAtlas.activeMods(), ";"), layout = table.concat(layout, ";") }
+end
+
+-- What differs between the manifest of the last session and this one, as the names of the parts. A
+-- part the last one did not record (the layout, in a manifest from before it was kept) is not a change.
+function Game.manifestChanges(before, now)
+    local changed = {}
+    if before then
+        for _, k in ipairs({ "game", "atlas", "mods", "layout" }) do
+            if before[k] ~= nil and before[k] ~= now[k] then changed[#changed + 1] = k end
+        end
+    end
+    return changed
 end
 
 function Game.checkManifest()
     local now = Game.manifest()
     local before = (Store.load("manifest", function(row)
-        return type(row.game) == "string" and type(row.atlas) == "string" and type(row.mods) == "string" and row or nil
+        return type(row.game) == "string" and type(row.atlas) == "string" and type(row.mods) == "string" and (row.layout == nil or type(row.layout) == "string") and row or nil
     end) or {})[1]
-    local changed = {}
-    if before then
-        for _, k in ipairs({ "game", "atlas", "mods" }) do if before[k] ~= now[k] then changed[#changed + 1] = k end end
-    end
+    local changed = Game.manifestChanges(before, now)
     if #changed > 0 then
         Log.info("manifest", { what = "changed since last session", changed = changed, before = before, now = now })
-        if before.game ~= now.game or before.mods ~= now.mods then Game.tell("indexChanged") end
+        if before.game ~= now.game or before.mods ~= now.mods or (before.layout ~= nil and before.layout ~= now.layout) then Game.tell("indexChanged") end
     end
     -- Written in the background: a first write creates files, which takes a while.
     if not before or #changed > 0 then
@@ -622,12 +688,12 @@ local function budgets()
     return Util.clamp(math.floor(frame / 5), 3, 15), Util.clamp(math.floor(frame / SHARE[Options.get("budget")]), 1, 6)
 end
 
-local fast, slow, minute, autosave = 0, 0, 0, 0
+local fast, slow, minute, autosave, ruleCheck = 0, 0, 0, 0, 0
 function Game.tick()
     local now = getTimestampMs()
     if Game.loadAt and now >= Game.loadAt and Game.player() then
         Game.loadAt = nil
-        minute, autosave = now, now
+        minute, autosave, ruleCheck = now, now, now
         Game.load()
     end
     Work.tick(budgets())
@@ -657,6 +723,10 @@ function Game.tick()
             Log.debug("trip", { x = math.floor(player:getX()), y = math.floor(player:getY()), to = v.stop.name, left = Util.round(v.remaining), off = Util.round(v.offBy),
                 street = v.street, turn = v.turn and v.turn.kind, turnIn = v.turnIn and Util.round(v.turnIn), kmh = player:getVehicle() and Util.round(player:getVehicle():getCurrentSpeedKmHour()) or nil })
         end
+    end
+    if now - ruleCheck >= 10000 then
+        ruleCheck = now
+        Log.guard("rules", Game.checkRules, "play")
     end
     if now - minute >= 60000 then
         minute = now

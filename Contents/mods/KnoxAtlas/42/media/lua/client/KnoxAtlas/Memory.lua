@@ -101,10 +101,15 @@ function Memory.observe(seen, fresh)
     end
     local old = cell[seen.key]
     local change = nil
+    -- Seen under another world generation (Revisit.noteWorld): what it held then says nothing about
+    -- what a differently generated world put there, so it is not a baseline to compare with.
+    local rebased = old ~= nil and (old.epoch or 0) ~= (seen.epoch or 0)
     if old then
         local added, removed, became = Memory.settle(old.items, seen.items, old.becomes)
         local differs = not (Util.isEmpty(added) and Util.isEmpty(removed) and Util.isEmpty(became))
-        if fresh and differs then
+        if rebased then
+            seen.change = nil
+        elseif fresh and differs then
             change = { at = seen.at, since = old.at, added = added, removed = removed, became = not Util.isEmpty(became) and became or nil }
             seen.change = change
         else
@@ -125,7 +130,7 @@ function Memory.observe(seen, fresh)
     cell[seen.key] = seen
     index(seen, true)
     touch(seen)
-    return seen, change, old
+    return seen, change, old, rebased
 end
 
 function Memory.setFlag(record, flag, value)
@@ -384,6 +389,7 @@ local function restored(row)
         for _, n in pairs(row.items) do row.count = row.count + n end
     end
     if type(row.at) ~= "number" then row.at = 0 end
+    if row.epoch ~= nil and not Util.whole(row.epoch, 0, 1e6) then row.epoch = nil end
     -- Only a table of type names to type names; anything else is not what the game declared.
     if row.becomes ~= nil then
         local becomes = nil

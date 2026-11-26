@@ -756,6 +756,8 @@ function Actions.revisitText(record)
     local hours = getGameTime():getWorldAgeHours() - record.at
     local a = Revisit.advice(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))
     local text = t(a.text, tostring(a.n))
+    -- Other kinds of room disagree: said, not smoothed over.
+    if a.conflict and a.text ~= "revisit_conflict" then text = text .. "  -  " .. t("revisitConflict") end
     if a.p then text = text .. "  -  " .. t("revisitPercent", tostring(a.p)) end
     -- How the forecasts have done so far, so a number can be judged.
     local r = Revisit.reliability(Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, hours))

@@ -1147,7 +1147,7 @@ end)
 test("basements are found as buildings with their first room below ground and linked to the building above them", function()
     local step = World.builder(list({ defAt(0, 0, 0, "bedroom", "kitchen"), defAt(2, 2, -1, "basement"), defAt(500, 500, -1, "basement"), defAt(100, 0, 0, "grocery") }))
     while not step() do end
-    eq(World.basements, 2) eq(World.roomTotal, 5)
+    eq(World.basements, 2)
     local above = World.buildings[1]
     local function at(x, y)
         -- IsoMetaGrid.getBuildingAt(x, y) looks at ground level: only the buildings above ground.
@@ -1980,6 +1980,138 @@ test("revisit advice is words until enough outcomes, buildings and windows, and 
     Revisit.reset()
 end)
 
+-- Pooling across groups, world generations and rules followed during play (RSP-09, RSP-12, DAT-02) ----------------
+-- A scope with enough evidence across buildings and windows, and groups of given outcomes, as saved rows.
+local function pooled(groups, scope)
+    local rows = { { t = "scope", id = scope or "g|sp", n = 100, brier = 0, base = 0, buildings = { "a", "b", "c", "d" }, windows = { 1, 2, 3 } } }
+    for key, sf in pairs(groups) do rows[#rows + 1] = { t = "group", key = key, s = sf[1], f = sf[2] } end
+    Revisit.load(rows)
+end
+test("a sparse group borrows from compatible groups beside it, with a prior worth a few outcomes only", function()
+    -- Three kinds of room at the same elapsed time found new contents 8, 6 and 7 times in 10. Together 21 in 30:
+    -- a Beta(1, 1) prior makes their mean (1 + 21) / (2 + 30) = 22/32 = 0.6875, worth 30 / 5 = 6 outcomes.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    local pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "pooled") near(pool.mean, 0.6875, 1e-9) near(pool.strength, 6, 1e-9) eq(pool.outcomes, 30) eq(pool.groups, 3)
+    -- Agreement check: Q = 2 * (8 - 7)^2 / (10 * 0.7 * 0.3) = 0.952 against 5.991 (chi-square, 2 degrees of freedom).
+    near(pool.q, 2 / 2.1, 1e-9)
+    local p, n = Revisit.estimate("g|sp|garage|2")
+    near(p, 0.6875, 1e-9, "no outcomes of its own: the prior's mean") eq(n, 0)
+    Revisit.groups["g|sp|garage|2"] = { s = 1, f = 1 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    -- (6 * 0.6875 + 1) / (6 + 2) = 5.125 / 8, not the (1 + 1) / (2 + 2) = 0.5 of a Beta(1, 1) prior.
+    p, n = Revisit.estimate("g|sp|garage|2")
+    near(p, 0.640625, 1e-9) eq(n, 2)
+    -- The group's own outcomes are not also the prior's: asking about a member leaves it out.
+    eq(Revisit.pool("g|sp|kitchen|2").outcomes, 22)
+    -- A group in another time bucket, mode or rules generation is not a sibling.
+    eq(Revisit.pool("g|sp|garage|3").state, "own") eq(Revisit.pool("g|mp|garage|2").state, "own") eq(Revisit.pool("h|sp|garage|2").state, "own")
+    Revisit.reset()
+end)
+test("a group that agrees with the others is pooled with them; one that does not is split off and the answer widened", function()
+    -- Siblings 8, 6 and 7 in 10 and this group 9 in 10: p-bar = 30 / 40 = 0.75, Q = (0.25 + 2.25 + 0.25 + 2.25) / 1.875 = 2.667 against 7.815.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 }, ["g|sp|garage|2"] = { 9, 1 } })
+    local pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "pooled") near(pool.q, 2.6667, 1e-3)
+    near((Revisit.estimate("g|sp|garage|2")), (6 * 0.6875 + 9) / (6 + 10), 1e-9, "(6 * 22/32 + 9) / 16")
+    -- Siblings 9, 1 and 5 in 10: p-bar = 0.5, Q = (16 + 16 + 0) / 2.5 = 12.8 against 5.991: they are not one model.
+    pooled({ ["g|sp|kitchen|2"] = { 9, 1 }, ["g|sp|bedroom|2"] = { 1, 9 }, ["g|sp|store|2"] = { 5, 5 } })
+    pool = Revisit.pool("g|sp|garage|2")
+    eq(pool.state, "split") near(pool.q, 12.8, 1e-9)
+    near((Revisit.estimate("g|sp|garage|2")), 0.5, 1e-9, "a split group borrows nothing")
+    eq(Revisit.advice("g|sp|garage|2").text, "revisit_conflict", "and has no estimate of its own to give yet")
+    Revisit.groups["g|sp|garage|2"] = { s = 12, f = 0 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    local a = Revisit.advice("g|sp|garage|2")
+    eq(a.conflict, true) eq(a.p, nil, "no percentage while the groups disagree, however well calibrated") eq(a.text, "revisit_likely")
+    Revisit.reset()
+end)
+test("pooling needs enough groups, outcomes, buildings and windows, and says words, never a percentage, for what it borrowed", function()
+    -- One sibling only: nothing is borrowed.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    -- Two siblings with 4 outcomes between them: not enough.
+    pooled({ ["g|sp|kitchen|2"] = { 3, 1 }, ["g|sp|bedroom|2"] = { 0, 0 } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    -- Enough outcomes from one building and one window: a crowd in one place is one piece of evidence.
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    Revisit.scores["g|sp"].buildings, Revisit.scores["g|sp"].nb, Revisit.scores["g|sp"].nw = { a = true }, 1, 1
+    eq(Revisit.pool("g|sp|garage|2").state, "own")
+    Revisit.scores["g|sp"].nb, Revisit.scores["g|sp"].nw = 4, 3
+    local a = Revisit.advice("g|sp|garage|2")
+    eq(a.text, "revisit_pooled_likely") eq(a.pooled, true) eq(a.n, 30) eq(a.p, nil, "words only: the numbers are the others'")
+    -- What a group borrowed is there only while it has little of its own: its own ten outcomes speak for themselves.
+    Revisit.groups["g|sp|garage|2"] = { s = 8, f = 2 }
+    Revisit.members["g|sp|*|2"]["g|sp|garage|2"] = true
+    eq(Revisit.advice("g|sp|garage|2").text, "revisit_likely")
+    Revisit.reset()
+end)
+test("pooled groups are the same after saving and loading, and a let-go group leaves its parent", function()
+    pooled({ ["g|sp|kitchen|2"] = { 8, 2 }, ["g|sp|bedroom|2"] = { 6, 4 }, ["g|sp|store|2"] = { 7, 3 } })
+    local rows = Revisit.rows()
+    Revisit.load(rows)
+    near(Revisit.pool("g|sp|garage|2").mean, 0.6875, 1e-9)
+    local most = Revisit.MOST_GROUPS
+    Revisit.MOST_GROUPS = 3
+    -- A fourth group under other rules makes room by letting go of one of those: the other-scope one first.
+    Revisit.observe("h|sp|kitchen|2", "bx", 1, true)
+    Revisit.MOST_GROUPS = most
+    local left = 0
+    for _ in pairs(Revisit.members["g|sp|*|2"] or {}) do left = left + 1 end
+    eq(left, 2, "the group that was let go is no longer anyone's sibling")
+    Revisit.reset()
+end)
+test("a changed world starts a new generation, apart from the old, and unknown is not a change", function()
+    Revisit.reset()
+    local rules = { interval = 168, maxItems = 5, seenHours = 0 }
+    eq(Revisit.generation(rules), "168/5/0", "generation 0 keeps the key evidence was kept under before")
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY", seed = "abc", cells = "0,0,5,5" })), "first")
+    Revisit.observe(Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30), "b1", 100, true)
+    local old = Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30)
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY", seed = "abc", cells = "0,0,5,5" })), "same")
+    eq((Revisit.noteWorld({ maps = "Muldraugh, KY" })), "same", "a multiplayer client cannot read the seed: not known is not changed")
+    eq(Revisit.world.seed, "abc", "and what was known stays known")
+    local result, changed = Revisit.noteWorld({ maps = "Muldraugh, KY;Riverside, KY", seed = "abc" })
+    eq(result, "changed") eq(table.concat(changed, ","), "maps") eq(Revisit.worldEpoch, 1)
+    eq(Revisit.generation(rules), "168/5/0/w1")
+    local new = Revisit.groupKey(Revisit.generation(rules), false, "kitchen", 30)
+    eq(select(2, Revisit.estimate(new)), 0, "the new generation starts with nothing") eq(select(2, Revisit.estimate(old)), 1, "and the old one is kept, not deleted")
+    result, changed = Revisit.noteWorld({ maps = "Muldraugh, KY;Riverside, KY", seed = "other" })
+    eq(result, "changed") eq(changed[1], "seed") eq(Revisit.generation(rules), "168/5/0/w2")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.worldEpoch, 2, "kept") eq(Revisit.world.seed, "other") eq(select(2, Revisit.estimate(old)), 1)
+    eq(Revisit.accept({ t = "world", epoch = -1 }), nil) eq(Revisit.accept({ t = "world", epoch = 1, maps = 5 }), nil)
+    Revisit.reset()
+    eq(Revisit.worldEpoch, 0, "starting over is a new history")
+end)
+test("a container seen under another world generation is a new baseline, not a change", function()
+    Memory.reset()
+    Memory.observe(seen({ Axe = 1 }, 10), true)
+    local r, change, old, rebased = Memory.observe(seen({ Nail = 5 }, 50, { epoch = 1 }), true)
+    eq(change, nil) eq(rebased, true) eq(r.epoch, 1) eq(r.change, nil) eq(old.items.Axe, 1)
+    r, change, old, rebased = Memory.observe(seen({ Nail = 7 }, 90, { epoch = 1 }), true)
+    eq(rebased, false) eq(change.added.Nail, 2, "compared again from the visit after")
+    Memory.reset()
+end)
+test("a change in the loot rules, during play or between sessions, is noticed and separates evidence", function()
+    Revisit.reset()
+    local rules = { interval = 168, maxItems = 5, seenHours = 0, construction = true, safehouse = false }
+    eq((Revisit.noteRules(rules)), "first")
+    eq((Revisit.noteRules(rules)), "same")
+    eq((Revisit.noteRules({ interval = 168, maxItems = 5, seenHours = 0, safehouse = false })), "same", "an option that cannot be read now is not a change")
+    local result, changed = Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = true, safehouse = false })
+    eq(result, "changed") eq(table.concat(changed, ","), "interval") eq(Revisit.rulesEpoch, 0, "the interval is in a group's key already")
+    eq(Revisit.generation({ interval = 72, maxItems = 5, seenHours = 0 }), "72/5/0")
+    result, changed = Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = false })
+    eq(result, "changed") eq(changed[1], "construction") eq(Revisit.rulesEpoch, 1, "what the construction rule says is not in the key: a generation of its own")
+    eq(Revisit.generation({ interval = 72, maxItems = 5, seenHours = 0 }), "72/5/0/r1")
+    Revisit.load(Revisit.rows())
+    eq(Revisit.rulesEpoch, 1) eq(Revisit.rulesSeen.construction, false) eq((Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = false })), "same", "a change between sessions is noticed against what was kept")
+    eq((Revisit.noteRules({ interval = 72, maxItems = 5, seenHours = 0, construction = false, safehouse = true })), "changed")
+    eq(Revisit.rulesEpoch, 2)
+    eq(Revisit.accept({ t = "rules", epoch = 1, construction = "yes" }), nil)
+    Revisit.reset()
+end)
 -- Travel statistics ------------------------------------------------------------------------
 local Travel = require "KnoxAtlas/Travel"
 test("running mean and spread match the plain formulas, and forget past the cap", function()
@@ -3008,6 +3140,30 @@ test("noticed, last delta: legs off the panel are not even looked at; an either 
     for _ = 1, 3 do MapLayer.drawRoute(map, function(x, y) return x, y end, 1, false, "v") end
     eq(asked, 0, "nothing worked out for a leg out of sight")
     Game.position, Route.legs, getTimestampMs, Game.known = sp, sl, sc, sk
+end)
+
+test("the game checks the rules and the world, says so once, and a changed mod folder or version is a change of the manifest", function()
+    local Game = require "KnoxAtlas/Game"
+    Revisit.reset()
+    local value = { HoursForLootRespawn = 168, MaxItemsForLootRespawn = 5, SeenHoursPreventLootRespawn = 0, ConstructionPreventsLootRespawn = true }
+    local told = {}
+    local s1, s2, s3, s4 = getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText
+    getSandboxOptions = function() return { getOptionByName = function(_, name) return value[name] ~= nil and { getValue = function() return value[name] end } or nil end } end
+    getSpecificPlayer = function() return {} end
+    HaloTextHelper = { addBadText = function(_, text) told[#told + 1] = text end }
+    getText = function(key, ...) return key end
+    eq(Game.checkRules("test"), "first") eq(Game.checkRules("test"), "same") eq(#told, 0)
+    value.MaxItemsForLootRespawn = 8
+    eq(Game.checkRules("test"), "changed") eq(#told, 1) eq(told[1], "UI_KnoxAtlas_rulesChanged")
+    eq(Game.checkRules("test"), "same") eq(#told, 1, "told once, not on every check")
+    getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText = s1, s2, s3, s4
+    Revisit.reset()
+    -- A manifest from before the layout was kept: that part is not a change.
+    local now = { game = "42.22.2 x", atlas = "2.2.1", mods = "A;B", layout = "A:42:1.0;B:common:2" }
+    eq(#Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "A;B" }, now), 0)
+    eq(table.concat(Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "A;B", layout = "A:42:1.0;B:42:2" }, now), ","), "layout", "a mod now read from another version folder")
+    eq(table.concat(Game.manifestChanges({ game = "42.22.2 x", atlas = "2.2.1", mods = "B;A", layout = now.layout }, now), ","), "mods", "the same mods in another load order")
+    eq(#Game.manifestChanges(nil, now), 0)
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

@@ -10,6 +10,7 @@ local Options = require "KnoxAtlas/Options"
 local Util = require "KnoxAtlas/Util"
 local Work = require "KnoxAtlas/Work"
 local Vehicles = require "KnoxAtlas/Vehicles"
+local Revisit = require "KnoxAtlas/Revisit"
 local Watch = { visit = nil }
 
 function Watch.reset() Watch.visit, Watch.inside, Watch.recheck = nil, nil, nil end
@@ -94,7 +95,7 @@ local function describe(container, key, sq, parent)
     local room, building = sq:getRoom(), sq:getBuilding()
     local b = building and World.fromDef(building:getDef()) or nil
     return { key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(), type = container:getType(),
-        name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n, becomes = becomes,
+        name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n, becomes = becomes, epoch = Revisit.worldEpoch > 0 and Revisit.worldEpoch or nil,
         at = getGameTime():getWorldAgeHours(), looted = looted(container), playerMade = instanceof(parent, "IsoThumpable") or instanceof(parent, "IsoCompost") or nil }
 end
 
@@ -197,7 +198,7 @@ local function see(container, why, fresh)
     if container:getVehiclePart() then return seeCargo(container, why, fresh) end
     local key, skip, sq, parent = Watch.key(container)
     if not key then return nil, skip end
-    local record, change, old = Memory.observe(describe(container, key, sq, parent), fresh)
+    local record, change, old, rebased = Memory.observe(describe(container, key, sq, parent), fresh)
     if change then
         local Options = require "KnoxAtlas/Options"
         require("KnoxAtlas/Journal").add(record, change, getGameTime():getWorldAgeHours(), Options.get("journal"))
@@ -205,8 +206,8 @@ local function see(container, why, fresh)
     -- A revisit of loot that was taken from: evidence for the revisit model, whatever it found.
     -- Looted is known in single player; a multiplayer client is never told, and its
     -- revisits are kept in groups of their own.
-    if fresh and old and (old.looted == true or (isClient() and old.looted == nil)) and not record.mine and not record.playerMade and not old.gone then
-        local Revisit = require "KnoxAtlas/Revisit"
+    -- Not when the baseline is from another world generation: that is not evidence about this one.
+    if fresh and old and not rebased and (old.looted == true or (isClient() and old.looted == nil)) and not record.mine and not record.playerMade and not old.gone then
         local Restock = require "KnoxAtlas/Restock"
         local Names = require "KnoxAtlas/Names"
         local cat = record.room and Names.category(record.room)
@@ -221,7 +222,7 @@ local function see(container, why, fresh)
     local sameAsBefore = old and old.count == record.count and not change and Util.isEmpty((Memory.diff(old.items, record.items)))
     if fresh or not sameAsBefore then
         Log.write(change and "I" or "D", "seen", { why = why, key = key, fresh = fresh, container = Snap.container(container), room = record.room, building = record.building,
-            hoursSince = old and (record.at - old.at), change = change and { added = change.added, removed = change.removed } or nil })
+            hoursSince = old and (record.at - old.at), change = change and { added = change.added, removed = change.removed, became = change.became } or nil, rebased = rebased or nil })
     end
     return record, change
 end

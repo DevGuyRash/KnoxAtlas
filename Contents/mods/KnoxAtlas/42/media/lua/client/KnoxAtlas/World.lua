@@ -3,7 +3,7 @@
 -- disk: about 10,000 buildings and 86,000 rooms index in under half a second.
 local Names = require "KnoxAtlas/Names"
 local Util = require "KnoxAtlas/Util"
-local World = { ready = false, buildings = {}, byRoom = {}, rooms = {}, frequency = {}, count = 0, byId = {}, under = {}, basements = 0, roomTotal = 0 }
+local World = { ready = false, buildings = {}, byRoom = {}, rooms = {}, frequency = {}, count = 0, byId = {}, under = {}, basements = 0 }
 
 local function nameOf(b)
     local best, bestDf = nil, nil
@@ -23,7 +23,7 @@ end
 
 function World.reset()
     World.ready, World.buildings, World.byRoom, World.rooms, World.frequency, World.count, World.byId = false, {}, {}, {}, {}, 0, {}
-    World.under, World.basements, World.roomTotal = {}, 0, 0
+    World.under, World.basements = {}, 0
 end
 
 -- `list` behaves like a Java ArrayList of BuildingDef.
@@ -40,7 +40,6 @@ function World.builder(list)
         i = i + 1
         local rooms, defs = {}, def:getRooms()
         local n, level = defs:size(), 99
-        World.roomTotal = World.roomTotal + n
         for r = 0, n - 1 do
             local room = defs:get(r)
             local name = room:getName()
