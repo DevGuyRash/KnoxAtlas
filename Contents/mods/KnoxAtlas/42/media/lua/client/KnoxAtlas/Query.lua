@@ -412,32 +412,59 @@ local function wrap(list)
     return { op = "and", list = list }
 end
 
--- Is field:value one of the top conditions?
+-- The `has` conditions on a field that must all hold: at the top, or inside a group kept
+-- together in brackets (all of a group must hold too); not inside an OR or a NOT.
+local function mustHave(tree, field, out)
+    out = out or {}
+    for _, node in ipairs(tree.op == "and" and tree.list or { tree }) do
+        if node.op == "has" and node.field == field then out[#out + 1] = node
+        elseif node.op == "and" then mustHave(node, field, out) end
+    end
+    return out
+end
+
+-- Is field:value asked for by a condition that must hold?
 function Query.hasFilter(tree, field, value)
-    for _, node in ipairs(top(tree)) do
-        if node.op == "has" and node.field == field then
-            for _, v in ipairs(node.values) do if v == value then return true end end
-        end
+    for _, node in ipairs(mustHave(tree, field)) do
+        for _, v in ipairs(node.values) do if v == value then return true end end
     end
     return false
 end
 
--- Adds field:value, or takes it away if it is there.
+-- Adds field:value, or takes it away where it is asked for (at the top or in a group).
+-- Another value for a field already filtered on widens that filter: cat:tool,weapon.
 function Query.toggle(tree, field, value)
-    local list, out, found, into = top(tree), {}, false, nil
-    for _, node in ipairs(list) do
+    local found, into = false, nil
+    local function walk(node)
         if node.op == "has" and node.field == field then
             local values = {}
             for _, v in ipairs(node.values) do if v == value then found = true else values[#values + 1] = v end end
-            if #values > 0 then
-                local kept = { op = "has", field = field, values = values }
-                out[#out + 1] = kept
-                into = into or kept
+            if #values == 0 then return nil end
+            local kept = { op = "has", field = field, values = values }
+            into = into or kept
+            return kept
+        end
+        if node.op == "and" then
+            local list = {}
+            for _, child in ipairs(node.list) do
+                local n = walk(child)
+                if n then list[#list + 1] = n end
             end
-        else out[#out + 1] = node end
+            -- A group left with nothing in it is gone.
+            if #list == 0 then return nil end
+            local copy = {}
+            for k, v in pairs(node) do copy[k] = v end
+            copy.list = list
+            return copy
+        end
+        return node
+    end
+    local out = {}
+    for _, node in ipairs(top(tree)) do
+        local n = walk(node)
+        if n then out[#out + 1] = n end
     end
     if not found then
-        -- Another value for a field already filtered on widens it: cat:tool,weapon.
         if into then into.values[#into.values + 1] = value
         else out[#out + 1] = { op = "has", field = field, values = { value } } end
     end
@@ -679,15 +706,23 @@ Query.NA = NA
 
 -- The kinds a tree can match at all, when it says so at its top (kind:item hammer); nil
 -- when anything might.
+-- The kinds a query can find, from the kind conditions that must hold (at the top or in
+-- a group); several of them leave only the kinds every one names. nil: any kind.
 function Query.kinds(tree)
-    for _, node in ipairs(tree.op == "and" and tree.list or { tree }) do
-        if node.op == "has" and node.field == "kind" then
-            local out = {}
+    local out = nil
+    for _, node in ipairs(mustHave(tree, "kind")) do
+        if not out then
+            out = {}
             for _, v in ipairs(node.values) do out[#out + 1] = v end
-            return out
+        else
+            local keep = {}
+            for _, v in ipairs(out) do
+                for _, w in ipairs(node.values) do if v == w then keep[#keep + 1] = v break end end
+            end
+            out = keep
         end
     end
-    return nil
+    return out
 end
 
 -- A record offers record.text (lower case name), record.ids (other lower case names it

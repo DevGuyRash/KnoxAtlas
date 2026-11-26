@@ -2508,5 +2508,46 @@ test("sixth review: coming from beside the road is not driving it; old plans' fl
     Route.clear()
 end)
 
+test("noticed: a whole query in brackets keeps its kind and filters for menus and search", function()
+    local q = Query.parse("(kind:item axe)")
+    eq(table.concat(Query.kinds(q), ","), "item", "the search still looks at items only")
+    eq(Query.hasFilter(q, "kind", "item"), true, "and the menu shows it ticked")
+    eq(Query.print(Query.toggle(q, "kind", "place")), "(kind:item,place axe)", "another kind widens it where it is")
+    eq(Query.print(Query.toggle(q, "kind", "item")), "(axe)", "clicking it again takes it out of the group")
+    eq(table.concat(Query.kinds(Query.parse("kind:item (kind:item,place axe)")), ","), "item", "both must hold: only items")
+    eq(#Query.kinds(Query.parse("kind:item kind:place")), 0, "no kind is both")
+    eq(Query.kinds(Query.parse("kind:item | axe")), nil, "an either does not restrict the kind")
+    eq(Query.hasFilter(Query.parse("NOT (kind:item axe)"), "kind", "item"), false, "left out is not asked for")
+end)
+test("noticed: undoing a restored draft keeps the draft; applying a preview keeps roads driven meanwhile", function()
+    town2() px, py = 0, 100
+    Route.clear() Route.drafts = {}
+    Route.goTo({ name = "A", x = 100, y = 100 })
+    Route.goTo({ name = "B", x = 200, y = 100 })
+    eq(Route.drafts[1].stops[1].name, "A")
+    Route.restoreDraft(1)
+    eq(Route.plan.stops[1].name, "A")
+    Route.undoLast()
+    eq(Route.plan.stops[1].name, "B")
+    local kept = false
+    for _, d in ipairs(Route.drafts) do if d.stops[1].name == "A" then kept = true end end
+    eq(kept, true, "A is still a recent plan after the undo")
+    -- A road ticked off while a preview is worked out stays ticked off once it is applied.
+    px, py = 100, 10
+    Route.goTo({ name = "Goal", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 60 }, "last")
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    local got
+    Route.preview(Route.reverse, function(p) got = p end)
+    Route.plan.vias[1].passed = true
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(type(got), "table") eq(Route.apply(got), true)
+    eq(Route.plan.vias[1].passed, true, "driven before the preview was applied")
+    Route.clear() Route.drafts = {}
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

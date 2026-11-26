@@ -185,6 +185,11 @@ local function polyline(map, to, stretch, scale, wide, narrow, dark, c)
     end
 end
 
+-- Dashes are drawn 14 pixels apart while few are on screen. Each is a call to the game,
+-- so with many dashed lines in view (a route of 100 stops through undiscovered country)
+-- they get longer, keeping a frame near DASHES of them. How much dashed line was on
+-- screen is taken from the frame before, which looks the same and costs nothing extra.
+local DASHES = 600
 local function dashed(map, to, x1, y1, x2, y2, c)
     local ax, ay = to(x1, y1)
     local bx, by = to(x2, y2)
@@ -193,7 +198,10 @@ local function dashed(map, to, x1, y1, x2, y2, c)
     -- Only the dashes that can be on screen.
     local w, h = map.width, map.height
     if (ax < 0 and bx < 0) or (ay < 0 and by < 0) or (ax > w and bx > w) or (ay > h and by > h) then return end
-    local n = math.floor(d / 14) + 1
+    -- How much of it is on screen, for the next frame's spacing (at most the screen across).
+    map.kaDashed = (map.kaDashed or 0) + math.min(d, w + h)
+    local period = math.max(14, (map.kaDashedBefore or 0) / DASHES)
+    local n = math.floor(d / period) + 1
     local first, last = 0, n - 1
     if n > 60 then
         -- The middle of the panel is nearest to this far along.
@@ -203,9 +211,20 @@ local function dashed(map, to, x1, y1, x2, y2, c)
         local skip = math.ceil((last - first + 1) / 90)
         if skip > 1 then n, first, last = math.ceil(n / skip), math.floor(first / skip), math.ceil(last / skip) end
     end
+    -- One step along the line per dash, and a dash 0.55 of a step long; a dash wholly on
+    -- screen goes straight to the game, only those across an edge are cut first.
+    local sx, sy = (bx - ax) / n, (by - ay) / n
+    local ex, ey = sx * 0.55, sy * 0.55
+    local r, g, b = c[1], c[2], c[3]
+    local x1, y1 = ax + sx * first, ay + sy * first
     for i = first, last do
-        local f, g = i / n, math.min((i + 0.55) / n, 1)
-        line(map, ax + (bx - ax) * f, ay + (by - ay) * f, ax + (bx - ax) * g, ay + (by - ay) * g, 3, c, 0.9)
+        local x2, y2 = x1 + ex, y1 + ey
+        if x1 >= 0 and x1 <= w and y1 >= 0 and y1 <= h and x2 >= 0 and x2 <= w and y2 >= 0 and y2 <= h then
+            map:drawLine(nil, x1, y1, x2, y2, 3, 0.9, r, g, b)
+        else
+            line(map, x1, y1, x2, y2, 3, c, 0.9)
+        end
+        x1, y1 = x1 + sx, y1 + sy
     end
 end
 
@@ -215,6 +234,7 @@ local LATER = { 0.35, 0.5, 0.75 }
 local function drawRoute(map, to, scale, mini)
     local x, y = Game.position()
     rebuilt = false
+    map.kaDashedBefore, map.kaDashed = map.kaDashed or 0, 0
     for i = #Route.legs, 1, -1 do
         local leg = Route.legs[i]
         local c = i == 1 and Theme.route or LATER
