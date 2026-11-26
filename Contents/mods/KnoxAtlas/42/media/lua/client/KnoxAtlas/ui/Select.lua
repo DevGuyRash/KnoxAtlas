@@ -24,6 +24,10 @@ function Select.resolve(e)
     if kind == "building" then
         local b = World.byId[e.id]
         return b and Targets.building(b)
+    elseif kind == "room" then
+        -- A kind of room in a building: shown as the building.
+        local b = World.byId[string.match(e.id, "^(.*)/[^/]*$") or ""]
+        return b and Targets.building(b)
     elseif kind == "saved" then
         -- The same id and name: an id alone could be a place made since.
         for _, place in ipairs(Places.list) do if place.id == e.id and place.name == e.title then return Targets.saved(place) end end

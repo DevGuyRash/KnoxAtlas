@@ -13,6 +13,7 @@ local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Search = require "KnoxAtlas/Search"
+local Query = require "KnoxAtlas/Query"
 local Loot = require "KnoxAtlas/Loot"
 local Restock = require "KnoxAtlas/Restock"
 local World = require "KnoxAtlas/World"
@@ -606,6 +607,44 @@ function Actions.settingMenu(id)
                 return Options.set(id, Options.get(id), "world")
             end }
     end
+    return rows
+end
+
+-- A recipe found by search: what it makes and what it needs, each as a search of its own
+-- (`searchFor(text)` puts text in the field). The items are read from the recipe as the
+-- game's crafting window reads it; an input that accepts any item, or too many to write
+-- as one search, is said so and not listed.
+Actions.RECIPE_LIST = 40
+function Actions.recipeMenu(entry, searchFor)
+    local rows = {}
+    local function ids(text)
+        local out = {}
+        for id in string.gmatch(text, "[^|]+") do out[#out + 1] = id end
+        return out
+    end
+    local function lowered(list)
+        local out = {}
+        for i, id in ipairs(list) do out[i] = string.lower(id) end
+        return out
+    end
+    local function itemRows(prefix, text)
+        local list = ids(text)
+        if #list == 0 then
+            rows[#rows + 1] = { id = prefix .. "none", info = true, label = t("recipe_" .. prefix .. "None") }
+            return
+        end
+        rows[#rows + 1] = { id = prefix .. "all", label = t("recipe_" .. prefix .. "All", tostring(#list)),
+            when = function() return #list <= Actions.RECIPE_LIST, "too many items for one search" end,
+            run = function() searchFor(Query.term("id", lowered(list))) return "searched" end }
+        for i = 1, math.min(#list, 8) do
+            local group = Items.byType[list[i]]
+            local name = group and group.name or list[i]
+            rows[#rows + 1] = { id = prefix .. i, label = t("recipe_find", name), run = function() searchFor(Query.term("id", { string.lower(list[i]) })) return list[i] end }
+        end
+    end
+    rows[#rows + 1] = { id = "about", info = true, label = (entry.build and t("recipe_build") or t("recipe_craft")) .. "  -  " .. (entry.catList and entry.catList[2] or entry.cat or "") }
+    itemRows("makes", entry.outs)
+    itemRows("needs", entry.ins)
     return rows
 end
 
