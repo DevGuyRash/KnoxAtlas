@@ -21,8 +21,13 @@
 | Every building and room, loaded or not | `getWorld():getMetaGrid():getBuildings()` | 0.3 s for 86,446 rooms |
 | Loot | `SuburbsDistributions`, `ProceduralDistributions.list`, `VehicleDistributions`; the roll is `ItemPickerJava.doRollItemInternal` | 0.7 s for 117,000 entries |
 | Streets | `UIWorldMap` > `getStreetsAPI()` > `getEditorAPI():setStreetData(file)`. `WorldMapStreets` itself is not exposed to Lua | 0.3 s with the junction graph |
-| Restock rule | `zombie.LootRespawn` | |
+| Restock rule | `zombie.LootRespawn`, tabled in `Restock.MECHANICS` (the facts, where each was read, checked against the running build by `Restock.verify`, and against the jar by `tools/check.py --game`) | |
 | Discovered areas | `WorldMapVisited.getInstance():isKnown(x, y)` | |
+| Basements | A basement is a `BuildingDef` of its own (`Basements.createBasementBuildingDefs` adds it to the meta grid), its first room below ground (`BuildingDef.isBasement()`), placed under another building; nothing in either def says which, so `World.linker` asks `getMetaGrid():getBuildingAt(x, y)` (level 0) at the middle and corners of each | a few calls a basement |
+| What turns into what | A food's `getReplaceOnRotten()`; `Food.updateRotting` swaps the item for module + "." + that, on the server or in single player only. Only claimed when the target is really there | per type in a container |
+| World generation | `getWorld():getMap()`; in single player `WorldGenParams.INSTANCE` (`getSeedString()`, `getMinXCell()`...). A multiplayer client never loads it. Counts of buildings or rooms are not an identity: players add buildings | |
+| Mods as loaded | `getActivatedMods()` in load order; `getModInfoByID(id)` gives `getVersionDir()`, `getModVersion()`, `getWorkshopID()` | |
+| Game build | `getCore():getVersion()` is "42.22.2 3d39148846" (number, revision, then anything the integrity report adds); `getVersionNumber()` is only "42.22" | |
 
 All of it is built a millisecond or so per frame after loading, faster while someone waits at the search field. Nothing is cached on disk.
 
