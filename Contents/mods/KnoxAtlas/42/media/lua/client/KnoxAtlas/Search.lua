@@ -892,9 +892,12 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             if not record then stage = "roomsrc" return end
             ri = ri + 1
             local b = record.building and World.byId[record.building]
-            if not (b and record.room) then job.unknown = job.unknown + 1
+            -- Which room it is (rid: its box and level), not only what kind: two bedrooms of
+            -- one house are two rooms. One remembered before rooms were told apart is not
+            -- known to share a room with anything.
+            if not (b and record.room and record.rid) then job.unknown = job.unknown + 1
             else
-                local key = tostring(b.index) .. "/" .. record.room
+                local key = tostring(b.index) .. "/" .. record.rid
                 local entry = seenRooms[key]
                 if not entry then
                     entry = { b = b, room = record.room, mask = {}, newest = record.at }

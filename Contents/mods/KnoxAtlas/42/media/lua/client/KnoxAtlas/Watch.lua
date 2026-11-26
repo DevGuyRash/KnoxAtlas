@@ -90,12 +90,22 @@ local function looted(container)
     return false
 end
 
+-- A room's identity in its building: the box and level of its RoomDef (javap: RoomDef has
+-- getX/getY/getX2/getY2/getZ). Two bedrooms in one house are two rooms; the name alone is
+-- not. RoomDef:getID() is a Java long, which Lua numbers do not keep exactly.
+local function roomId(room)
+    local def = room and room:getRoomDef()
+    if not def then return nil end
+    return tostring(def:getX()) .. "," .. tostring(def:getY()) .. "," .. tostring(def:getX2()) .. "," .. tostring(def:getY2()) .. "," .. tostring(def:getZ())
+end
+Watch.roomId = roomId
+
 local function describe(container, key, sq, parent)
     local counts, n, becomes = contents(container)
     local room, building = sq:getRoom(), sq:getBuilding()
     local b = building and World.fromDef(building:getDef()) or nil
     return { key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(), type = container:getType(),
-        name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n, becomes = becomes, epoch = Revisit.worldEpoch > 0 and Revisit.worldEpoch or nil,
+        name = container:getCustomName() or nil, room = room and room:getName() or nil, rid = roomId(room), building = b and b.id or nil, items = counts, count = n, becomes = becomes, epoch = Revisit.worldEpoch > 0 and Revisit.worldEpoch or nil,
         rs = Revisit.rulesSerial > 0 and Revisit.rulesSerial or nil,
         at = getGameTime():getWorldAgeHours(), looted = looted(container), playerMade = instanceof(parent, "IsoThumpable") or instanceof(parent, "IsoCompost") or nil }
 end

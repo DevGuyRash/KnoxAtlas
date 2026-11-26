@@ -574,7 +574,9 @@ function Packs.loadJob(env)
         if kept and says then
             -- Counted from when the pack was last read well, whether it is installed (and broken) or gone.
             if Packs.keepDays(says) == 0 then purge, kept = true, nil
-            elseif now and l.read and not (fresh and fresh.cols) and now - l.read > Packs.keepDays(says) * 86400 then purge, expired, kept = true, true, nil end
+            -- An installed pack renews the copy only if it is that version or newer: an older
+            -- one read well does not keep a newer copy past what its provider allows.
+            elseif now and l.read and not (fresh and fresh.cols and fresh.manifest.version >= kept.manifest.version) and now - l.read > Packs.keepDays(says) * 86400 then purge, expired, kept = true, true, nil end
         end
         -- The clock of a copy that was kept before the ledger starts when the ledger does.
         if kept and now and not l.read then l.read = now end

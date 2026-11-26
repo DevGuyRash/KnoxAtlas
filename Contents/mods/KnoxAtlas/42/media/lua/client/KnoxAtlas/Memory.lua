@@ -393,7 +393,8 @@ local function restored(row)
         row.items = items
     end
     if type(row.items) ~= "table" then return nil end
-    for _, field in ipairs({ "type", "room", "building" }) do if row[field] then row[field] = intern(row[field]) end end
+    if row.rid ~= nil and type(row.rid) ~= "string" then row.rid = nil end
+    for _, field in ipairs({ "type", "room", "building", "rid" }) do if row[field] then row[field] = intern(row[field]) end end
     if type(row.count) ~= "number" then
         row.count = 0
         for _, n in pairs(row.items) do row.count = row.count + n end

@@ -187,7 +187,10 @@ end)
 test("only town zones and trailer parks restock", function()
     for _, zone in ipairs({ "TownZone", "TownZones", "TrailerPark" }) do eq(status({ at = 0, items = 0, looted = true }, { zone = zone }, 200).state, "possible", zone) end
     for _, zone in ipairs({ "Forest", "Nav", "Vegitation" }) do eq(status({ at = 0, items = 0, looted = true }, { zone = zone }, 200).state, "never", zone) end
-    eq(Restock.status(rules, { at = 0, items = 0 }, nil, 200).state, "never")
+    -- The game skips a square with no zone (LootRespawn: getZone() null jumps past the respawn).
+    eq(Restock.status(rules, { at = 0, items = 0 }, { zone = nil }, 200).state, "never", "no zone at the square")
+    -- Where it is could not be asked at all: not known, not "never".
+    eq(Restock.status(rules, { at = 0, items = 0 }, nil, 200).state, "unknown", "the lookup did not happen")
 end)
 test("a claimed safehouse does not restock when the server says so", function()
     local r = { interval = 168, maxItems = 5, seenHours = 0, safehouse = true }
@@ -4283,12 +4286,29 @@ do
 
     test("seen containers count in rooms, buildings and areas; one with no room is not known", function()
         scopeIndex()
-        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", building = World.buildings[1].id, room = "kitchen", items = { ["Base.Nails"] = 1, ["Base.Hammer"] = 1 }, count = 2, at = 8 }, true)
+        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", building = World.buildings[1].id, room = "kitchen", rid = "0,0,5,5,0", items = { ["Base.Nails"] = 1, ["Base.Hammer"] = 1 }, count = 2, at = 8 }, true)
         Memory.observe({ key = "c2", x = 43, y = 3, z = 0, type = "crate", building = World.buildings[3].id, items = { ["Base.Nails"] = 1 }, count = 1, at = 6 }, true)
         eq(xsOf("ALL_OF(nails, hammer) WITHIN building"), "0,40,5000", "nails seen in 3, where a wardrobe could hold a hammer")
         local rows, _, _, job = Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {})
         eq(xsOf("ALL_OF(nails, hammer) WITHIN room"), "0,5000", "the kitchen of 1 holds both; 3's crate has no room recorded")
         eq(job.unknown, 1, "and that one is counted, not called a miss")
+        -- Nails in a bedroom downstairs and a hammer in one upstairs: two rooms of one kind,
+        -- never one room holding both (GPT's review found them merged by name).
+        Memory.reset()
+        Memory.observe({ key = "d1", x = 2, y = 2, z = 0, type = "wardrobe", building = World.buildings[1].id, room = "bedroom", rid = "0,0,5,5,0", items = { ["Base.Nails"] = 1 }, count = 1, at = 8 }, true)
+        Memory.observe({ key = "d2", x = 2, y = 2, z = 1, type = "wardrobe", building = World.buildings[1].id, room = "bedroom", rid = "0,0,5,5,1", items = { ["Base.Hammer"] = 1 }, count = 1, at = 8 }, true)
+        local confirmed = 0
+        for _, r in ipairs((Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {}))) do if r.seenHere then confirmed = confirmed + 1 end end
+        eq(confirmed, 0, "two bedrooms are not one room seen holding both")
+        -- One remembered before rooms were told apart is not known to share a room.
+        Memory.reset()
+        Memory.observe({ key = "e1", x = 2, y = 2, z = 0, type = "crate", building = World.buildings[1].id, room = "kitchen", items = { ["Base.Nails"] = 1, ["Base.Hammer"] = 1 }, count = 2, at = 8 }, true)
+        local _, _, _, j2 = Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {})
+        eq(j2.unknown, 1, "an old record without its room's identity is counted as not known")
+        Memory.reset()
+        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", building = World.buildings[1].id, room = "kitchen", rid = "0,0,5,5,0", items = { ["Base.Nails"] = 1, ["Base.Hammer"] = 1 }, count = 2, at = 8 }, true)
+        Memory.observe({ key = "c2", x = 43, y = 3, z = 0, type = "crate", building = World.buildings[3].id, items = { ["Base.Nails"] = 1 }, count = 1, at = 6 }, true)
+        rows = Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {})
         local seen
         for _, r in ipairs(rows) do if r.building.x == 0 then seen = r end end
         eq(seen.seenHere, true) near(seen.chance, 1, 1e-9) eq(seen.evidence[1], "seen") eq(seen.newest, 8)
@@ -4630,6 +4650,31 @@ test("lab find: a basement linked to the house above is part of it in ALL_OF ...
     eq(World.fromDef(defs[2]).id ~= World.fromDef(defs[1]).id, true, "not the same building")
     eq(World.fromDef(defs[2]).over, World.fromDef(defs[1]).id)
     eq(World.title(World.fromDef(defs[3])), "UI_KnoxAtlas_Basement", "a basement under no building says what it is")
+end)
+
+test("final review: arriving short of a chosen part's end, at a stop on the road, leaves the part undriven", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    -- The stop is on Main St at x 250, where the part ends; the arrival radius is 15.
+    Route.goTo({ name = "On the road", x = 250, y = 100 })
+    eq(Route.choosePart(Roads.at(200, 100, 10), 150, 100, 250, 100, false), true)
+    Route.start() Route.calculate("test")
+    for _, x in ipairs({ 140, 170, 200, 236 }) do now = now + 1000 px, py = x, 100 Trip.update(px, py, 0) end
+    eq(Route.plan.stops[1].done, true, "arrived at x 236, 14 tiles from the stop")
+    eq(Route.plan.vias[1].passed, nil, "14 tiles of the part were not driven")
+    eq(Route.plan.stops[1].withoutRoad, true, "and it is said")
+    Route.clear() Route.resetUndo()
+end)
+
+test("final review: an older installed pack does not keep a newer copy past its retention", function()
+    -- Version 2 read and kept, with ten days' retention; then only version 1 is installed.
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { retention = 10 }), place, '{"end":1}' } }, {}, {}, nil, { now = 1000 })
+    local kept = keptOf("alpha")
+    local rows = Packs.settingsRows()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 10 }), place, '{"end":1}' } }, { alpha = kept }, rows, nil, { now = 1000 + 11 * 86400 })
+    local p = Packs.providers.alpha
+    eq(p.purge, true, "the newer copy is past its ten days: let go")
+    eq(p.from, "pack", "version 1, installed and read well, is what is used now")
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

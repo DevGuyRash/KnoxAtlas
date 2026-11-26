@@ -85,7 +85,9 @@ function Restock.status(rules, c, place, now)
     if rules and rules.interval ~= nil and rules.interval <= 0 then return { state = "off" } end
     if not rules or rules.interval == nil or rules.maxItems == nil then return { state = "unknown" } end
     if c.playerMade then return { state = "never", why = "playerMade" } end
-    if not (place and place.zone and ZONES[place.zone]) then return { state = "never", why = "zone" } end
+    -- Where it is could not be asked: not known, not "never".
+    if not place then return { state = "unknown", why = "place" } end
+    if not (place.zone and ZONES[place.zone]) then return { state = "never", why = "zone" } end
     if rules.construction and place.built then return { state = "never", why = "construction" } end
     if rules.safehouse and place.safehouse then return { state = "never", why = "safehouse" } end
     if c.looted == false then return { state = "blocked", why = "untouched" } end
@@ -145,9 +147,18 @@ function Restock.check()
     return Restock.verdict
 end
 
+-- Where a container is, as the restock rule asks: { zone = type, ... }; { zone = nil } when
+-- the game says no zone is there (LootRespawn skips such squares: javap -c, getZone() null
+-- jumps past the respawn); nil when it could not be asked (no world yet, or an error).
 function Restock.place(x, y)
-    local zone = getWorld():getMetaGrid():getZoneAt(math.floor(x), math.floor(y), 0)
-    if not zone then return nil end
+    local ok, zone = pcall(function()
+        local world = getWorld()
+        local grid = world and world:getMetaGrid()
+        if not grid then error("no meta grid") end
+        return grid:getZoneAt(math.floor(x), math.floor(y), 0)
+    end)
+    if not ok then return nil end
+    if not zone then return { zone = nil } end
     return { zone = zone:getType(), built = zone:haveCons(), safehouse = inSafehouse(math.floor(x), math.floor(y)) }
 end
 

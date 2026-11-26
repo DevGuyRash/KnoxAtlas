@@ -113,7 +113,12 @@ end
 -- between two samples counts when the player was on the route before it and is past it now
 -- by a step a vehicle could have made: proximity to it, or to its end, never does.
 local STEP = 60
-local function trackVias(leg, at, arriving, off)
+-- `toStop` (arriving only): how far the player still is from the stop. Arriving inside the
+-- arrival radius before a chosen road's end counts as driving it only when the rest of the
+-- road is no longer than what is left to the stop (the road ends short of the stop, and the
+-- player has turned off towards it); a stop on the road reached short of the road's end
+-- leaves the rest of it undriven.
+local function trackVias(leg, at, arriving, off, toStop)
     local onRoute = (off or 0) <= OFF_DRIVE
     local before = leg.prevOn and leg.prevAt or nil
     for i, v in ipairs(leg.vias or {}) do
@@ -125,7 +130,10 @@ local function trackVias(leg, at, arriving, off)
             -- beside the road, having come another way.
             if not arriving and at > span[1] + 1 and at < span[2] and onRoute then leg.onVia = i end
             if not arriving and onRoute and before and before <= span[1] + 1 and at >= span[2] - 4 and at - before <= STEP then leg.onVia = i end
-            if not v.passed and leg.onVia == i and (at >= span[2] - 4 or arriving) then
+            -- The road's end has to lie clearly short of the stop (two tiles at least): a stop
+            -- at the road's end, reached before it, leaves the rest of the road undriven.
+            local throughEnd = at >= span[2] - 4 or (arriving and onRoute and span[2] - at <= (toStop or 0) - 2 and (leg.prevAt or at) < at + 1)
+            if not v.passed and leg.onVia == i and throughEnd then
                 v.passed = true
                 Route.dirty = true
                 Log.step("chosen road driven", { road = v.key, part = v.part, at = Util.round(at), arriving = arriving or nil })
@@ -148,7 +156,7 @@ function Trip.update(x, y, z)
         local current = Route.legs[1]
         if current and current.stop and current.stop.id == stop.id and not current.waiting and current.cum then
             local off, at = locate(current, x, y)
-            trackVias(current, at, true, off)
+            trackVias(current, at, true, off, Util.dist(x, y, stop.x, stop.y))
         end
         -- Getting there is not driving the road chosen for it: said, not passed over.
         for _, v in ipairs(Route.plan.vias) do

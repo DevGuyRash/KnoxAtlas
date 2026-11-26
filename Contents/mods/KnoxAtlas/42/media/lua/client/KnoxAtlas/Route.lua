@@ -568,10 +568,21 @@ function Route.preview(change, done, serial)
             done(nil, "superseded")
             return
         end
+        -- Legs the route has now, by stop, to tell which straight lines the change made.
+        local wasStraight = {}
+        for _, l in ipairs(Route.legs) do if l.stop and l.direct then wasStraight[l.stop.id] = true end end
         for _, l in ipairs(p.legs) do
             p.length = p.length + l.length + l.startGap + l.endGap
             -- A leg without roads (not ready, none near) is measured in a straight line.
-            if l.direct and l.why ~= "close" and l.why ~= "shorter on foot" then p.straight = true end
+            if l.direct and l.why ~= "close" and l.why ~= "shorter on foot" then
+                p.straight = true
+                -- One the change itself left without a road (a chosen road out of reach):
+                -- said in the question, before anything is applied.
+                if not (l.stop and wasStraight[l.stop.id]) then
+                    p.broke = p.broke or {}
+                    p.broke[#p.broke + 1] = { stop = l.stop and l.stop.name, why = l.why }
+                end
+            end
         end
         Route.previewing = p
         Log.step("route preview", { before = Util.round(p.before), after = Util.round(p.length), revision = p.revision, unchanged = p.unchanged or nil })

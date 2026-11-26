@@ -411,6 +411,14 @@ function Actions.preview(label, change, adding, start, edit)
             text = t("editAsk", label, Game.distance(p.length), Game.distance(p.before))
             if p.reordered then text = text .. " " .. t("editReordered") end
         end
+        -- A leg this change leaves without a road is said first: a shorter straight line is
+        -- not a better route.
+        if p.broke then
+            local b = p.broke[1]
+            local reason = (b.why == "the chosen road cannot be reached" and t("brokeChosen")) or (b.why == "no connected road" and t("brokeNoWay")) or t("brokeNoRoad")
+            text = t("brokeAsk", b.stop or "?", reason, tostring(#p.broke)) .. " " .. text
+            Log.step("preview leaves a leg without a road", { label = label, legs = #p.broke, why = b.why, stop = b.stop })
+        end
         -- A stop added: how much longer, by road, and in time.
         if adding then
             local extra = math.max(0, p.length - p.before)
