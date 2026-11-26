@@ -165,7 +165,9 @@ local WHY_TEXT = {
 }
 
 -- Puts a changed query back in the field; the search follows from there.
-function SearchBox:setQuery(tree)
+function SearchBox:setQuery(tree, from)
+    -- Chips belong to the results on show; once the field says something else they are stale.
+    if from ~= self.entry:getInternalText() then return end
     local text = Query.print(tree)
     self.entry:setText(text)
     self.entry:focus()
@@ -174,14 +176,17 @@ end
 
 -- Filters in use, which take themselves out when clicked, then filters the results
 -- suggest, with how many results each leaves.
-local SUGGEST = 6
-function SearchBox:showChips(job)
+local SUGGEST = 5
+function SearchBox:showChips(job, text)
     local tree, chips = job.tree, {}
-    if not tree or job.problem then self.chips:setChips({}) return end
+    if not tree or job.problem or tree.op == "allof" then self.chips:setChips({}) return end
     for _, f in ipairs(Query.filters(tree)) do
-        chips[#chips + 1] = { text = f.text, active = true, run = function() self:setQuery(Query.without(tree, f.index)) end }
+        chips[#chips + 1] = { text = f.text, active = true, run = function() self:setQuery(Query.without(tree, f.index), text) end }
     end
+    local filtered = Query.fieldsOf(tree)
     local function offer(field, counts, label)
+        -- Another value for a field already filtered on would widen the search, not narrow it.
+        if filtered[field] then return end
         local list = {}
         for value, n in pairs(counts) do list[#list + 1] = { value = value, n = n } end
         -- Only worth offering where it narrows things down.
@@ -190,7 +195,7 @@ function SearchBox:showChips(job)
         for i = 1, math.min(SUGGEST, #list) do
             local value = string.lower(list[i].value)
             if not Query.hasFilter(tree, field, value) then
-                chips[#chips + 1] = { text = label(list[i].value), count = list[i].n, run = function() self:setQuery(Query.toggle(tree, field, value)) end }
+                chips[#chips + 1] = { text = label(list[i].value), count = list[i].n, run = function() self:setQuery(Query.toggle(tree, field, value), text) end }
             end
         end
     end
@@ -210,9 +215,10 @@ function SearchBox:show(text, job, began)
     elseif problem == "value" then rows[1] = { title = t("searchBadValue", job.detail or "") }
     elseif problem == "syntax" then rows[1] = { title = t("searchBadSyntax", job.detail or "") }
     elseif problem == "nothing" then rows[1] = { title = t("searchNothingCalled", job.detail or "") }
+    elseif problem == "same" then rows[1] = { title = t("searchSameTwice") }
     elseif problem then rows[1] = { title = t("searchMoreLetters") }
     elseif #results == 0 then rows[1] = { title = t("searchNone"), sub = t("searchHelp") } end
-    self:showChips(job)
+    self:showChips(job, text)
     for _, result in ipairs(results) do
         local row = { title = result.title, result = result, run = function() self:pick(result, "mouse") end }
         if result.kind == "item" then
@@ -234,7 +240,12 @@ function SearchBox:show(text, job, began)
             if result.d then row.right = Game.distance(result.d) end
         else
             row.icon = result.kind == "saved" and result.place.icon or KIND_ICON[result.kind]
-            row.sub = t("kind_" .. result.kind)
+            local parts = { t("kind_" .. result.kind) }
+            for _, why in ipairs(result.why or {}) do
+                local text = WHY_TEXT[why] and why ~= "weight" and WHY_TEXT[why](result)
+                if text then parts[#parts + 1] = text end
+            end
+            row.sub = table.concat(parts, "  -  ")
             if result.kind == "place" then
                 row.right = result.count > 0 and t("placesCount", tostring(result.count)) or t("noneKnown")
                 local category = Names.category(result.room)
@@ -303,7 +314,8 @@ function SearchBox:prerender()
         self.panel:setWidth(w)
         self.chips:setWidth(w - 2)
         local top = self.chips.height + 4
-        h = math.min(h + top, self.map.height * 0.6)
+        -- However many chips there are, two rows of results stay visible.
+        h = math.max(math.min(h + top, self.map.height * 0.6), top + Theme.row * 2 + 4)
         self.panel:setHeight(h)
         self.list:setY(top)
         self.list:setWidth(w - 2)

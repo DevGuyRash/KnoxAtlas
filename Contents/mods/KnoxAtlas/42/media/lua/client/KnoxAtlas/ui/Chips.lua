@@ -22,16 +22,30 @@ function Chips:chipText(chip)
 end
 
 -- Works out where each chip goes and how tall the strip is.
+-- At most three lines; suggestions that do not fit are left out, filters in use never.
+local LINES = 3
 function Chips:setChips(chips)
-    self.chips, self.boxes = chips, {}
-    local x, y, h = PAD, 2, Theme.smallH + 4
-    for i, chip in ipairs(chips) do
+    self.all = chips
+    self.chips, self.boxes = {}, {}
+    local x, y, h, line = PAD, 2, Theme.smallH + 4, 1
+    for _, chip in ipairs(chips) do
         local w = Theme.width(self:chipText(chip)) + PAD * 2
-        if x + w > self.width - PAD and x > PAD then x, y = PAD, y + h + GAP end
+        if x + w > self.width - PAD and x > PAD then
+            if line >= LINES and not chip.active then break end
+            x, y, line = PAD, y + h + GAP, line + 1
+        end
+        local i = #self.chips + 1
+        self.chips[i] = chip
         self.boxes[i] = { x = x, y = y, w = w, h = h }
         x = x + w + GAP
     end
     self:setHeight(#chips > 0 and (y + h + 4) or 0)
+end
+
+function Chips:setWidth(w)
+    local changed = w ~= self.width
+    ISPanel.setWidth(self, w)
+    if changed and self.all then self:setChips(self.all) end
 end
 
 function Chips:at(x, y)

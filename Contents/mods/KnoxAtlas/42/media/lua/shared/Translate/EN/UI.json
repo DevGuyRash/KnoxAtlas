@@ -265,5 +265,6 @@
   "UI_KnoxAtlas_seenAgo": "seen %1",
   "UI_KnoxAtlas_seenTogether": "Seen together",
   "UI_KnoxAtlas_couldTogether": "%1 together",
-  "UI_KnoxAtlas_why_weight": "%1 kg"
+  "UI_KnoxAtlas_why_weight": "%1 kg",
+  "UI_KnoxAtlas_searchSameTwice": "ALL_OF needs at least two different things"
 }

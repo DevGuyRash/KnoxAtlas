@@ -104,18 +104,44 @@ local function itemRecord(group, ctx)
     return record
 end
 
--- Anything else: a few fields; the rest do not apply.
-local function otherRecord(kind, text, extra)
-    local record = { text = text }
+-- Anything else: a few fields; the rest do not apply. Fields in `pending` are not known
+-- yet (worked out only if the rest could match).
+local function otherRecord(kind, text, extra, ids, pending)
+    local record = { text = text, ids = ids }
     record.field = function(name)
         if name == "kind" then return kind end
         if name == "name" then return text end
         if name == "is" then return kind == "saved" and { "saved" } or {} end
+        if pending and pending[name] then return nil end
         local value = extra and extra[name]
         if value == nil then return false end
         return value
     end
     return record
+end
+
+-- Item types that can spawn in rooms like each in: value, as a step function that fills
+-- ctx.rooms[value].
+local function roomsStep(fields, ctx)
+    local values = {}
+    for v in pairs(fields["in"] or {}) do values[#values + 1] = v ctx.rooms[v] = {} end
+    local v, room, list, i, at = 1, 1, nil, 1, 1
+    return function()
+        local value = values[v]
+        if not value then return true end
+        if not list then
+            local id = Loot.rooms[room]
+            if not id then v, room = v + 1, 1 return false end
+            room = room + 1
+            if id ~= "all" and (string.find(id, value, 1, true) or string.find(string.lower(Names.room(id)), value, 1, true)) then list, i, at = Loot.byRoom[id], 1, 1 end
+            return false
+        end
+        if not list[i] then list = nil return false end
+        local set = ctx.rooms[value]
+        at = Loot.some(list[i], at, 60, function(item) set[item] = true end)
+        if not at then i, at = i + 1, 1 end
+        return false
+    end
 end
 
 -- How far apart a street is tried for a stretch that has been discovered.
@@ -192,20 +218,19 @@ function Search.job(text, x, y, limit, env)
     job.results = rows
     local fields = Query.fieldsOf(tree)
     local ctx = { now = env.now or 0, rooms = {} }
-    local function wants(kind)
-        if not fields.kind then return true end
-        for v in pairs(fields.kind) do if string.find(kind, v, 1, true) then return true end end
-        -- NOT kind:... still has to look at everything.
+    -- Only kinds the query is limited to at its top need looking at; inside an OR or a NOT
+    -- a kind filter limits nothing.
+    local kinds = Query.kinds(tree)
+    local function looks(kind)
+        if not kinds then return true end
+        for _, v in ipairs(kinds) do if string.find(kind, v, 1, true) then return true end end
         return false
     end
-    -- A NOT around kind turns "only" into "everything else".
-    local negated = string.find(Query.print(tree), "-kind:", 1, true) or string.find(Query.print(tree), "NOT", 1, true)
-    local function looks(kind) return negated or wants(kind) end
     local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
 
     local function take(kind, ok, score, why, make, facet)
         if ok == nil then job.unknown = job.unknown + 1 return end
-        if not ok then return end
+        if ok ~= true then return end
         count(job.facets.kind, kind)
         if facet then facet() end
         local rank = score or 0
@@ -218,7 +243,7 @@ function Search.job(text, x, y, limit, env)
 
     local function addItem(group, ok, score, why)
         -- Nothing but filters: everything that passes them, in name order.
-        if ok and not score then score = 5 + #group.lower / 100 end
+        if ok == true and not score then score = 5 + #group.lower / 100 end
         take("item", ok, score and score - (seenInfo(group) > 0 and 0.6 or 0), why, function()
             local seen, newest = seenInfo(group)
             return { title = group.name, group = group, seen = seen, newest = newest }
@@ -233,28 +258,7 @@ function Search.job(text, x, y, limit, env)
     end
 
     local phases = {}
-    -- Item types that can spawn in rooms like each in: value.
-    if fields["in"] then
-        local values = {}
-        for v in pairs(fields["in"]) do values[#values + 1] = v ctx.rooms[v] = {} end
-        local v, room, list, i, at = 1, 1, nil, 1, 1
-        phases[#phases + 1] = function()
-            local value = values[v]
-            if not value then return true end
-            if not list then
-                local id = Loot.rooms[room]
-                if not id then v, room = v + 1, 1 return false end
-                room = room + 1
-                if id ~= "all" and (string.find(id, value, 1, true) or string.find(string.lower(Names.room(id)), value, 1, true)) then list, i, at = Loot.byRoom[id], 1, 1 end
-                return false
-            end
-            if not list[i] then list = nil return false end
-            local set = ctx.rooms[value]
-            at = Loot.some(list[i], at, 60, function(item) set[item] = true end)
-            if not at then i, at = i + 1, 1 end
-            return false
-        end
-    end
+    if fields["in"] then phases[#phases + 1] = roomsStep(fields, ctx) end
     if looks("item") then phases[#phases + 1] = itemScan(tree, ctx, nil, batch, addItem) end
     if looks("place") then
         local r, room, list, i, known = 1, nil, nil, 1, 0
@@ -263,7 +267,7 @@ function Search.job(text, x, y, limit, env)
                 room = World.rooms[r]
                 if not room then return true end
                 r = r + 1
-                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room }))
+                local ok = Query.eval(tree, otherRecord("place", string.lower(Names.room(room)), { id = room }, { room }, { count = true }))
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
                 list, i, known = World.byRoom[room], 1, 0
@@ -272,7 +276,7 @@ function Search.job(text, x, y, limit, env)
                 local index = list[i]
                 if not index then
                     local id, n = room, known
-                    local ok, score, why = Query.eval(tree, otherRecord("place", string.lower(Names.room(id)), { id = id, count = n }))
+                    local ok, score, why = Query.eval(tree, otherRecord("place", string.lower(Names.room(id)), { id = id, count = n }, { id }))
                     take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n } end)
                     room = nil
                     return false
@@ -292,7 +296,7 @@ function Search.job(text, x, y, limit, env)
                 s = s + 1
                 if not named[street.name] then
                     local ok, score, why = Query.eval(tree, otherRecord("street", street.lower))
-                    if ok ~= false then
+                    if ok == true or ok == nil then
                         -- Any stretch of a street the player has seen will do: the middle,
                         -- or else the first there is.
                         local mx, my = Roads.pointAlong(street.pts, street.cum, street.length / 2)
@@ -340,7 +344,7 @@ function Search.job(text, x, y, limit, env)
             if not scan then
                 -- Only words can be misspelt; and what had no value was counted already.
                 if total() > 0 or not Query.anchors(tree) then return true end
-                scan = itemScan(tree, ctx, memo, 10, function(group, ok, score, why) if ok then addItem(group, ok, score, why) end end)
+                scan = itemScan(tree, ctx, memo, 10, function(group, ok, score, why) if ok == true then addItem(group, ok, score, why) end end)
             end
             return scan()
         end
@@ -367,21 +371,31 @@ function Search.job(text, x, y, limit, env)
 end
 
 -- ALL_OF(a, b, ...) WITHIN building | container: places where every one of them can be
--- found, or was seen. Each part is the item group it names best.
+-- found, or was seen. Each part is the item group it names best; a group named twice
+-- counts once.
 function Search.togetherJob(job, tree, x, y, limit, env)
     local ctx = { now = env.now or 0, rooms = {} }
+    local rooms = roomsStep(Query.fieldsOf(tree), ctx)
     local groups, a, scan, best, bestScore = {}, 1, nil, nil, nil
-    local wheres, w, where = {}, 1, nil
+    local wheres, w, where, seenList, sl = {}, 1, nil, nil, 1
     local rows, offer, total = keeper(limit or 60)
     job.results = rows
-    local stage = "pick"
+    local function found(kind, rank, make)
+        count(job.facets.kind, kind)
+        offer(rank, make)
+    end
+    local stage = "rooms"
     local function pick()
         local arg = tree.args[a]
-        if not arg then stage = tree.scope == "building" and "where" or "lists" return end
+        if not arg then
+            stage = #groups < 2 and "done" or (tree.scope == "building" and "where" or "seen")
+            if #groups < 2 then job.problem, job.detail = "same", Query.print(tree) end
+            return
+        end
         if not scan then
             best, bestScore = nil, nil
             scan = itemScan(arg, ctx, nil, 20, function(group, ok, score)
-                if ok and (not bestScore or (score or 5) < bestScore) then best, bestScore = group, score or 5 end
+                if ok == true and (not bestScore or (score or 5) < bestScore) then best, bestScore = group, score or 5 end
             end)
         end
         if scan() then
@@ -391,31 +405,36 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                 stage = "done"
                 return
             end
-            groups[#groups + 1] = best
+            if not Util.indexOf(groups, best) then groups[#groups + 1] = best end
             a = a + 1
         end
     end
-    -- Buildings: where every one could spawn, or has been seen.
+    -- Where each could spawn, then where each was seen, building by building.
     local function buildings()
-        if not where then
-            local group = groups[w]
-            if not group then stage = "rank" return end
-            where = Search.whereJob(group, x, y, nil, 1)
+        local group = groups[w]
+        if not group then stage = "rank" return end
+        if not seenList then
+            if not where then where = Search.whereJob(group, x, y, nil, 1) end
+            if not where.step() then return end
+            seenList, sl = {}, 1
+            for _, t in ipairs(group.types) do for _, record in pairs(Memory.byItem[t] or {}) do seenList[#seenList + 1] = record end end
+            return
         end
-        if where.step() then
-            local chances = where.chances
-            for _, row in ipairs(Memory.holding(groups[w].types, x, y, 100000)) do
-                local b = row.record.building and World.byId[row.record.building]
-                if b then chances[b.index] = 1 end
+        for _ = 1, 100 do
+            local record = seenList[sl]
+            if not record then
+                wheres[w] = where.chances
+                w, where, seenList = w + 1, nil, nil
+                return
             end
-            wheres[w] = chances
-            w, where = w + 1, nil
+            sl = sl + 1
+            local b = record.building and World.byId[record.building]
+            if b then where.chances[b.index] = 1 end
         end
     end
     local r = nil
     local function rank()
-        local first = wheres[1]
-        if not r then r = {} for index in pairs(first) do r[#r + 1] = index end end
+        if not r then r = {} for index in pairs(wheres[1]) do r[#r + 1] = index end end
         for _ = 1, 40 do
             local index = table.remove(r)
             if not index then stage = "done" return end
@@ -429,37 +448,46 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                 local b = World.buildings[index]
                 if not env.knownBuilding or env.knownBuilding(b) then
                     local d = Util.dist(x, y, b.cx, b.cy)
-                    offer((d + 60) / (chance + 0.01), function()
+                    found("building", (d + 60) / (chance + 0.01), function()
                         return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, groups = groups }
                     end)
                 else job.hidden = (job.hidden or 0) + 1 end
             end
         end
     end
-    -- Containers: remembered ones holding every one, and kinds of container whose loot
-    -- list has every one.
-    local lists, l = nil, 1
-    local function containers()
-        if not lists then
-            local seen = {}
-            for _, group in ipairs(groups) do
-                local keys = {}
-                for _, t in ipairs(group.types) do for key, record in pairs(Memory.byItem[t] or {}) do keys[key] = record end end
-                seen[#seen + 1] = keys
-            end
-            for key, record in pairs(seen[1]) do
-                local all = true
-                for k = 2, #seen do if not seen[k][key] then all = false break end end
-                if all then
-                    local d = Util.dist(x, y, record.x, record.y)
-                    offer(d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, groups = groups } end)
+    -- Remembered containers holding every one, looked at a few at a time.
+    local function holds(record, group)
+        for _, t in ipairs(group.types) do if (record.items[t] or 0) > 0 then return true end end
+        return false
+    end
+    local function seenTogether()
+        if not seenList then
+            seenList, sl = {}, 1
+            local mark = {}
+            for _, t in ipairs(groups[1].types) do
+                for key, record in pairs(Memory.byItem[t] or {}) do
+                    if not mark[key] then mark[key] = true seenList[#seenList + 1] = record end
                 end
             end
-            lists = Loot.order
             return
         end
+        for _ = 1, 50 do
+            local record = seenList[sl]
+            if not record then stage = "lists" return end
+            sl = sl + 1
+            local all = true
+            for k = 2, #groups do if not holds(record, groups[k]) then all = false break end end
+            if all then
+                local d = Util.dist(x, y, record.x, record.y)
+                found("container", d / 100000, function() return { kind = "container", title = Names.container(record.type), record = record, d = d, x = record.x, y = record.y, seenHere = true, groups = groups } end)
+            end
+        end
+    end
+    -- Kinds of container whose loot list holds every one.
+    local l = 1
+    local function lists()
         for _ = 1, 20 do
-            local list = lists[l]
+            local list = Loot.order[l]
             if not list then stage = "done" return end
             l = l + 1
             local chance = 1
@@ -477,7 +505,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                     local place = use.place
                     if place.room and place.room ~= "all" and not use.special and not use.needs then
                         local c = chance * use.share
-                        offer(10 - c, function()
+                        found("fixture", 10 - c, function()
                             return { kind = "fixture", title = Names.container(place.container) .. ", " .. Names.room(place.room), room = place.room, container = place.container, chance = c, groups = groups }
                         end)
                     end
@@ -485,14 +513,18 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             end
         end
     end
+    local stages = { rooms = function() if rooms() then stage = "pick" end end, pick = pick, where = buildings, rank = rank, seen = seenTogether, lists = lists }
     job.step = function()
-        if stage == "pick" then pick()
-        elseif stage == "where" then buildings()
-        elseif stage == "rank" then rank()
-        elseif stage == "lists" then containers()
-        else
+        local fn = stages[stage]
+        if not fn then
             job.total = total()
-            job.facets.kind[tree.scope == "building" and "building" or "container"] = job.total
+            return true
+        end
+        local ok, problem = pcall(fn)
+        if not ok then
+            if problem ~= Query.SLOW then error(problem, 0) end
+            for i = #rows, 1, -1 do rows[i] = nil end
+            job.problem, job.total, job.facets = "slow", 0, { kind = {}, cat = {}, mod = {} }
             return true
         end
         return false

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Search has one query model behind the field and the filter chips under it: brackets, AND/OR/NOT, fields (`kind:`, `cat:`, `mod:`, `in:`, `is:`, `seen`, `age`, `weight`, `count`), item IDs, and `ALL_OF(...) WITHIN building | container`. Values that are not known count as neither yes nor no, and the results say how many were left out. Every result says why it matched.
+- Search has one query model behind the field and the filter chips under it: brackets, AND/OR/NOT, fields (`kind:`, `cat:`, `mod:`, `in:`, `is:`, `seen`, `age`, `weight`, `count`), item IDs, and `ALL_OF(...) WITHIN building | container`. Values that are not known count as neither yes nor no, and the results say how many were left out. Results say why they matched when it is not their name. Quoted words no longer allow close spellings.
 
 ## 2.1.0
 

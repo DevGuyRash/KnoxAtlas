@@ -903,6 +903,41 @@ test("searching by ID, module, unknown values and with counts per filter", funct
     eq(titles("kind:item hammer")[1], "Hammer") eq(#titles("kind:street main"), 1) eq(#titles("-kind:item hammer"), 0)
     eq(titles("claw | /^sledge/")[1], "Claw Hammer")
 end)
+test("found again after the review of the query model", function()
+    index() Places.list = { { name = "Stash", x = 5, y = 5, id = 1 } }
+    eq(#titles("kind:item | stash"), 5, "four kinds of item, and the stash: a kind inside OR limits nothing") eq(titles("kind:item | stash")[1], "Stash")
+    eq(titles("base.sledge | claw")[1], "Claw Hammer") eq(#titles("base.sledge | claw"), 2, "an ID is found next to a name")
+    for _, text in ipairs({ "NOT /^nails$/", 'NOT "claw hammer"', '"nials"', "weight<0.0004", "cat:survival_gear" }) do
+        local tree = Query.parse(text)
+        assert(same(Query.parse(Query.print(tree)), tree), text .. " -> " .. Query.print(tree))
+    end
+    eq(#titles("NOT /^nails$/ kind:item"), 3) eq(#titles('"nials"'), 0, "quoted means as written")
+    eq(#titles("kind:place count>0"), 8, "eight kinds of room, each counted before it is judged") eq(#titles("kind:place count>1"), 1, "only the hardware store is in two buildings")
+    eq(titles("toolstore")[1], "Hardware store", "room IDs as well as names")
+    eq(select(2, Query.parse("has:in")), "value") eq(select(2, Query.parse("ALL_OF(ALL_OF(a, b) WITHIN building, c) WITHIN building")), "syntax")
+    local rows, _, _, job = Search.run("-age<5", 0, 0, 20, { now = 10 }) eq(#rows, 0, "a street has no age to be young or old")
+    rows = Search.run("ALL_OF(in:toolstore, nails) WITHIN building", 0, 0, 10) assert(#rows > 0, "in: is worked out for ALL_OF too")
+    eq(select(2, Search.run("ALL_OF(hammer, hammer) WITHIN building", 0, 0, 10)), "same")
+    rows, _, _, job = Search.run("ALL_OF(nails, hammer) WITHIN container", 0, 0, 10) eq(job.facets.kind.fixture, #rows)
+    local step = Items.builder(list({ item(string.rep("abc def ", 8), "Base.Long", "Tool"), item("Hammer", "Base.HammerX", "Tool") }))
+    while not step() do end
+    eq(select(2, Search.run("ALL_OF(/\\b(\\w*\\w*){10}!/, hammer) WITHIN container", 0, 0, 10)), "slow")
+end)
+test("ALL_OF over thousands of remembered containers stays in small steps", function()
+    index()
+    for i = 1, 3000 do Memory.observe({ key = "k" .. i, x = i % 900, y = math.floor(i / 900), z = 0, type = "crate", building = World.buildings[i % 4 + 1].id, items = { ["Base.Nails"] = 1, ["Base.HammerX"] = 1 }, count = 2, at = 1 }, true) end
+    for _, scope in ipairs({ "building", "container" }) do
+        local job = Search.job("ALL_OF(nails, hammer) WITHIN " .. scope, 0, 0, 10, {})
+        local worst = 0
+        repeat
+            local began = os.clock()
+            local done = job.step()
+            worst = math.max(worst, os.clock() - began)
+        until done
+        assert(worst < 0.01, scope .. " step took " .. worst)
+        assert(#job.results > 0)
+    end
+end)
 test("ALL_OF finds buildings where each could be, and remembered containers holding each", function()
     index()
     local rows, problem = Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10)

@@ -6,20 +6,24 @@
 --   a | b, a OR b       either                  -word, NOT x    must not match
 --   ( ... )             grouping                /regex/         a regular expression
 --   field:value         field contains value    field:a,b       any of these
+--                       (an underscore stands for a space: cat:survival_gear)
 --   field<n  <=  >  >=  =                        compares a number
 --   field:?             has no known value      has:field       has a known value
 --   ALL_OF(a, b) WITHIN building | container    places where every one can be found
 --
 -- Values that are not known are neither true nor false. A comparison with one is
 -- unknown, NOT of unknown is unknown, and only a definite yes is a match; the search
--- counts how many were left out for not having a value.
+-- counts how many were left out for not having a value. A field that does not apply
+-- (a street has no weight) behaves the same way, but is not counted as missing.
 local Regex = require "KnoxAtlas/Regex"
 local Query = {}
 
 -- Fields, what kind of value they hold, and their unit where there is one.
 Query.FIELDS = {
     kind = { text = true, help = "item, place, street, saved, vehicle, route" },
-    name = { text = true }, cat = { text = true }, mod = { text = true }, id = { text = true }, ["in"] = { text = true },
+    name = { text = true }, cat = { text = true }, mod = { text = true }, id = { text = true },
+    -- Worked out for the values asked about, so "has:in" or "in:?" would mean nothing.
+    ["in"] = { text = true, relation = true },
     is = { text = true, values = { seen = true, saved = true } },
     seen = { number = true }, age = { number = true, unit = "h" }, weight = { number = true, unit = "kg" }, count = { number = true },
 }
@@ -85,17 +89,21 @@ local function fieldTerm(word)
     if string.sub(lower, 1, 4) == "has:" then
         local f = string.sub(lower, 5)
         if not Query.FIELDS[f] then return nil, "field", f end
+        if Query.FIELDS[f].relation then return nil, "value", word end
         return { op = "known", field = f }
     end
     local f, cmp, rest = string.match(lower, "^([%a]+)([:<>=]+)(.*)$")
     if not f then return false end
     local spec = Query.FIELDS[f]
     if not spec then return nil, "field", f end
-    if cmp == ":" and rest == "?" then return { op = "unknown", field = f } end
+    if cmp == ":" and rest == "?" then
+        if spec.relation then return nil, "value", word end
+        return { op = "unknown", field = f }
+    end
     if cmp == ":" then
         if rest == "" then return nil, "unfinished" end
         local values = {}
-        for v in string.gmatch(rest, "[^,]+") do values[#values + 1] = v end
+        for v in string.gmatch(rest, "[^,]+") do values[#values + 1] = (string.gsub(v, "_", " ")) end
         if spec.values then
             for _, v in ipairs(values) do
                 if not spec.values[v] then
@@ -244,8 +252,8 @@ function Query.parse(text)
     if at <= #list then return nil, "syntax", list[at].t == ")" and ")" or tostring(list[at].v) end
     -- ALL_OF stands on its own: it asks a different question.
     local function nested(node, top)
-        if node.op == "allof" then return not top end
-        for _, child in ipairs(node.list or {}) do if nested(child, false) then return true end end
+        if node.op == "allof" and not top then return true end
+        for _, child in ipairs(node.list or node.args or {}) do if nested(child, false) then return true end end
         return node.node ~= nil and nested(node.node, false)
     end
     if nested(tree, true) then return nil, "syntax", "ALL_OF" end
@@ -263,21 +271,28 @@ end
 
 local function numberText(n)
     if n == math.floor(n) then return string.format("%d", n) end
-    return (string.gsub(string.format("%.3f", n), "0+$", ""))
+    return (string.gsub(string.format("%.6f", n), "0+$", ""))
 end
 
 local function show(node, parent)
     local op = node.op
-    if op == "text" then return word(node.word) end
+    if op == "text" then return node.quoted and ('"' .. node.word .. '"') or word(node.word) end
     if op == "regex" then return "/" .. node.source .. "/" end
-    if op == "has" then return node.field .. ":" .. table.concat(node.values, ",") end
+    if op == "has" then
+        local values = {}
+        for i, v in ipairs(node.values) do values[i] = (string.gsub(v, " ", "_")) end
+        return node.field .. ":" .. table.concat(values, ",")
+    end
     if op == "cmp" then return node.field .. node.cmp .. numberText(node.value) end
     if op == "unknown" then return node.field .. ":?" end
     if op == "known" then return "has:" .. node.field end
     if op == "not" then
         local inner = show(node.node, "not")
-        if node.node.op == "and" or node.node.op == "or" then return "NOT " .. inner end
-        return "-" .. inner
+        -- "-" only in front of a plain word or a field; it would change what anything
+        -- else means (-/x/ is a word, -"a b" is broken).
+        local plain = (node.node.op == "text" and not node.node.quoted and string.sub(inner, 1, 1) ~= '"') or node.node.op == "has" or node.node.op == "cmp" or node.node.op == "unknown" or node.node.op == "known"
+        if plain then return "-" .. inner end
+        return "NOT " .. inner
     end
     if op == "allof" then
         local args = {}
@@ -448,11 +463,29 @@ end
 -- Thrown when a pattern is too slow to try on everything.
 Query.SLOW = "query:slow"
 
+-- What eval gives for a field that does not apply: not a match, not missing either.
+local NA = "na"
+Query.NA = NA
+
+-- The kinds a tree can match at all, when it says so at its top (kind:item hammer); nil
+-- when anything might.
+function Query.kinds(tree)
+    for _, node in ipairs(tree.op == "and" and tree.list or { tree }) do
+        if node.op == "has" and node.field == "kind" then
+            local out = {}
+            for _, v in ipairs(node.values) do out[#out + 1] = v end
+            return out
+        end
+    end
+    return nil
+end
+
 -- A record offers record.text (lower case name), record.ids (other lower case names it
 -- answers to, such as item IDs) and record.field(name) returning a value (a string, a
 -- list of strings, or a number), nil when it is not known, or false when the field does
 -- not apply to that kind of thing at all (a street has no weight). Returns
---   true/false/nil (unknown), score (lower is better), reasons (list of words)
+--   true / false / nil (unknown) / Query.NA (does not apply), score (lower is better),
+--   reasons (a word or a list of words)
 -- The score is nil when no words were asked for, only filters. `memo` turns on typo
 -- matching.
 function Query.eval(tree, record, memo)
@@ -478,7 +511,7 @@ function Query.eval(tree, record, memo)
     end
     if op == "has" or op == "cmp" or op == "unknown" or op == "known" then
         local value = record.field(tree.field)
-        if value == false then return false end
+        if value == false then return NA end
         if op == "unknown" then return value == nil, nil, value == nil and (tree.field .. " unknown") or nil end
         if op == "known" then return value ~= nil, nil end
         if value == nil then return nil end
@@ -498,15 +531,16 @@ function Query.eval(tree, record, memo)
     end
     if op == "not" then
         local v = Query.eval(tree.node, record, memo)
-        if v == nil then return nil end
+        if v == nil or v == NA then return v end
         return not v, nil
     end
     if op == "and" then
-        local total, reasons, unknown = nil, nil, false
+        local total, reasons, unknown, na = nil, nil, false, false
         for _, child in ipairs(tree.list) do
             local v, s, why = Query.eval(child, record, memo)
             if v == false then return false end
-            if v == nil then unknown = true
+            if v == NA then na = true
+            elseif v == nil then unknown = true
             else
                 if s then total = (total or 0) + s end
                 if why then
@@ -516,17 +550,19 @@ function Query.eval(tree, record, memo)
             end
         end
         if unknown then return nil end
+        if na then return NA end
         return true, total, reasons
     end
     if op == "or" then
-        local best, bestWhy, unknown = nil, nil, false
+        local best, bestWhy, unknown, na = nil, nil, false, false
         for _, child in ipairs(tree.list) do
             local v, s, why = Query.eval(child, record, memo)
             if v == true and (not best or (s or math.huge) < best) then best, bestWhy = s or math.huge, why end
-            if v == nil then unknown = true end
+            if v == nil then unknown = true elseif v == NA then na = true end
         end
         if best then return true, best ~= math.huge and best or nil, bestWhy end
         if unknown then return nil end
+        if na then return NA end
         return false
     end
     return false
