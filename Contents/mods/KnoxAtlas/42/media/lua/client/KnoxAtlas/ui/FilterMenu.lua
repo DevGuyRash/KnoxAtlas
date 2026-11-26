@@ -158,11 +158,20 @@ function FilterMenu.add(tree, job, apply)
     -- floor. Each value comes with how many of the results on show have it; ticking several
     -- of one means any of them, and the last row finds those with no value (counted apart).
     local none = job and job.none or {}
+    -- An open facet lists the values on show and those seen for the rest of the query (a value
+    -- ticked narrows the results, and the others of that facet must stay on offer to add).
+    local seenFacets = job and job.seenFacets or {}
+    local function openValues(field, counts)
+        local all = {}
+        for v in pairs(counts) do all[v] = true end
+        for v in pairs(seenFacets[field] or {}) do all[v] = true end
+        return all
+    end
     local function facet(field, title, fixed, labelOf)
         return { id = field, label = title, children = function()
             local counts = facets[field] or {}
             local r = {}
-            for _, v in ipairs(fixed or sortedKeys(counts)) do
+            for _, v in ipairs(fixed or sortedKeys(openValues(field, counts))) do
                 local n = counts[v]
                 r[#r + 1] = choose(field .. tostring(v), labelOf(v) .. (n and ("  " .. tostring(n)) or ""), field, v)
             end
@@ -176,10 +185,10 @@ function FilterMenu.add(tree, job, apply)
     rows[#rows + 1] = facet("region", t("flt_region"), nil, function(v) return Util.capital(v) end)
     rows[#rows + 1] = { id = "floor", label = t("flt_floor"), children = function()
         local counts, list, r = facets.floor or {}, {}, {}
-        for f in pairs(counts) do list[#list + 1] = f end
+        for f in pairs(openValues("floor", counts)) do list[#list + 1] = f end
         table.sort(list)
         for _, f in ipairs(list) do
-            r[#r + 1] = { id = "floor" .. tostring(f), label = Theme.floor(f, true) .. "  " .. tostring(counts[f]), checked = function() return Query.hasNumber(tree, "floor", f) end,
+            r[#r + 1] = { id = "floor" .. tostring(f), label = Theme.floor(f, true) .. "  " .. tostring(counts[f] or 0), checked = function() return Query.hasNumber(tree, "floor", f) end,
                 run = function() apply(Query.toggleNumber(tree, "floor", f)) return "floor=" .. tostring(f) end }
         end
         r[#r + 1] = row("floorunknown", t("flt_unknown_floor") .. (none.floor and ("  " .. tostring(none.floor)) or ""), "floor:?")
@@ -402,6 +411,25 @@ function FilterMenu.allOf(tree, apply)
         end
     end
     return rows
+end
+
+-- Values of the open facets (region, floor) as seen for the rest of the query: a value ticked
+-- narrows the results, and the menu would lose the others of that facet; these keep them on
+-- offer. Keyed by the query without that facet's conditions, bounded.
+FilterMenu.OPEN_FACETS, FilterMenu.OPEN_MOST = { "region", "floor" }, 50
+-- `memo` belongs to the search box (one per box); `job` is the search that finished.
+function FilterMenu.keepFacets(memo, job)
+    if not job.tree or not job.facets then return end
+    job.seenFacets = {}
+    for _, field in ipairs(FilterMenu.OPEN_FACETS) do
+        local key = field .. "|" .. Query.print(Query.withoutField(job.tree, field))
+        local kept = memo[field]
+        if not kept or kept.key ~= key then kept = { key = key, values = {}, n = 0 } memo[field] = kept end
+        for v in pairs(job.facets[field] or {}) do
+            if not kept.values[v] and kept.n < FilterMenu.OPEN_MOST then kept.values[v] = true kept.n = kept.n + 1 end
+        end
+        job.seenFacets[field] = kept.values
+    end
 end
 
 return FilterMenu

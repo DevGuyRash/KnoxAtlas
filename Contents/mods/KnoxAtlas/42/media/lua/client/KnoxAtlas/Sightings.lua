@@ -62,6 +62,9 @@ function Sightings.see(points, now)
         if c and now >= c.at and now - c.at <= Sightings.GAP then
             -- The same encounter: one observation however many frames it lasted.
             if n > c.n then c.n = n gained = gained + 1 bump() end
+            -- Still being seen: its time moves on, and is saved now and then (not every frame),
+            -- so what is saved is never much older than it is.
+            if now - (c.savedAt or c.at) >= 0.1 then c.savedAt = now Sightings.dirty = true end
             c.at = now
         else
             if not c then

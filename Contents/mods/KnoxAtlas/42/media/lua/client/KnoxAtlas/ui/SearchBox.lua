@@ -400,6 +400,8 @@ function SearchBox:syncBar()
 end
 
 function SearchBox:show(text, job, began)
+    self.facetMemo = self.facetMemo or {}
+    require("KnoxAtlas/ui/FilterMenu").keepFacets(self.facetMemo, job)
     local results, problem, total = job.results, job.problem, job.total
     self.shownFor = text
     local rows = {}

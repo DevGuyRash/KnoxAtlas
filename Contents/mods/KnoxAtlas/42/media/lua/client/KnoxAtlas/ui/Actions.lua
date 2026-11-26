@@ -342,12 +342,14 @@ local function stopChildren(ctx)
         { id = "recalc", label = t("stopRecalc"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, false) end },
         { id = "recalcOn", label = t("stopRecalcOn"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, true) end },
         { id = "recalcApproach", label = t("stopRecalcApproach"), when = function() return not stop.done, "already reached" end, run = function()
+            -- What the way in kept is said when it is worked out (Route.onApproach): said before,
+            -- it could claim a kept road that the job then had to give up.
+            Actions.approachStreet = nil
             local ok, info = Route.recalculateApproach(stop)
             if not ok then return false, "no leg to work out" end
-            -- What was kept, or what had to be worked out beyond the approach, said every time.
             if info.blocked then Game.tell("approachBlocked")
             elseif info.whole then Game.tell("approachWhole")
-            else Game.tell("approachKept", info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad")) end
+            else Actions.approachStreet = info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad") end
             return info.whole and "whole leg" or "approach only"
         end },
         { id = "dwell", label = t("stopDwell"), children = function()
@@ -442,7 +444,9 @@ end
 -- A way in worked out again that found nothing from the road kept: said, since the leg
 -- then had to be worked out whole (Route.recalculateApproach).
 Route.onApproach = function(stop, failed)
-    if failed then Game.tell("approachFailed") end
+    if failed then Game.tell("approachFailed")
+    elseif Actions.approachStreet then Game.tell("approachKept", Actions.approachStreet) end
+    Actions.approachStreet = nil
 end
 
 -- Moves a stop, saying why when the order rules refuse it.

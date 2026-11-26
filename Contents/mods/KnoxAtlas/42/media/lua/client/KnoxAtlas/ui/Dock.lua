@@ -497,7 +497,7 @@ local function tripView()
     if risk then rows[#rows + 1] = risk end
     for _, a in ipairs(Route.plan.areas or {}) do
         rows[#rows + 1] = { title = t("areaRow", Game.distance(a.r * 2)), sub = a.hard and t("areaRowHard") or t("areaRowSoft"), icon = "map_x", run = function() Actions.centerOn(a.x, a.y) end,
-            menu = function(_, sx, sy, list) Menus.open({ { id = "remove", label = t("areaRemove"), run = function() return Route.removeArea(a) end } }, { surface = "trip", focus = list }, sx, sy) end }
+            menu = function(_, sx, sy, list) Menus.open({ { id = "remove", label = t("areaRemove"), run = function() return Actions.edit(t("areaRemove"), function() return Route.removeArea(a) end) end } }, { surface = "trip", focus = list }, sx, sy) end }
     end
     -- Where the player keeps leaving the planned way: a proposal, never applied by itself.
     for _, p in ipairs(require("KnoxAtlas/Travel").proposals()) do

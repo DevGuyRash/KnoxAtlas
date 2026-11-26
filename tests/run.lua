@@ -4803,5 +4803,44 @@ test("final review: groups too small to test for agreement are not pooled on tru
     Revisit.reset()
 end)
 
+test("final review: working out only the next leg starts it from the stop, keeping the walk off the road", function()
+    town2() px, py, now, driving = 100, 10, 0, true
+    Route.clear() Route.resetUndo()
+    -- A stop 25 tiles off Back St (y 0), then one further on.
+    Route.goTo({ name = "Off the road", x = 180, y = 25 }) Route.addStop({ name = "Next", x = 300, y = 60 }, "last")
+    Route.calculate("test")
+    local full = Route.legs[2].startGap
+    near(full, 25, 1)
+    Route.recalculate(Route.plan.stops[2], false)
+    local leg = Route.legs[2]
+    near(leg.startGap, full, 0.5, "the same 25 tiles from the stop to the road as when everything is worked out")
+    Route.clear() Route.resetUndo()
+end)
+
+test("final review: a floor or region ticked leaves the others of that facet on offer", function()
+    eq(Query.print(Query.withoutField(Query.parse("kind:saved floor=0 axe"), "floor")), "kind:saved axe")
+    eq(Query.print(Query.withoutField(Query.parse("kind:saved (floor=0 | floor=1)"), "floor")), "kind:saved", "an either all on floors goes")
+    eq(Query.print(Query.withoutField(Query.parse("kind:saved (floor=0 | axe)"), "floor")), "kind:saved (floor=0 | axe)", "an either with something else stays")
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local box = {}
+    -- First the search with nothing on floors: floors 0 and 1 on show.
+    local job1 = { tree = Query.parse("kind:saved"), facets = { floor = { [0] = 2, [1] = 1 } } }
+    FilterMenu.keepFacets(box, job1)
+    -- Then floor 0 ticked: only floor 0 on show, floor 1 must still be offered.
+    local job2 = { tree = Query.parse("kind:saved floor=0"), facets = { floor = { [0] = 2 } } }
+    FilterMenu.keepFacets(box, job2)
+    local labels = {}
+    for _, r in ipairs(FilterMenu.add(job2.tree, job2, function() end)) do
+        if r.id == "floor" then for _, c in ipairs(r.children()) do labels[#labels + 1] = c.id end end
+    end
+    local has1 = false
+    for _, id in ipairs(labels) do if id == "floor1" then has1 = true end end
+    eq(has1, true, "floor 1 can still be added")
+    -- Another query altogether: what was kept for the last one is not offered.
+    local job3 = { tree = Query.parse("kind:listed"), facets = { floor = { [3] = 1 } } }
+    FilterMenu.keepFacets(box, job3)
+    eq(job3.seenFacets.floor[1], nil) eq(job3.seenFacets.floor[3], true)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

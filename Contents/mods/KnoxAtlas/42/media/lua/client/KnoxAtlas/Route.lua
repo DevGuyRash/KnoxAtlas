@@ -228,9 +228,11 @@ function Route.calculate(reason, scope)
                 l = nil
                 if not only[stop.id] and not (approach and approach[stop.id]) and old[stop.id] and not old[stop.id].waiting then
                     l = old[stop.id]
-                    -- Kept as it was; the next stop's leg starts where this one ended.
+                    -- Kept as it was; the next stop's leg starts from this stop (where it leaves
+                    -- the vehicle, if it has a place for that), as it would when all are worked
+                    -- out: not from where this leg's road ends, which would drop the walk between.
                     input.sig = l.sig
-                    input.tx, input.ty = l.pts[#l.pts - 1], l.pts[#l.pts]
+                    input.tx, input.ty = Route.target(stop)
                 end
             end
             if l then

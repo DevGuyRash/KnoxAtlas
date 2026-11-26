@@ -494,9 +494,23 @@ local function drawSightings(map, to)
         end)
         seenList.stamp, seenList.list = stamp, list
     end
+    -- Only what lies in the part of the world on show is projected and drawn: the box of the
+    -- panel's corners in world terms, with a cell's width to spare.
+    local api = map.mapAPI
+    local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
+    for _, c in ipairs({ { 0, 0 }, { map.width, 0 }, { 0, map.height }, { map.width, map.height } }) do
+        local wx, wy = api:uiToWorldX(c[1], c[2]), api:uiToWorldY(c[1], c[2])
+        if wx < x1 then x1 = wx end
+        if wx > x2 then x2 = wx end
+        if wy < y1 then y1 = wy end
+        if wy > y2 then y2 = wy end
+    end
+    local pad = Sightings.CELL
     for _, c in ipairs(seenList.list) do
-        local x, y = to(c[1], c[2])
-        if inside(map, x, y, 10) then map:drawTextureScaledAspect(Theme.icon("map_skull"), x - 8, y - 8, 16, 16, 0.25 + 0.7 * c[3], 0.9, 0.2, 0.2) end
+        if c[1] >= x1 - pad and c[1] <= x2 + pad and c[2] >= y1 - pad and c[2] <= y2 + pad then
+            local x, y = to(c[1], c[2])
+            if inside(map, x, y, 10) then map:drawTextureScaledAspect(Theme.icon("map_skull"), x - 8, y - 8, 16, 16, 0.25 + 0.7 * c[3], 0.9, 0.2, 0.2) end
+        end
     end
 end
 

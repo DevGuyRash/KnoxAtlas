@@ -714,6 +714,40 @@ function Query.unAllOf(tree)
     return wrap(list)
 end
 
+-- The query with every condition on `field` taken out, wherever it must hold (at the top, in a
+-- group, or an either all of whose branches are on it): what a facet's values are judged
+-- against, so a value ticked does not hide the others of the same facet.
+function Query.withoutField(tree, field)
+    local function walk(node)
+        if (node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known") and node.field == field then return nil end
+        if node.op == "or" then
+            local all = true
+            for _, child in ipairs(node.list) do if walk(child) ~= nil then all = false break end end
+            if all then return nil end
+            return node
+        end
+        if node.op == "and" then
+            local list = {}
+            for _, child in ipairs(node.list) do
+                local n = walk(child)
+                if n then list[#list + 1] = n end
+            end
+            if #list == 0 then return nil end
+            local copy = {}
+            for k, v in pairs(node) do copy[k] = v end
+            copy.list = list
+            return copy
+        end
+        return node
+    end
+    local out = {}
+    for _, node in ipairs(top(tree)) do
+        local n = walk(node)
+        if n then out[#out + 1] = n end
+    end
+    return wrap(out)
+end
+
 function Query.without(tree, index)
     local list, out = top(tree), {}
     for i, node in ipairs(list) do if i ~= index then out[#out + 1] = node end end

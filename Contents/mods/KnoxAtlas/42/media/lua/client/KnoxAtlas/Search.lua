@@ -712,8 +712,19 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         local over = b and b.over and World.byId[b.over]
         return over and over.index or index
     end
+    -- The buildings of each part in the order they first got a chance, kept as they come (so
+    -- no later step has to list a whole table at once: thousands of buildings for a common item).
+    local orderOf = {}
+    local function note(map, index)
+        if map[index] == nil then
+            local list = orderOf[map]
+            if not list then list = {} orderOf[map] = list end
+            list[#list + 1] = index
+        end
+    end
     local function merge(map, index, chance)
         index = house(index)
+        note(map, index)
         map[index] = 1 - (1 - (map[index] or 0)) * (1 - chance)
     end
     local mergeKeys, mi = nil, 1
@@ -756,6 +767,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             local b = record.building and World.byId[record.building]
             if b then
                 local at = house(b.index)
+                note(wheres[p], at)
                 wheres[p][at] = 1
                 if not seenAt[p][at] or record.at > seenAt[p][at] then seenAt[p][at] = record.at end
             end
@@ -774,14 +786,17 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         return n, newest
     end
     local r = nil
+    local ri = 0
     local function rank()
         if not r then
-            r = {}
-            for index in pairs(wheres[1] or {}) do r[#r + 1] = index end
+            -- The first part's list, walked from its end (nothing is copied).
+            r = orderOf[wheres[1] or {}] or {}
+            ri = #r
             return
         end
         for _ = 1, 40 do
-            local index = table.remove(r)
+            local index = ri > 0 and r[ri] or nil
+            ri = ri - 1
             if not index then stage = "done" return end
             local chance = 1
             for k = 1, #wheres do
@@ -1047,7 +1062,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         if not map then stage = "arearank" return end
         if not gkeys then
             gkeys, gi, grids[gp] = {}, 1, {}
-            for index in pairs(map) do gkeys[#gkeys + 1] = index end
+            gkeys = orderOf[map] or {}
             keysOf[gp] = gkeys
             return
         end

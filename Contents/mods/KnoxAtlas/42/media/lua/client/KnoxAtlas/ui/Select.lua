@@ -108,9 +108,10 @@ local function memoryJob(x, y)
             if not records then
                 local key = keys[k]
                 if not key then
-                    -- A few thousand buildings a step, in the order they were first seen.
+                    -- A few hundred buildings a step, in the order they were first seen (each is
+                    -- asked whether it was searched, which counts its parts and basements).
                     local list = Memory.buildingList
-                    for _ = 1, 2000 do
+                    for _ = 1, 400 do
                         local id = list[bi]
                         if not id then stage = "restock" return false end
                         bi = bi + 1
