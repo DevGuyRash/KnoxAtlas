@@ -1647,8 +1647,10 @@ local function lines(list)
 end
 local function manifestLine(id, lineage, version, extra)
     local m = { pack = 1, providerId = id, lineageId = lineage, version = version, license = "CC-BY-4.0", attribution = "Mapped by " .. id,
-        domains = { "places" }, builds = { "42" }, maps = { "Muldraugh, KY" } }
+        domains = { "places" }, builds = { "42" }, maps = { "Muldraugh, KY" }, access = "owner-published test data" }
     for k, v in pairs(extra or {}) do m[k] = v end
+    -- `access = false` leaves the statement out.
+    if m.access == false then m.access = nil end
     return Json.encode(m)
 end
 local function readAll(list)
@@ -1692,18 +1694,20 @@ test("a newer good pack replaces the kept copy; a bad, older or missing one does
     use, state = Packs.decide({ problem = "count", line = 9 }, nil) eq(use, nil) eq(state, "error")
     use, state = Packs.decide(nil, kept) eq(use, nil, "an uninstalled pack gives nothing") eq(state, "absent")
 end)
-local function loadPacks(packs, kept, known, damaged)
+local function loadPacks(packs, kept, known, damaged, extra)
     Packs.reset()
     Packs.applySettings(known)
     local mods = {}
     for mod in pairs(packs) do mods[#mods + 1] = mod end
     table.sort(mods)
-    local step = Packs.loadJob({ mods = mods, build = "42.22.2", maps = { "Muldraugh, KY" },
+    local env = { mods = mods, build = "42.22.2", maps = { "Muldraugh, KY" },
         open = function(mod) return packs[mod] and lines(packs[mod]) end,
         load = function(id)
             local out = { rows = kept[id], damaged = damaged and damaged[id] or false }
             return function() return true end, out
-        end })
+        end }
+    for k, v in pairs(extra or {}) do env[k] = v end
+    local step = Packs.loadJob(env)
     for _ = 1, 10000 do if step() then break end end
 end
 test("places several providers list are one; each field from the provider first for it; mirrors are not corroboration", function()
@@ -1841,6 +1845,113 @@ test("review: a pack changed in one character has another fingerprint", function
     local a = readAll({ manifestLine("a", "la", 1), '{"id":"1","name":"ABCD","x":1,"y":1}', '{"end":1}' })
     local b = readAll({ manifestLine("a", "la", 1), '{"id":"1","name":"ABCE","x":1,"y":1}', '{"end":1}' })
     eq(a.sum ~= b.sum, true)
+end)
+
+-- The access ledger, schema and retention of a source (SRC-03) ------------------------------------------------------
+local function keptOf(id)
+    -- What Game keeps of a provider read well, as the rows the file would hold.
+    local p = Packs.providers[id]
+    local rows, encode = Packs.cacheRows(p)
+    local out = {}
+    for i, r in ipairs(rows) do out[i] = Json.decode(Json.encode(encode(r))) end
+    return out
+end
+local DAY = 86400
+local place = '{"id":"1","name":"Shop","x":7,"y":8}'
+test("a manifest's schema, access statement and retention are checked, never guessed", function()
+    local function parse(extra) return Packs.manifest(Json.decode(manifestLine("a", "la", 1, extra))) end
+    local m = parse({ schema = 1, retention = 30 })
+    eq(m.schema, 1) eq(m.retention, 30) eq(m.access, "owner-published test data")
+    m = parse({}) eq(m.schema, 1, "no schema stated is the one this version reads") eq(m.retention, nil, "no retention stated is not zero") eq(Packs.keepDays(m), Packs.KEEP_DAYS)
+    eq(Packs.keepDays(parse({ retention = 0 })), 0)
+    eq(select(2, parse({ schema = 0 })), "schema") eq(select(2, parse({ schema = 1.5 })), "schema")
+    eq(select(2, parse({ retention = -1 })), "retention") eq(select(2, parse({ retention = 4000 })), "retention") eq(select(2, parse({ access = "  " })), "access")
+    eq(parse({ access = false }).access, nil, "an access statement may be left out")
+end)
+test("a source is refused for a schema this version cannot read, or without a basis for using its data", function()
+    local function m(extra) return Packs.manifest(Json.decode(manifestLine("a", "la", 1, extra))) end
+    eq(Packs.refuse(m({}), nil), nil)
+    local state, why = Packs.refuse(m({ schema = Packs.SCHEMA + 1 }), nil)
+    eq(state, "incompatible") assert(why:find("schema 2", 1, true), why)
+    eq(Packs.refuse(m({ schema = Packs.SCHEMA + 1, access = false }), { approved = 5 }), "incompatible", "allowing a source does not make its data readable")
+    state = Packs.refuse(m({ access = false }), nil) eq(state, "unapproved")
+    eq(Packs.refuse(m({ access = false }), {}), "unapproved")
+    eq(Packs.refuse(m({ access = false }), { approved = 123 }), nil, "allowed by the player")
+    eq(Packs.refuse(m({ access = false }), { approved = "earlier" }), nil)
+end)
+test("a pack in a newer schema is not used, and the kept copy of its older one is", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { schema = 1 }), place, '{"end":1}' } }, {}, {})
+    local kept = keptOf("alpha")
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { schema = 2 }), place, '{"end":1}' } }, { alpha = kept }, {})
+    local p = Packs.providers.alpha
+    eq(p.state, "stale") eq(p.from, "cache") eq(p.manifest.version, 1) assert(p.why:find("schema 2", 1, true), p.why)
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { schema = 2 }), place, '{"end":1}' } }, {}, {})
+    p = Packs.providers.alpha
+    eq(p.state, "incompatible") eq(p.cols, nil) eq(Packs.usable("alpha"), false) eq(#Packs.problems(), 1, "said among the sources not giving what they have")
+end)
+test("a source whose provider does not say how its data may be used waits for the player, and the choice is kept", function()
+    local pack = { A = { manifestLine("alpha", "up-a", 1, { access = false }), place, '{"end":1}' } }
+    loadPacks(pack, {}, {}, nil, { now = 1000, workshop = function() return 777 end })
+    local p = Packs.providers.alpha
+    eq(p.state, "unapproved") eq(p.cols, nil) eq(Packs.usable("alpha"), false)
+    eq(Packs.ledger.alpha.approved, nil)
+    -- The player allows it; it is read again with the choice and the ledger as saved.
+    Packs.approve("alpha", 1500)
+    local rows = Packs.settingsRows()
+    local saved
+    for _, r in ipairs(rows) do if r.id == "alpha" then saved = r end end
+    eq(saved.approved, 1500) eq(saved.since, 1000) eq(saved.workshop, "777") eq(saved.mod, "A")
+    eq(Packs.acceptSetting(saved), saved, "what is saved reads back as valid")
+    loadPacks(pack, {}, rows, nil, { now = 2000 })
+    eq(Packs.providers.alpha.state, "ok") eq(Packs.usable("alpha"), true)
+    eq(Packs.ledger.alpha.since, 1000, "first seen stays first seen") eq(Packs.ledger.alpha.read, 2000, "last read moves") eq(Packs.ledger.alpha.firstVersion, 1)
+end)
+test("a source in use before sources had a ledger counts as allowed, and says so", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { access = false }), place, '{"end":1}' } }, {}, { { id = "alpha", mod = "A", version = 1 } }, nil, { now = 5000 })
+    eq(Packs.providers.alpha.state, "ok") eq(Packs.ledger.alpha.approved, "earlier") eq(Packs.ledger.alpha.since, 5000)
+    eq(Packs.acceptSetting({ id = "x", approved = "later" }), nil) eq(Packs.acceptSetting({ id = 5 }), nil) eq(Packs.acceptSetting({ id = "x", schema = 0 }), nil)
+    eq(Packs.acceptSetting({ id = "x", retention = 5000 }), nil) eq(Packs.acceptSetting({ first = "name", ids = { "a", 3 } }), nil)
+    eq(Packs.acceptSetting({ first = "name", ids = { "a", "b" } }) ~= nil, true)
+end)
+test("a provider that allows no copy has none kept, and one that exists is not used and is emptied", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 0 }), place, '{"end":1}' } }, {}, {}, nil, { now = 100 })
+    local p = Packs.providers.alpha
+    eq(p.state, "ok") eq(p.save, nil, "nothing is written") eq(p.purge, nil)
+    -- A copy from before the provider said so: not used while the pack is broken, and let go.
+    local kept = keptOf("alpha")
+    kept[1].retention = nil
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { retention = 0 }), place, '{"end":9}' } }, { alpha = kept }, {}, nil, { now = 100 })
+    p = Packs.providers.alpha
+    eq(p.purge, true) eq(p.state, "error", "the pack is broken and the copy may not be used") eq(p.cols, nil)
+end)
+test("a kept copy is let go once its pack has been away longer than the provider allows, the source and the choices stay", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 10 }), place, '{"end":1}' } }, {}, {}, nil, { now = 1000 })
+    local kept = keptOf("alpha")
+    eq(kept[1].retention, 10, "the copy carries the provider's retention")
+    local rows = Packs.settingsRows()
+    -- Ten days and a second later: past it. The pack is not installed any more.
+    loadPacks({}, { alpha = kept }, rows, nil, { now = 1000 + 10 * DAY + 1 })
+    local p = Packs.providers.alpha
+    eq(p.state, "absent") eq(p.purge, true) eq(p.cols, nil) assert(p.why:find("dropped after 10 days", 1, true), p.why)
+    eq(Packs.ledger.alpha.expired, 1000 + 10 * DAY + 1)
+    -- On the tenth day exactly it is still kept.
+    loadPacks({}, { alpha = kept }, rows, nil, { now = 1000 + 10 * DAY })
+    eq(Packs.providers.alpha.purge, nil)
+    -- With nothing stated the limit is the default; a copy kept before the ledger starts its clock at the ledger.
+    loadPacks({ A = { manifestLine("beta", "up-b", 1), place, '{"end":1}' } }, {}, {}, nil, { now = 0 })
+    local keptBeta = keptOf("beta")
+    loadPacks({}, { beta = keptBeta }, { { id = "beta", mod = "A", version = 1 } }, nil, { now = 50 * DAY })
+    eq(Packs.providers.beta.purge, nil, "a ledger that begins now has not run out")
+    eq(Packs.ledger.beta.read, 50 * DAY)
+    loadPacks({}, { beta = keptBeta }, { { id = "beta", mod = "A", version = 1, since = 0, read = 0 } }, nil, { now = Packs.KEEP_DAYS * DAY + 1 })
+    eq(Packs.providers.beta.purge, true)
+end)
+test("the schema, access and retention a provider states are kept in the copy and in the ledger", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 3, { schema = 1, access = "own survey", retention = 45 }), place, '{"end":1}' } }, {}, {}, nil, { now = 9 })
+    local l = Packs.ledger.alpha
+    eq(l.access, "own survey") eq(l.schema, 1) eq(l.retention, 45) eq(l.since, 9) eq(l.read, 9)
+    local m = Packs.manifest(keptOf("alpha")[1])
+    eq(m.access, "own survey") eq(m.schema, 1) eq(m.retention, 45)
 end)
 
 -- Journal ---------------------------------------------------------------------------------

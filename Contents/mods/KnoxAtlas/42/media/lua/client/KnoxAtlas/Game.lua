@@ -526,7 +526,7 @@ function Game.packsJob(again)
     -- Read again, the choices made this session stay, saved or not.
     if not again then
         Packs.reset()
-        Packs.applySettings(Store.load("sources"))
+        Packs.applySettings(Store.load("sources", Packs.acceptSetting))
     end
     local maps = {}
     for name in string.gmatch(tostring(getWorld():getMap()), "[^;]+") do maps[#maps + 1] = name end
@@ -538,12 +538,26 @@ function Game.packsJob(again)
             local ok, reader = pcall(getModFileReader, mod, Packs.FILE, false)
             return ok and reader or nil
         end,
+        -- The clock the ledger and the retention of kept copies go by, and the Workshop item a mod is.
+        now = getTimestamp(),
+        workshop = function(mod)
+            local info = getModInfoByID(mod)
+            return info and info:getWorkshopID() or nil
+        end,
         load = function(id) return Store.loadJob("pack-" .. id) end,
     })
     return function()
         if not inner() then return false end
         for _, id in ipairs(Packs.list) do
             local p = Packs.providers[id]
+            -- A kept copy the provider does not allow, or allows no longer: emptied. The source stays.
+            if p.purge and string.find(id, "^[%w_%-%.]+$") then
+                p.purge = nil
+                local step, out = Store.saveJob("pack-" .. id, {})
+                Work.add("packPurge", step, function()
+                    Log.info("packs", { what = "kept copy emptied", provider = id, why = p.why, ok = out.ok })
+                end)
+            end
             if p.save then
                 p.save = nil
                 local rows, encode = Packs.cacheRows(p)
