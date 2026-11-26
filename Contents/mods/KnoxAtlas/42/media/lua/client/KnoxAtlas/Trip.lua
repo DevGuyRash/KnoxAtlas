@@ -166,7 +166,19 @@ function Trip.update(x, y, z)
         local current = Route.legs[1]
         if current and current.stop and current.stop.id == stop.id and not current.waiting and current.cum then
             local off, at = locate(current, x, y)
-            trackVias(current, at, true, off, Util.dist(x, y, stop.x, stop.y))
+            -- How far the player still is from where arrival is: the stop's building (0 inside it),
+            -- else where the vehicle is left for it, else the stop (Claude's review: the centre of a
+            -- big building would let a road count with much of it undriven).
+            local toStop
+            if stop.box then
+                local bx = math.max(stop.box[1] - x, 0, x - stop.box[3])
+                local by = math.max(stop.box[2] - y, 0, y - stop.box[4])
+                toStop = math.sqrt(bx * bx + by * by)
+            else
+                local tx, ty = Route.target(stop)
+                toStop = Util.dist(x, y, tx, ty)
+            end
+            trackVias(current, at, true, off, toStop)
         end
         -- Getting there is not driving the road chosen for it: said, not passed over.
         for _, v in ipairs(Route.plan.vias) do

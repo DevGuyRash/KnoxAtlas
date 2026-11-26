@@ -623,7 +623,10 @@ function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals, heading)
 
     local function begin()
         from = { x = x1, y = y1, hits = Roads.near(x1, y1) }
-        if heading and from.hits[1] then
+        -- Only inside a stretch: at a junction (a chosen road's end) the way on may take any
+        -- stretch meeting there, as the planner does (Claude's review: forcing one made a detour).
+        local inside = heading and from.hits[1] and from.hits[1].at > 1 and from.hits[1].at < from.hits[1].edge.length - 1
+        if inside then
             -- The nearest stretch, in the direction travelled: 1 is from its first end to its last.
             local hit = from.hits[1]
             local e = hit.edge

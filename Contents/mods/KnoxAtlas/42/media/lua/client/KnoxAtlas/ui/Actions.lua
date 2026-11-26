@@ -417,7 +417,13 @@ function Actions.preview(label, change, adding, start, edit)
         -- not a better route.
         if p.broke then
             local b = p.broke[1]
-            local reason = (b.why == "the chosen road cannot be reached" and t("brokeChosen")) or (b.why == "no connected road" and t("brokeNoWay")) or t("brokeNoRoad")
+            local reason
+            if b.why == "the chosen road cannot be reached" then reason = t("brokeChosen")
+            elseif b.why == "no connected road" then reason = t("brokeNoWay")
+            elseif b.why == "avoided roads" then reason = t("brokeAvoided")
+            elseif b.why == "inside a no-go area" then reason = t("brokeArea")
+            elseif b.why == "roads not ready" then reason = t("brokeNotReady")
+            else reason = t("brokeNoRoad") end
             text = t("brokeAsk", b.stop or "?", reason, tostring(#p.broke)) .. " " .. text
             Log.step("preview leaves a leg without a road", { label = label, legs = #p.broke, why = b.why, stop = b.stop })
         end
@@ -920,6 +926,8 @@ function Actions.restockText(record)
     -- The player's own storage is not loot.
     if record.vehicle or record.mine then return nil, { state = "off" } end
     local status = Restock.status(Restock.rules(), { at = record.at, items = record.count, looted = record.looted, playerMade = record.playerMade }, Restock.place(record.x, record.y), getGameTime():getWorldAgeHours())
+    -- The rule was read, but where the container is could not be asked: said as that.
+    if status.state == "unknown" and status.why == "place" then return t("restockPlaceUnknown"), status end
     if status.state == "unknown" then
         -- The rules cannot be read: what revisits say about the interval, as a range in
         -- words, or that they do not say enough.

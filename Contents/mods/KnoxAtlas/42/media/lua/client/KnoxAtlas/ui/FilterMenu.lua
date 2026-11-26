@@ -188,7 +188,7 @@ function FilterMenu.add(tree, job, apply)
         for f in pairs(openValues("floor", counts)) do list[#list + 1] = f end
         table.sort(list)
         for _, f in ipairs(list) do
-            r[#r + 1] = { id = "floor" .. tostring(f), label = Theme.floor(f, true) .. "  " .. tostring(counts[f] or 0), checked = function() return Query.hasNumber(tree, "floor", f) end,
+            r[#r + 1] = { id = "floor" .. tostring(f), label = Theme.floor(f, true) .. (counts[f] and ("  " .. tostring(counts[f])) or ""), checked = function() return Query.hasNumber(tree, "floor", f) end,
                 run = function() apply(Query.toggleNumber(tree, "floor", f)) return "floor=" .. tostring(f) end }
         end
         r[#r + 1] = row("floorunknown", t("flt_unknown_floor") .. (none.floor and ("  " .. tostring(none.floor)) or ""), "floor:?")

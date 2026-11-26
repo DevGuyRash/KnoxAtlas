@@ -257,13 +257,15 @@ local function build(sel, done)
         local job = Search.whereJob(sel.group, x, y, accept, 40)
         step, finish = job.step, function() sel.where = job.result end
     elseif sel.kind == "rooms" then
-        local only = accept
+        -- Buildings outside the regions asked for are not part of the answer; they are not
+        -- "places you haven't discovered" (Claude's review).
+        local keep = nil
         if sel.regions then
             local set = {}
             for _, r in ipairs(sel.regions) do set[r] = true end
-            only = function(b) return (not accept or accept(b)) and set[World.regionOf(b) or ""] == true end
+            keep = function(b) return set[World.regionOf(b) or ""] == true end
         end
-        local job = World.withRoomsJob(sel.rooms, x, y, SHOWN, only)
+        local job = World.withRoomsJob(sel.rooms, x, y, SHOWN, accept, keep)
         step, finish = job.step, function() sel.list, sel.total, sel.hidden = job.list, job.total, job.hidden end
     elseif sel.kind == "picked" then
         local inner, out = pickedJob(Picked.copy(), x, y, accept)

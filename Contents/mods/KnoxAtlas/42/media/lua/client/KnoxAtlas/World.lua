@@ -60,7 +60,8 @@ function World.builder(list)
             -- BuildingDef.isBasement() in 42.22.2 is "the first room is below ground" (javap -c). A
             -- basement is a building of its own (Basements.createBasementBuildingDefs), put
             -- under another one; nothing in the def says which.
-            if defs:get(0):getZ() < 0 then
+            b.firstZ = defs:get(0):getZ()
+            if b.firstZ < 0 then
                 b.basement = true
                 World.basements = World.basements + 1
             end
@@ -72,7 +73,8 @@ function World.builder(list)
                 World.shared[box] = true
                 local base, above = b, other
                 if not b.basement then base, above = other, b end
-                base.id = box .. ":b" .. tostring(base.minZ)
+                -- The level of its first room, as World.idOf reads it, so a lookup finds it.
+                base.id = box .. ":b" .. tostring(base.firstZ or base.minZ)
                 World.byId[base.id] = base
                 World.byId[box] = above
             else
@@ -262,7 +264,9 @@ end
 -- Buildings that contain any of the rooms, nearest first, as a job. Afterwards job.list
 -- holds the nearest `limit` that `accept` allows, job.total how many it allowed and
 -- job.hidden how many it did not.
-function World.withRoomsJob(rooms, x, y, limit, accept)
+-- `accept` is what the player may be shown (others are counted as hidden); `keep`, what was
+-- asked for (others are simply not part of the answer: a region, say).
+function World.withRoomsJob(rooms, x, y, limit, accept, keep)
     local job, seen = { list = {}, total = 0, hidden = 0 }, {}
     local r, i = 1, 1
     job.step = function()
@@ -282,7 +286,8 @@ function World.withRoomsJob(rooms, x, y, limit, accept)
             if not seen[index] then
                 seen[index] = true
                 local b = World.buildings[index]
-                if accept and not accept(b) then job.hidden = job.hidden + 1
+                if keep and not keep(b) then -- not asked for
+                elseif accept and not accept(b) then job.hidden = job.hidden + 1
                 else
                     job.total = job.total + 1
                     local d, found = Util.dist(x, y, b.cx, b.cy), job.list

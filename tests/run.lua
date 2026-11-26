@@ -4398,6 +4398,16 @@ do
         eq((kitchens("kind:place kitchen region:muldraugh,westpoint count>1")), 2, "two kitchens in those regions, more than one")
         local nn, rr = kitchens("kind:place kitchen region:?")
         eq(nn, 1, "the kitchen with no region known") eq(rr[1], "", "and picking it shows that building")
+        -- Picking it: the other kitchens are not part of the answer, nor "undiscovered".
+        local job = World.withRoomsJob({ "kitchen" }, 0, 0, 10, function() return true end, function(b) return World.regionOf(b) == "westpoint" end)
+        while not job.step() do end
+        eq(job.total, 1) eq(job.hidden, 0, "not counted as places you have not discovered")
+        -- No region zones at all (a multiplayer client may have none): not a confident "no".
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        World.zonesAt = function() return list({ zone("TownZone", "") }) end
+        local _, _, _, jobN = Search.run("kind:place kitchen region:westpoint", 0, 0, 20, { now = 10 })
+        eq(jobN.unknown >= 1, true, "kitchens whose region is not known are counted as not known")
+        for _, b in ipairs(World.buildings) do b.region = nil end
         for _, b in ipairs(World.buildings) do b.region = nil end
         World.zonesAt = function(x) return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
         Places.list = { { name = "Shown", x = 1, y = 1, z = 2, id = 1 }, { name = "Hid", x = 2, y = 2, z = 0, hidden = true, id = 2 }, { name = "Plain", x = 600, y = 2, id = 3 } }
@@ -4897,6 +4907,34 @@ test("final review: an older pack's longer retention does not keep a newer copy;
     for i = 1, 30 do Sightings.see({ 10, 10 }, 100 + i * 0.01) end
     eq(Sightings.dirty, true, "an encounter seen for 0.3 hours is saved with its time")
     Sightings.reset()
+end)
+
+test("final review 2: the way in from a chosen road's end at a junction may turn there", function()
+    town2() px, py, now, driving = 300, 110, 0, true
+    Route.clear() Route.resetUndo()
+    -- Main St chosen whole; the stop up A St. The planner drives Main St west and turns up A St at (100, 100).
+    Route.goTo({ name = "Up A St", x = 100, y = 10 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use")
+    Route.calculate("test")
+    local whole = Route.legs[1].length
+    Route.onApproach = function() end
+    eq(Route.recalculateApproach(Route.plan.stops[1]), true)
+    Route.onApproach = nil
+    near(Route.legs[1].length, whole, 1, "no detour to the dead end and back")
+    Route.clear() Route.resetUndo()
+end)
+
+test("final review 2: arriving by a big building's edge does not count a road with much of it undriven", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    -- A building from x 230 to 330 just south of Main St; its middle is far from the road.
+    Route.goTo({ name = "Big", x = 280, y = 126, box = { 230, 102, 330, 150 } })
+    eq(Route.choosePart(Roads.at(200, 100, 10), 150, 100, 250, 100, false), true)
+    Route.start() Route.calculate("test")
+    for _, x in ipairs({ 140, 170, 200, 226 }) do now = now + 1000 px, py = x, 100 Trip.update(px, py, 0) end
+    eq(Route.plan.stops[1].done, true, "arrived by the building's edge")
+    eq(Route.plan.vias[1].passed, nil, "24 tiles of the part were not driven")
+    Route.clear() Route.resetUndo()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

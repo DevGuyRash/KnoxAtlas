@@ -237,7 +237,8 @@ function Revisit.observe(key, building, at, found)
     -- or time bucket the containers fall in; and per rules generation and mode, since a
     -- revisit under new rules is not the same evidence as one under the old.
     local pair = Revisit.scopeOf(key) .. "/" .. tostring(building or "?") .. "@" .. window
-    if Revisit.seen[pair] then return "correlated" end
+    -- A pair saved before pairs carried their rules (building@window) still counts once.
+    if Revisit.seen[pair] or Revisit.seen[tostring(building or "?") .. "@" .. window] then return "correlated" end
     Revisit.remember(pair, window)
     -- Scored before it is learned from: the forecast came from earlier outcomes only.
     local p = Revisit.estimate(key)
