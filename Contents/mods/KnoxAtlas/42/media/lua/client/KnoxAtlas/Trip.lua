@@ -135,7 +135,14 @@ local function trackVias(leg, at, arriving, off, toStop)
             if not arriving and onRoute and before and before <= span[1] + 1 and at >= endAt and at - before <= STEP then leg.onVia = i end
             -- The road's end has to lie clearly short of the stop (two tiles at least): a stop
             -- at the road's end, reached before it, leaves the rest of the road undriven.
-            local throughEnd = at >= math.max(span[2] - 4, span[1] + 1 + math.min(3, span[2] - span[1])) or (arriving and onRoute and span[2] - at <= (toStop or 0) - 2 and (leg.prevAt or at) < at + 1)
+            -- While driving, past its end or within four tiles of it (samples are a few tiles
+            -- apart). Arriving, only if the road ends clearly short of the stop (two tiles at
+            -- least): the four-tile allowance would let a stop at the road's end, reached short
+            -- of it, count the road (GPT's review).
+            local endAt = math.max(span[2] - 4, span[1] + 1 + math.min(3, span[2] - span[1]))
+            local throughEnd
+            if arriving then throughEnd = onRoute and (at >= span[2] or span[2] - at <= (toStop or 0) - 2)
+            else throughEnd = at >= endAt end
             if not v.passed and leg.onVia == i and throughEnd then
                 v.passed = true
                 Route.dirty = true

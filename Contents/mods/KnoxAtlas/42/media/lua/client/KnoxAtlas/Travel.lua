@@ -92,15 +92,18 @@ end
 -- ends (Travel.finishTrip) and then count once. A trip left before its end (another trip's leg
 -- comes in) is not a sample: its total lacks the legs never driven.
 function Travel.addLeg(expected, actual, trip)
-    if expected <= 0 or actual <= 0 then return nil end
-    -- A leg 150 times longer or shorter than expected is not a reading (as on loading).
-    if math.abs(math.log(actual / expected)) > 5 then return nil end
+    -- Another trip's leg means the one waiting was given up, whether or not this leg is a
+    -- reading: dropped first (GPT's review: a rejected leg left it to be counted by the next
+    -- finish).
     local p = Travel.pending
     if p and p.trip ~= trip then
         Travel.pending, p = nil, nil
         Travel.dirty = true
         Travel.abandoned = (Travel.abandoned or 0) + 1
     end
+    if expected <= 0 or actual <= 0 then return nil end
+    -- A leg 150 times longer or shorter than expected is not a reading (as on loading).
+    if math.abs(math.log(actual / expected)) > 5 then return nil end
     if trip == nil then
         Travel.commit(expected, actual)
         return Travel.eta

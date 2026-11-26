@@ -571,8 +571,12 @@ function Route.preview(change, done, serial)
             return
         end
         -- Legs the route has now, by stop, to tell which straight lines the change made.
+        -- A straight line for a reason the change cannot have caused (close by, shorter on foot)
+        -- is not one already broken: a road the change adds can still leave such a leg without one.
         local wasStraight = {}
-        for _, l in ipairs(Route.legs) do if l.stop and l.direct then wasStraight[l.stop.id] = true end end
+        for _, l in ipairs(Route.legs) do
+            if l.stop and l.direct and l.why ~= "close" and l.why ~= "shorter on foot" then wasStraight[l.stop.id] = true end
+        end
         for _, l in ipairs(p.legs) do
             p.length = p.length + l.length + l.startGap + l.endGap
             -- A leg without roads (not ready, none near) is measured in a straight line.
@@ -790,8 +794,25 @@ function Route.previewBestVia(edge, how, done)
     for k, s in ipairs(plan.stops) do list[k] = s end
     local ostep, oout = nil, nil
     if how.reorder then ostep, oout = Route.orderJob(list, { x = px, y = py }) end
-    local opts = options()
     local key = Roads.keyOf(edge)
+    -- Priced under the rules as Apply leaves them: using this stretch takes any avoid or
+    -- prefer on it away (Route.chooseRoad), so a stretch now never to be driven is not barred
+    -- from the candidates (GPT's review).
+    local function notThis(list2)
+        local out2 = {}
+        for _, k in ipairs(list2 or {}) do
+            if not (k.street == key.street and Util.dist(k.x, k.y, key.x, key.y) < 3) then out2[#out2 + 1] = k end
+        end
+        return out2
+    end
+    local real = Route.plan
+    local rules = {}
+    for k2, v in pairs(real) do rules[k2] = v end
+    rules.avoid, rules.prefer = notThis(real.avoid), notThis(real.prefer)
+    Route.plan = rules
+    local okOpts, opts = pcall(options)
+    Route.plan = real
+    if not okOpts then error(opts, 0) end
     local stage, pending, i, step, out, found = "order", nil, 1, nil, nil, {}
     local candidates, chain = {}, nil
     local result = { tried = 0 }

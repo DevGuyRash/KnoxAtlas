@@ -376,7 +376,10 @@ function Search.job(text, x, y, limit, env)
         local r, room, list, i, known = 1, nil, nil, 1, 0
         -- The regions of the discovered buildings of a kind, worked out only when a region
         -- condition asks (a facet counts a kind with none found as not known).
-        local wantRegion, regions, inRegion = fields.region ~= nil, {}, {}
+        local wantRegion, regions, inRegion, noRegion = fields.region ~= nil, {}, {}, false
+        -- What a building of the kind is judged on: the region conditions alone (the rest, such as
+        -- count>1, is about the kind as a whole).
+        local regionTree = wantRegion and Query.onlyField(tree, "region") or nil
         phases[#phases + 1] = function()
             if not room then
                 room = World.rooms[r]
@@ -388,7 +391,7 @@ function Search.job(text, x, y, limit, env)
                 local ok = Query.eval(tree, first)
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
-                list, i, known, regions, inRegion = World.byRoom[room], 1, 0, {}, {}
+                list, i, known, regions, inRegion, noRegion = World.byRoom[room], 1, 0, {}, {}, false
             end
             for _ = 1, 40 do
                 local index = list[i]
@@ -398,7 +401,13 @@ function Search.job(text, x, y, limit, env)
                     local ok, score, why = Query.eval(tree, record)
                     -- A region asked for and none of this kind in it: not a result, not "unknown".
                     if wantRegion and n == 0 then ok = false end
-                    local inRegions = wantRegion and regions or nil
+                    -- What picking it shows: the regions taken, and "" for those with none known.
+                    local inRegions = nil
+                    if wantRegion then
+                        inRegions = {}
+                        for k, r2 in ipairs(regions) do inRegions[k] = r2 end
+                        if noRegion then inRegions[#inRegions + 1] = "" end
+                    end
                     take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n, regions = inRegions } end, nil, record)
                     room = nil
                     return false
@@ -412,10 +421,12 @@ function Search.job(text, x, y, limit, env)
                         local region = World.regionOf(b)
                         local one = otherRecord("place", string.lower(Names.room(room)), { id = room, evidence = EVIDENCE.map, region = region and { region } or nil },
                             { room }, region == nil and { region = true } or nil, nil)
-                        local take1 = Query.eval(tree, one)
+                        local take1 = Query.empty(regionTree) or Query.eval(regionTree, one)
                         if take1 == true then
                             known = known + 1
                             if region and not inRegion[region] then inRegion[region] = true regions[#regions + 1] = region end
+                            -- One with no region known, taken (region:?): its building is shown too.
+                            if not region then noRegion = true end
                         end
                     else
                         known = known + 1

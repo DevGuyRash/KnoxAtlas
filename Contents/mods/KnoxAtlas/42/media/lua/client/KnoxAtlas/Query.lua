@@ -748,6 +748,34 @@ function Query.withoutField(tree, field)
     return wrap(out)
 end
 
+-- Only the conditions on `field` that must hold (as Query.withoutField takes them out), as a
+-- query of their own; an empty query when there are none.
+function Query.onlyField(tree, field)
+    local function walk(node)
+        if (node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known") and node.field == field then return node end
+        if node.op == "or" then
+            for _, child in ipairs(node.list) do if walk(child) == nil then return nil end end
+            return node
+        end
+        if node.op == "and" then
+            local list = {}
+            for _, child in ipairs(node.list) do
+                local n = walk(child)
+                if n then list[#list + 1] = n end
+            end
+            if #list == 0 then return nil end
+            return { op = "and", list = list }
+        end
+        return nil
+    end
+    local out = {}
+    for _, node in ipairs(top(tree)) do
+        local n = walk(node)
+        if n then out[#out + 1] = n end
+    end
+    return wrap(out)
+end
+
 function Query.without(tree, index)
     local list, out = top(tree), {}
     for i, node in ipairs(list) do if i ~= index then out[#out + 1] = node end end

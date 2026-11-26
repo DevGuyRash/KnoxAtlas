@@ -4394,6 +4394,10 @@ do
         eq(n, 1, "only the West Point kitchen is counted") eq(regions[1], "westpoint")
         eq((kitchens("kind:place kitchen has:region")), 2, "the two in a region, not none")
         eq((kitchens("kind:place kitchen")), 3, "with no region asked for, all three")
+        -- The count is about the kind, not one building (GPT's review: count>1 erased the result).
+        eq((kitchens("kind:place kitchen region:muldraugh,westpoint count>1")), 2, "two kitchens in those regions, more than one")
+        local nn, rr = kitchens("kind:place kitchen region:?")
+        eq(nn, 1, "the kitchen with no region known") eq(rr[1], "", "and picking it shows that building")
         for _, b in ipairs(World.buildings) do b.region = nil end
         World.zonesAt = function(x) return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
         Places.list = { { name = "Shown", x = 1, y = 1, z = 2, id = 1 }, { name = "Hid", x = 2, y = 2, z = 0, hidden = true, id = 2 }, { name = "Plain", x = 600, y = 2, id = 3 } }
@@ -4701,6 +4705,15 @@ test("final review: arriving short of a chosen part's end, at a stop on the road
     eq(Route.plan.stops[1].done, true, "arrived at x 236, 14 tiles from the stop")
     eq(Route.plan.vias[1].passed, nil, "14 tiles of the part were not driven")
     eq(Route.plan.stops[1].withoutRoad, true, "and it is said")
+    -- Three tiles short of where a part and its stop both end: still not driven (GPT's review:
+    -- a four-tile allowance let it count).
+    Route.clear() Route.resetUndo()
+    px, py, now = 130, 100, 0
+    Route.goTo({ name = "At the end", x = 250, y = 100 })
+    eq(Route.choosePart(Roads.at(200, 100, 10), 150, 100, 250, 100, false), true)
+    Route.start() Route.calculate("test")
+    for _, x in ipairs({ 140, 170, 200, 230, 247 }) do now = now + 1000 px, py = x, 100 Trip.update(px, py, 0) end
+    eq(Route.plan.stops[1].done, true) eq(Route.plan.vias[1].passed, nil, "arrived three tiles short of the part's end")
     Route.clear() Route.resetUndo()
 end)
 
@@ -4840,6 +4853,50 @@ test("final review: a floor or region ticked leaves the others of that facet on 
     local job3 = { tree = Query.parse("kind:listed"), facets = { floor = { [3] = 1 } } }
     FilterMenu.keepFacets(box, job3)
     eq(job3.seenFacets.floor[1], nil) eq(job3.seenFacets.floor[3], true)
+end)
+
+test("final review: a stretch marked never can still be put on the leg it fits, as choosing it lifts the ban", function()
+    town2() px, py, now, driving = 100, 90, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "One", x = 100, y = 5 }) Route.addStop({ name = "Two", x = 300, y = 5 }, "last")
+    Route.setObjective("short")
+    local main = Roads.at(200, 100, 10)
+    Route.chooseRoad(main, "avoid")
+    eq(#Route.plan.avoid, 1)
+    local got, why = nil, nil
+    Route.previewBestVia(main, {}, function(p, w) got, why = p, w end)
+    eq(type(got), "table", "a leg is found: " .. tostring(why))
+    eq(Route.apply(got), true)
+    eq(#Route.plan.avoid, 0, "the ban is lifted by using it") eq(#Route.plan.vias, 1)
+    Route.clear() Route.resetUndo()
+end)
+
+test("final review: a rejected leg of a new trip still drops the trip given up; windows only from groups that lend", function()
+    Travel.load({})
+    Travel.addLeg(100, 120, "Old")
+    eq(Travel.addLeg(1, 1000, "New"), nil, "a leg that is no reading")
+    eq(Travel.pending, nil, "the trip given up is dropped all the same")
+    eq(Travel.finishTrip(), nil) eq(Travel.eta, nil, "nothing counted")
+    Travel.load({})
+    -- Two five-outcome donors in window 7, and one outcome of a third group in window 8.
+    pooled({ ["g|sp|kitchen|2"] = { 3, 2, { 7 } }, ["g|sp|bedroom|2"] = { 3, 2, { 7 } }, ["g|sp|hall|2"] = { 1, 0, { 8 } } })
+    eq(Revisit.pool("g|sp|garage|2").state, "own", "the second window came from a group that lends nothing")
+    Revisit.reset()
+end)
+
+test("final review: an older pack's longer retention does not keep a newer copy; a long sighting is marked to be saved", function()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 2, { retention = 1 }), place, '{"end":1}' } }, {}, {}, nil, { now = 1000 })
+    local kept = keptOf("alpha")
+    local rows = Packs.settingsRows()
+    loadPacks({ A = { manifestLine("alpha", "up-a", 1, { retention = 30 }), place, '{"end":1}' } }, { alpha = kept }, rows, nil, { now = 1000 + 2 * 86400 })
+    eq(Packs.providers.alpha.purge, true, "the newer copy's one day is what counts, not the older pack's thirty")
+    local Sightings = require "KnoxAtlas/Sightings"
+    Sightings.reset()
+    Sightings.see({ 10, 10 }, 100)
+    Sightings.dirty = false
+    for i = 1, 30 do Sightings.see({ 10, 10 }, 100 + i * 0.01) end
+    eq(Sightings.dirty, true, "an encounter seen for 0.3 hours is saved with its time")
+    Sightings.reset()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

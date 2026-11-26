@@ -569,7 +569,10 @@ function Packs.loadJob(env)
         -- Retention: what the provider allows (the pack's word, else the kept copy's, else the default).
         -- A copy kept where none is allowed, or kept longer than allowed since its pack was last read,
         -- is not used and is emptied (Game.packsJob); the source and the player's choices stay.
-        local says = (fresh and fresh.manifest) or (kept and kept.manifest)
+        -- The copy's own provider decides how long the copy is kept: an older installed pack
+        -- does not extend a newer copy's time (GPT's review).
+        local says = (kept and fresh and fresh.manifest and fresh.manifest.version < kept.manifest.version and kept.manifest)
+            or (fresh and fresh.manifest) or (kept and kept.manifest)
         local purge, expired = false, false
         if kept and says then
             -- Counted from when the pack was last read well, whether it is installed (and broken) or gone.

@@ -143,10 +143,13 @@ function Revisit.pool(key)
     local P, sc = Revisit.POOL, Revisit.scores[Revisit.scopeOf(key)]
     if #others < P.groups or N < P.outcomes or not sc or sc.nb < P.buildings then return out end
     -- The windows must be those of the outcomes borrowed, not of the scope at large: a bucket
-    -- whose donors were all seen in one window is one window's evidence.
+    -- whose donors were all seen in one window is one window's evidence. Only groups that lend
+    -- count (those large enough to test; GPT's review: a one-outcome group supplied a window).
     local wins, nwin = {}, 0
     for _, g in ipairs(others) do
-        for w in pairs(g.w or {}) do if not wins[w] then wins[w] = true nwin = nwin + 1 end end
+        if g.s + g.f >= P.least then
+            for w in pairs(g.w or {}) do if not wins[w] then wins[w] = true nwin = nwin + 1 end end
+        end
     end
     if nwin < P.windows then return out end
     -- Do the groups agree? Those with enough outcomes of their own, this one among them.

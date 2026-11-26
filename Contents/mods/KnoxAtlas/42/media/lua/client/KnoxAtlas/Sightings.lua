@@ -64,7 +64,8 @@ function Sightings.see(points, now)
             if n > c.n then c.n = n gained = gained + 1 bump() end
             -- Still being seen: its time moves on, and is saved now and then (not every frame),
             -- so what is saved is never much older than it is.
-            if now - (c.savedAt or c.at) >= 0.1 then c.savedAt = now Sightings.dirty = true end
+            c.savedAt = c.savedAt or c.at
+            if now - c.savedAt >= 0.1 then c.savedAt = now Sightings.dirty = true end
             c.at = now
         else
             if not c then
