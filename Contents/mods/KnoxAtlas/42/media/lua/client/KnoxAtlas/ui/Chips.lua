@@ -16,7 +16,8 @@ function Chips:new(x, y, w)
 end
 
 function Chips:chipText(chip)
-    local text = chip.active and (chip.text .. "  x") or chip.text
+    -- A condition in use opens its menu: "..." says so (it used to be an x, to remove).
+    local text = chip.active and (chip.text .. " ...") or chip.text
     if chip.count then text = text .. "  " .. tostring(chip.count) end
     return text
 end
