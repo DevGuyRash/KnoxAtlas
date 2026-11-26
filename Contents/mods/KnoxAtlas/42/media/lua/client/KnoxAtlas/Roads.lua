@@ -344,7 +344,10 @@ local function edgeCost(edge, opts)
         -- Two layers, kept apart: what the map was baked with (a place it cannot be read for
         -- is not a safe place), and the zombies the player has seen (opts.sighted, aged). They
         -- add as independent causes of danger: either one alone, or both.
-        local risk = 0 -- a layer not in use adds nothing
+        -- With the map's layer off, nothing says a place nobody saw is safe: sightings are
+        -- only ever recorded where zombies were, never "seen and empty". So unseen ground keeps
+        -- the unknown weight, and what was seen only adds to it.
+        local risk = opts.risk and 0 or UNKNOWN_RISK
         if opts.risk then
             if edge.risk == nil then
                 local steps, sum = math.max(1, math.floor(edge.length / 60)), 0
@@ -590,7 +593,10 @@ end
 -- its end a: only that part has to be driven (in the way dirs[i] says, or either way), the
 -- way in and out being found like any other part of the route. Without it the whole
 -- stretch between junctions is driven.
-function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals)
+-- `heading` (optional) is the way the start is being travelled, { dx, dy }: the start is then
+-- the nearest stretch, left only in that direction (a way in worked out again from the middle
+-- of a road never turns round there, as no route the planner makes does).
+function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals, heading)
     local out = {}
     opts, vias, dirs, intervals = opts or {}, vias or {}, dirs or {}, intervals or {}
     local from, to, states, stage, dir, s = nil, nil, nil, 1, 1, 0
@@ -617,6 +623,19 @@ function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals)
 
     local function begin()
         from = { x = x1, y = y1, hits = Roads.near(x1, y1) }
+        if heading and from.hits[1] then
+            -- The nearest stretch, in the direction travelled: 1 is from its first end to its last.
+            local hit = from.hits[1]
+            local e = hit.edge
+            local along = (e.b.x - e.a.x) * heading[1] + (e.b.y - e.a.y) * heading[2]
+            local dir = along >= 0 and 1 or 2
+            -- A stretch that bends: the direction along it at the start point.
+            local ax, ay = Roads.pointAlong(e.pts, e.cum, math.max(hit.at - 1, 0))
+            local bx, by = Roads.pointAlong(e.pts, e.cum, math.min(hit.at + 1, e.length))
+            local local_ = (bx - ax) * heading[1] + (by - ay) * heading[2]
+            if local_ ~= 0 then dir = local_ > 0 and 1 or 2 end
+            from.hits = { { edge = e, d = hit.d, x = hit.x, y = hit.y, at = hit.at, dir = dir } }
+        end
         to = { x = x2, y = y2, hits = Roads.near(x2, y2) }
         if #from.hits == 0 or #to.hits == 0 then out.why = "no road nearby" return true end
         -- states[i] = best way to be at each end of the last via, having driven it.

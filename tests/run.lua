@@ -4325,12 +4325,8 @@ do
 
     test("a trip is covered by its stops together; a stop beside no building is not known", function()
         scopeIndex()
-        local function at(x, y)
-            for _, b in ipairs(World.buildings) do if x >= b.x and x <= b.x2 and y >= b.y and y <= b.y2 then return b end end
-            return nil
-        end
         local stops = { { name = "Wardrobe stop", x = 2005, y = 5 }, { name = "Kitchen stop", x = 2065, y = 5 }, { name = "Nowhere", x = 3000, y = 3000 } }
-        local env = { buildingAt = at, stops = function() return stops end }
+        local env = { stops = function() return stops end }
         local rows, problem, total, job = Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)
         eq(problem, nil) eq(total, 2) eq(rows[1].title, "Wardrobe stop") eq(rows[1].here[1], "Hammer") eq(rows[2].title, "Kitchen stop") eq(rows[2].here[1], "Nails")
         eq(job.unknownStops, 1, "the stop on open ground is not known to supply anything")
@@ -4347,6 +4343,10 @@ do
         stops = { { name = "Far", x = 2030, y = 5 } }
         eq(select(2, Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)), "uncovered", "20 tiles away is not beside it")
         eq(select(2, Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, {})), "notrip", "no route")
+        -- A stop three tiles beside a small building, between where nine fixed points around it
+        -- would have looked (GPT's review): the nearest box within reach is found.
+        stops = { { name = "By the bedroom", x = 2013, y = 5 }, { name = "Kitchen stop", x = 2065, y = 5 } }
+        eq(#Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env), 2, "the building 3 tiles away is found")
     end)
 
     test("facets compose: either within one, all across, with counts and the unknown kept apart", function()
@@ -4711,6 +4711,61 @@ test("final review: pooling borrows only from outcomes seen across windows, not 
     for _, row in ipairs(Revisit.rows()) do if row.t == "group" and row.key == "g|sp|kitchen|2" then again = row.w end end
     eq(#again, 1) eq(again[1], 7)
     Revisit.reset()
+end)
+
+test("final review: a short part is not ticked off at its start or before it", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    eq(Route.choosePart(Roads.at(200, 100, 10), 190, 100, 193, 100, false), true)
+    Route.start() Route.calculate("test")
+    for _, x in ipairs({ 150, 180, 189 }) do now = now + 1000 px, py = x, 100 Trip.update(px, py, 0) end
+    eq(Route.plan.vias[1].passed, nil, "one tile before a three-tile part")
+    now = now + 1000 Trip.update(190, 100, 0) now = now + 1000 Trip.update(190, 100, 0)
+    eq(Route.plan.vias[1].passed, nil, "standing still at its start")
+    now = now + 1000 Trip.update(200, 100, 0)
+    eq(Route.plan.vias[1].passed, true, "past its end: driven")
+    Route.clear() Route.resetUndo()
+end)
+
+test("final review: with only sightings, a place nobody saw is not taken as safe", function()
+    town2()
+    -- Back St (y 0) is the short way from (100, 10) to (300, 10); the long way goes down to Main St.
+    local function quiet(sighted) return Roads.route(100, 10, 300, 10, { objective = "quiet", sighted = sighted }) end
+    -- Nothing seen anywhere: unseen ground carries the unknown weight everywhere, so the short way stays best,
+    -- and its cost is above its length (1 + 6 * 0.5 = 4 times), not the length as if it were known empty.
+    local plain = quiet(function() return nil end)
+    eq(plain.roads[1].street.name, "Back St") eq(plain.cost > plain.length * 3.9, true, "unseen is not free: about 4 times the length")
+    -- Zombies seen on Back St: it costs more than unseen ground (the long way, about 400 tiles at 4 times,
+    -- still costs more, so the route stays; seen danger only ever adds).
+    local seen = quiet(function(x, y) return y < 20 and x > 120 and x < 280 and 0.9 or nil end)
+    eq(seen.cost > plain.cost, true, "seen zombies make it dearer than unseen ground")
+end)
+
+test("final review: the way in worked out again does not turn round in the middle of the road", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    -- Part of Main St from x 150 to x 250, eastwards, then up A St (x 100) to the goal at (100, 10).
+    Route.goTo({ name = "Up A St", x = 100, y = 10 })
+    eq(Route.choosePart(Roads.at(200, 100, 10), 150, 100, 250, 100, false), true)
+    Route.calculate("test")
+    local whole = Route.legs[1].length
+    -- Legally: on east to the junction with B St (x 300), round by Back St and down A St: no turning at x 250.
+    Route.onApproach = function() end
+    eq(Route.recalculateApproach(Route.plan.stops[1]), true)
+    Route.onApproach = nil
+    local leg = Route.legs[1]
+    -- After the part ends at x 250 the way goes on east (x grows) before it can turn: it never
+    -- heads straight back west along Main St from x 250.
+    local reversed = false
+    for i = 2, #leg.pts / 2 - 1 do
+        local x0, x1, x2 = leg.pts[i * 2 - 3], leg.pts[i * 2 - 1], leg.pts[i * 2 + 1]
+        local y1 = leg.pts[i * 2]
+        if math.abs(y1 - 100) < 1 and math.abs(x1 - 250) < 1 and x0 < x1 and x2 < x1 then reversed = true end
+    end
+    eq(reversed, false, "no turn back at the part's end on Main St")
+    eq(leg.length >= whole - 1, true, "the way in is no shorter than the route the planner allows: " .. leg.length .. " vs " .. whole)
+    Route.clear() Route.resetUndo()
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

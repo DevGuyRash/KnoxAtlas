@@ -129,10 +129,13 @@ local function trackVias(leg, at, arriving, off, toStop)
             -- At arrival only an earlier sample counts: where the player stands now may be
             -- beside the road, having come another way.
             if not arriving and at > span[1] + 1 and at < span[2] and onRoute then leg.onVia = i end
-            if not arriving and onRoute and before and before <= span[1] + 1 and at >= span[2] - 4 and at - before <= STEP then leg.onVia = i end
+            -- Its end, for counting it driven: four tiles short of it on a long one, but never
+            -- before its start on a short one (a part of a few tiles would count from its start).
+            local endAt = math.max(span[2] - 4, span[1] + 1 + math.min(3, span[2] - span[1]))
+            if not arriving and onRoute and before and before <= span[1] + 1 and at >= endAt and at - before <= STEP then leg.onVia = i end
             -- The road's end has to lie clearly short of the stop (two tiles at least): a stop
             -- at the road's end, reached before it, leaves the rest of the road undriven.
-            local throughEnd = at >= span[2] - 4 or (arriving and onRoute and span[2] - at <= (toStop or 0) - 2 and (leg.prevAt or at) < at + 1)
+            local throughEnd = at >= math.max(span[2] - 4, span[1] + 1 + math.min(3, span[2] - span[1])) or (arriving and onRoute and span[2] - at <= (toStop or 0) - 2 and (leg.prevAt or at) < at + 1)
             if not v.passed and leg.onVia == i and throughEnd then
                 v.passed = true
                 Route.dirty = true

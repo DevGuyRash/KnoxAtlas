@@ -637,7 +637,6 @@ local SPECIAL = 0.25
 --              building there is not known to supply anything, and is said so.
 local MOST_PER_PART = 40
 local STOP_REACH = 6
-local PROBES = { 0, 0, STOP_REACH, 0, -STOP_REACH, 0, 0, STOP_REACH, 0, -STOP_REACH, STOP_REACH, STOP_REACH, -STOP_REACH, STOP_REACH, STOP_REACH, -STOP_REACH, -STOP_REACH, -STOP_REACH }
 
 function Search.togetherJob(job, tree, x, y, limit, env)
     local ctx = { now = env.now or 0, rooms = {} }
@@ -1120,14 +1119,6 @@ function Search.togetherJob(job, tree, x, y, limit, env)
     -- or beside. Every part must be supplied by some stop; a stop with no building there
     -- is not known to supply anything and is counted apart.
     local tstops, ti, covered, tunknown, supplies = nil, 1, {}, 0, {}
-    local function nearBuilding(px, py)
-        local at = env.buildingAt or World.at
-        for i = 1, #PROBES, 2 do
-            local b = at(px + PROBES[i], py + PROBES[i + 1])
-            if b then return b end
-        end
-        return nil
-    end
     local function trip()
         if not tstops then
             tstops = env.stops and env.stops() or {}
@@ -1148,18 +1139,26 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             return
         end
         ti = ti + 1
-        -- A stop made from a building says which; any other is looked for where it stands.
-        local b = stop.building and World.byId[stop.building] or nearBuilding(stop.x, stop.y)
+        -- A stop made from a building says which; any other takes the nearest building whose box
+        -- lies within reach of it (a grid lookup: small buildings beside it are not missed). A
+        -- linked basement counts as the house above, where its supplies are kept.
+        local b = stop.building and World.byId[stop.building]
+        if not b then
+            local near = World.near and World.near(stop.x, stop.y, STOP_REACH)
+            b = near and near[1] and near[1].b or nil
+        end
         if not b then tunknown = tunknown + 1 return end
+        local index = house(b.index)
+        b = World.buildings[index] or b
         local here = {}
         for k = 1, #parts do
-            if wheres[k][b.index] then
+            if wheres[k][index] then
                 here[#here + 1] = names[k]
                 covered[k] = true
             end
         end
         if #here > 0 then
-            local seen, newest = seenIn(b.index)
+            local seen, newest = seenIn(index)
             supplies[#supplies + 1] = { kind = "stop", title = stop.name, stop = stop, building = b, x = stop.x, y = stop.y, parts = names, here = here, seenParts = seen, newest = newest,
                 d = Util.dist(x, y, stop.x, stop.y) }
         end

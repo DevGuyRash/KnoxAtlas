@@ -663,7 +663,14 @@ end
 approachJob = function(input, opts, old, j, joinLength)
     local out = {}
     local jx, jy = old.pts[j * 2 - 1], old.pts[j * 2]
-    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, opts, {}, {}, {})
+    -- The way the leg was going at the join: the new way in leaves it in that direction, never
+    -- turning round in the middle of the road (both reviews found a reversal there).
+    local heading = nil
+    if j > 1 then
+        local hx, hy = jx - old.pts[j * 2 - 3], jy - old.pts[j * 2 - 2]
+        if hx ~= 0 or hy ~= 0 then heading = { hx, hy } end
+    end
+    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, opts, {}, {}, {}, heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then

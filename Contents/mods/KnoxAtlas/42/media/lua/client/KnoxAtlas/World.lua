@@ -29,7 +29,7 @@ local function levelOf(def)
 end
 function World.reset()
     World.ready, World.buildings, World.byRoom, World.rooms, World.frequency, World.count, World.byId = false, {}, {}, {}, {}, 0, {}
-    World.under, World.basements, World.shared = {}, 0, {}
+    World.under, World.basements, World.shared, World.cells = {}, 0, {}, {}
 end
 
 -- `list` behaves like a Java ArrayList of BuildingDef.
@@ -79,6 +79,16 @@ function World.builder(list)
                 World.byId[b.id] = b
             end
             World.buildings[b.index] = b
+            -- A coarse grid of the buildings by the cells their box touches, for "which buildings
+            -- are near this point" without walking all of them.
+            for cx = math.floor(x / World.CELL), math.floor(x2 / World.CELL) do
+                for cy = math.floor(y / World.CELL), math.floor(y2 / World.CELL) do
+                    local k = cx .. "," .. cy
+                    local cell = World.cells[k]
+                    if not cell then cell = {} World.cells[k] = cell end
+                    cell[#cell + 1] = b.index
+                end
+            end
             for name in pairs(rooms) do
                 World.frequency[name] = (World.frequency[name] or 0) + 1
                 local list2 = World.byRoom[name]
@@ -205,6 +215,29 @@ end
 function World.fromDef(def)
     if not def then return nil end
     return World.byId[World.idOf(def)]
+end
+
+-- The buildings whose box lies within `reach` tiles of (x, y), nearest box first.
+World.CELL = 100
+function World.near(x, y, reach)
+    local out, seen = {}, {}
+    for cx = math.floor((x - reach) / World.CELL), math.floor((x + reach) / World.CELL) do
+        for cy = math.floor((y - reach) / World.CELL), math.floor((y + reach) / World.CELL) do
+            for _, index in ipairs(World.cells[cx .. "," .. cy] or {}) do
+                if not seen[index] then
+                    seen[index] = true
+                    local b = World.buildings[index]
+                    -- Distance from the point to the box (0 inside it).
+                    local dx = math.max(b.x - x, 0, x - b.x2)
+                    local dy = math.max(b.y - y, 0, y - b.y2)
+                    local d = math.sqrt(dx * dx + dy * dy)
+                    if d <= reach then out[#out + 1] = { b = b, d = d } end
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, c) return a.d < c.d end)
+    return out
 end
 
 function World.at(x, y)
