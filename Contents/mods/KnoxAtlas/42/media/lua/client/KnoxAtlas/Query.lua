@@ -9,7 +9,8 @@
 --                       (an underscore stands for a space: cat:survival_gear)
 --   field<n  <=  >  >=  =                        compares a number
 --   field:?             has no known value      has:field       has a known value
---   ALL_OF(a, b) WITHIN building | container    places where every one can be found
+--   ALL_OF(a, b) WITHIN building | container | room | area[:tiles] | trip
+--                       where every one can be found (see Search.togetherJob for each)
 --
 -- Values that are not known are neither true nor false. A comparison with one is
 -- unknown, NOT of unknown is unknown, and only a definite yes is a match; the search
@@ -32,9 +33,27 @@ Query.FIELDS = {
     along = { number = true },
     -- The floor, where a place has one (0 the ground, below ground negative).
     floor = { number = true },
+    -- Where the evidence for a result comes from: seen by the player, in the loot tables
+    -- the game is running, listed by a source, saved by the player, drawn on the map.
+    -- "definition" is an item the game defines that has neither been seen nor is in any table.
+    evidence = { text = true, values = { seen = true, likely = true, listed = true, saved = true, map = true, definition = true } },
+    -- How long ago the player last saw one (day: within 24 hours, week: within 168, older).
+    fresh = { text = true, values = { day = true, week = true, older = true } },
+    -- Where a record has a state of its own: a recipe (free, learned, locked), a saved place
+    -- (shown, hidden), a setting (default, changed, world), a source (ok, off, stale, ...).
+    state = { text = true, values = { free = true, learned = true, locked = true, shown = true, hidden = true, default = true, changed = true, world = true,
+        ok = true, off = true, stale = true, older = true, quarantined = true, absent = true, error = true } },
+    -- The map's own named region (the game's "Region" zones), where the game gives one.
+    region = { text = true },
+    -- What a recipe makes and what it needs, by item name or ID.
+    makes = { text = true }, needs = { text = true },
 }
 
-local SCOPES = { building = true, container = true }
+-- Where ALL_OF looks for every part: one container, one room, one building, within a
+-- number of tiles (area, 100 unless written area:N), or among the stops of the route.
+Query.SCOPES = { building = true, container = true, room = true, area = true, trip = true }
+local SCOPES = Query.SCOPES
+Query.AREA_DEFAULT, Query.AREA_MAX = 100, 5000
 
 -- Tokens ---------------------------------------------------------------------------
 
@@ -228,12 +247,29 @@ function Query.parse(text)
             end
             local s = take()
             if not s then return fail("unfinished") end
-            if s.t ~= "word" or not SCOPES[string.lower(s.v)] then
-                if s.t == "word" then for scope in pairs(SCOPES) do if string.sub(scope, 1, #s.v) == string.lower(s.v) and at > #list then return fail("unfinished") end end end
-                return fail("value", "WITHIN " .. tostring(s.v))
+            local scope, radius = nil, nil
+            if s.t == "word" then
+                local lower = string.lower(s.v)
+                if SCOPES[lower] then
+                    scope = lower
+                    if lower == "area" then radius = Query.AREA_DEFAULT end
+                else
+                    local n = string.match(lower, "^area:(%d+%.?%d*)$")
+                    n = n and tonumber(n)
+                    if n then
+                        if n < 1 or n > Query.AREA_MAX then return fail("value", "WITHIN " .. s.v) end
+                        scope, radius = "area", n
+                    end
+                end
+                if not scope and at > #list then
+                    -- Still being typed.
+                    if string.sub("area:", 1, #lower) == lower then return fail("unfinished") end
+                    for known in pairs(SCOPES) do if string.sub(known, 1, #lower) == lower then return fail("unfinished") end end
+                end
             end
+            if not scope then return fail("value", "WITHIN " .. tostring(s.v)) end
             if #args < 2 then return fail("syntax", "ALL_OF") end
-            return { op = "allof", args = args, scope = string.lower(s.v) }
+            return { op = "allof", args = args, scope = scope, radius = radius }
         end
         take()
         if t.t == "quoted" then
@@ -384,7 +420,7 @@ local function show(node, parent)
     if op == "allof" then
         local args = {}
         for i, a in ipairs(node.args) do args[i] = show(a, "allof") end
-        return "ALL_OF(" .. table.concat(args, ", ") .. ") WITHIN " .. node.scope
+        return "ALL_OF(" .. table.concat(args, ", ") .. ") WITHIN " .. node.scope .. (node.scope == "area" and (":" .. numberText(node.radius or Query.AREA_DEFAULT)) or "")
     end
     local parts = {}
     for i, child in ipairs(node.list) do parts[i] = show(child, op) end
@@ -502,6 +538,52 @@ function Query.toggle(tree, field, value)
     return wrap(out)
 end
 
+-- Facets on a number (a floor): one value is field=n, several are either of them, written
+-- (field=0 | field=1). The values asked for by an either whose every branch is field=n, or
+-- by a single field=n, at the top or in a group.
+local function numberValues(node, field)
+    if node.op == "cmp" and node.field == field and node.cmp == "=" then return { node.value } end
+    if node.op == "or" then
+        local out = {}
+        for _, child in ipairs(node.list) do
+            if not (child.op == "cmp" and child.field == field and child.cmp == "=") then return nil end
+            out[#out + 1] = child.value
+        end
+        return #out > 0 and out or nil
+    end
+    return nil
+end
+
+function Query.hasNumber(tree, field, value)
+    for _, node in ipairs(top(tree)) do
+        local values = numberValues(node, field)
+        for _, v in ipairs(values or {}) do if v == value then return true end end
+    end
+    return false
+end
+
+-- Adds field=value, or takes it away where it is asked for; another value widens the
+-- condition already there (floor=0 becomes floor=0 | floor=1), as cat:a,b does for text.
+function Query.toggleNumber(tree, field, value)
+    local out, found, widened = {}, false, false
+    for _, node in ipairs(top(tree)) do
+        local values = numberValues(node, field)
+        if values then
+            local kept = {}
+            for _, v in ipairs(values) do if v == value then found = true else kept[#kept + 1] = v end end
+            if not found then kept[#kept + 1] = value widened = true end
+            if #kept == 1 then out[#out + 1] = { op = "cmp", field = field, cmp = "=", value = kept[1] }
+            elseif #kept > 1 then
+                local list = {}
+                for i, v in ipairs(kept) do list[i] = { op = "cmp", field = field, cmp = "=", value = v } end
+                out[#out + 1] = { op = "or", list = list }
+            end
+        else out[#out + 1] = node end
+    end
+    if not found and not widened then out[#out + 1] = { op = "cmp", field = field, cmp = "=", value = value } end
+    return wrap(out)
+end
+
 -- The filter conditions at the top, for showing as chips: { node, text }.
 function Query.filters(tree)
     local out = {}
@@ -616,11 +698,12 @@ function Query.groupPrevious(tree, index)
     return wrap(list)
 end
 
--- The top conditions, each to be found in one building or one container: ALL_OF.
-function Query.allOf(tree, scope)
+-- The top conditions, each to be found in one container, room, building, within `radius`
+-- tiles (area) or along the route (trip): ALL_OF.
+function Query.allOf(tree, scope, radius)
     local list = listOf(tree)
-    if #list < 2 then return nil end
-    return { op = "allof", args = list, scope = scope }
+    if #list < 2 or not SCOPES[scope] then return nil end
+    return { op = "allof", args = list, scope = scope, radius = scope == "area" and (radius or Query.AREA_DEFAULT) or nil }
 end
 
 -- ALL_OF back to plain conditions.
@@ -728,6 +811,13 @@ local function fuzzy(text, w, memo)
     return best and 8 + best or nil
 end
 
+-- A number as a person reads it in a reason: whole, or to two places.
+local function shownNumber(n)
+    if n == math.floor(n) then return string.format("%d", n) end
+    return (string.gsub(string.gsub(string.format("%.2f", n), "0+$", ""), "%.$", ""))
+end
+Query.shownNumber = shownNumber
+
 -- Thrown when a pattern is too slow to try on everything.
 Query.SLOW = "query:slow"
 
@@ -763,44 +853,54 @@ function Query.eval(tree, record, memo)
     local op = tree.op
     if op == "text" then
         local s = wordScore(record.text, tree.word)
-        if s then return true, s, nil end
+        if s then return true, s, "name=" .. tree.word end
         for _, id in ipairs(record.ids or {}) do
             s = wordScore(id, tree.word)
-            if s then return true, s + 3, "id" end
+            if s then return true, s + 3, "id=" .. id end
+        end
+        -- Another name the game gives it (an item tag): "|a|b|" or any one of them.
+        if record.alias then
+            for a in string.gmatch(record.alias, "[^|]+") do
+                s = wordScore(a, tree.word)
+                if s then return true, s + 3.5, "alias=" .. a end
+            end
         end
         -- Other text that belongs to it (a note), with the word for why.
         for _, more in ipairs(record.more or {}) do
             s = wordScore(more[1], tree.word)
-            if s then return true, s + 4, more[2] end
+            if s then return true, s + 4, more[2] .. "=" .. tree.word end
         end
         if memo and not tree.quoted then
             s = fuzzy(record.text, tree.word, memo)
-            if s then return true, s, "typo" end
+            if s then return true, s, "typo=" .. tree.word end
         end
         return false
     end
     if op == "regex" then
         local hit = tree.regex:matches(record.text)
         if hit == nil then error(Query.SLOW, 0) end
-        if hit then return true, 2, "pattern" end
+        if hit then return true, 2, "pattern=" .. tree.source end
         return false
     end
     if op == "has" or op == "cmp" or op == "unknown" or op == "known" then
         local value = record.field(tree.field)
         if value == false then return NA end
-        if op == "unknown" then return value == nil, nil, value == nil and (tree.field .. " unknown") or nil end
-        if op == "known" then return value ~= nil, nil end
+        if op == "unknown" then return value == nil, nil, value == nil and ("unknown=" .. tree.field) or nil end
+        if op == "known" then return value ~= nil, nil, value ~= nil and ("known=" .. tree.field) or nil end
         if value == nil then return nil end
         if op == "cmp" then
             if type(value) ~= "number" then return nil end
             local c, v = tree.cmp, tree.value
             local ok = (c == "<" and value < v) or (c == "<=" and value <= v) or (c == ">" and value > v) or (c == ">=" and value >= v) or (c == "=" and value == v)
-            return ok, nil, ok and tree.field or nil
+            return ok, nil, ok and (tree.field .. "=" .. shownNumber(value)) or nil
         end
         local list = type(value) == "table" and value or { value }
         for _, want in ipairs(tree.values) do
             for _, have in ipairs(list) do
-                if type(have) == "string" and string.find(have, want, 1, true) then return true, nil, tree.field end
+                if type(have) == "string" and string.find(have, want, 1, true) then
+                    -- What the record holds, unless that is too long to say.
+                    return true, nil, tree.field .. "=" .. (#have <= 40 and have or want)
+                end
             end
         end
         return false
@@ -808,7 +908,8 @@ function Query.eval(tree, record, memo)
     if op == "not" then
         local v = Query.eval(tree.node, record, memo)
         if v == nil or v == NA then return v end
-        return not v, nil
+        -- Held because the thing left out is not there.
+        return not v, nil, (not v) and ("not=" .. show(tree.node, "not")) or nil
     end
     if op == "and" then
         local total, reasons, unknown, na = nil, nil, false, false
