@@ -485,7 +485,9 @@ function SearchBox:prerender()
     -- Between the native legend and symbol panels, whatever their size.
     local left = self.map.keyUI and self.map.keyUI:isVisible() and self.map.keyUI:getRight() or 0
     local right = self.map.symbolsUI and self.map.symbolsUI:isVisible() and self.map.symbolsUI.x or self.map.width
-    local active = self:isTyping() or self.lastText ~= ""
+    -- Wide while typing, while there is a search, and while its panel is in use (a click
+    -- on + Filter takes focus from the field; the box must not move under the pointer).
+    local active = self:isTyping() or self.lastText ~= "" or (self.panel:isVisible() and (self.panel:isMouseOver() or (self.menuOpen and Menus.isOpen()))) or false
     local w = math.min(active and 460 or 260, right - left - 24)
     self:setWidth(w)
     self:setX(math.floor((left + right - w) / 2))
