@@ -2033,5 +2033,15 @@ test("revisit pairs survive many windows past the most kept and read back", func
     Revisit.reset()
 end)
 
+test("revisit pairs at the real limit: more than three times over, all kept pairs are saved and eviction keeps going", function()
+    Revisit.reset()
+    for k = 0, 6499 do Revisit.observe("g|sp|k|1", "b" .. (k % 50), math.floor(k / 50) * 24, true) end
+    eq(Revisit.seenCount <= Revisit.MOST_SEEN + 50, true, "bounded")
+    local seen = 0
+    for _, r in ipairs(Revisit.rows()) do if r.t == "seen" then seen = seen + 1 end end
+    eq(seen, Revisit.seenCount, "every kept pair is written")
+    Revisit.reset()
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
