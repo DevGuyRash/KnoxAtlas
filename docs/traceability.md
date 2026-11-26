@@ -59,7 +59,7 @@ Totals: 28 met, 81 partly, 0 not built, 1 blocked, 4 changed, of 114.
 | NAV-06 | Multiple stops | met | Locks, order rules, optional stops, skip, way back, resume; unit tests; checked in the game (single player, lab). |
 | NAV-07 | Drag and equivalent reorder | partly | Drag and menu reorder with undo; keyboard and controller reorder not checked. |
 | NAV-08 | Order optimization | met | Best order is a labelled heuristic (nearest first, then 2-opt), worked out in steps and previewed before anything changes; dropped if the route changed meanwhile; unit tests; checked in the game (single player, lab) (100 stops: 126 steps, none over 1 ms, 14.6 km to 2.7 km). Not claimed optimal. |
-| NAV-09 | Approach and floor handling | partly | Approach points for vehicles; floors kept on stops; a stop on another floor is reached only on that floor (unit tests); not checked on stairs in the game. |
+| NAV-09 | Approach and floor handling | partly | Approach points for vehicles; floors kept on stops; a stop whose floor is known (ground floor included) is reached only on it, one whose floor is not known on any (unit tests); the floor menu checked in the game; not walked up stairs in the game. |
 | NAV-10 | Navigation surfaces | partly | Route on the full map and minimap; checked in the game (single player, lab). |
 | NAV-11 | Vehicle-relative guidance | partly | Maneuvers, follow/browse, zoom with speed; no heading-up (the map has no rotation for mods); not checked in a real drive this session. |
 | NAV-12 | Reroute control | partly | Reroute after leaving the route for a while, not every frame; unit tests. |

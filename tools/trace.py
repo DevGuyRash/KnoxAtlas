@@ -72,7 +72,7 @@ S = {
     "NAV-06": ("met", "Locks, order rules, optional stops, skip, way back, resume; " + UT + "; " + LAB + "."),
     "NAV-07": ("partly", "Drag and menu reorder with undo; keyboard and controller reorder not checked."),
     "NAV-08": ("met", "Best order is a labelled heuristic (nearest first, then 2-opt), worked out in steps and previewed before anything changes; dropped if the route changed meanwhile; " + UT + "; " + LAB + " (100 stops: 126 steps, none over 1 ms, 14.6 km to 2.7 km). Not claimed optimal."),
-    "NAV-09": ("partly", "Approach points for vehicles; floors kept on stops; a stop on another floor is reached only on that floor (" + UT + "); not checked on stairs in the game."),
+    "NAV-09": ("partly", "Approach points for vehicles; floors kept on stops; a stop whose floor is known (ground floor included) is reached only on it, one whose floor is not known on any (" + UT + "); the floor menu checked in the game; not walked up stairs in the game."),
     "NAV-10": ("partly", "Route on the full map and minimap; " + LAB + "."),
     "NAV-11": ("partly", "Maneuvers, follow/browse, zoom with speed; no heading-up (the map has no rotation for mods); not checked in a real drive this session."),
     "NAV-12": ("partly", "Reroute after leaving the route for a while, not every frame; " + UT + "."),
