@@ -3929,5 +3929,14 @@ do
     end)
 end
 
+test("lab find: a whole item ID matches only that item; part of one matches every ID it is in", function()
+    local function rec(ids) return { text = "x", field = function(name) if name == "id" then return ids end return nil end } end
+    local whole, part = Query.parse("id:base.saw"), Query.parse("id:saw")
+    eq((Query.eval(whole, rec({ "base.saw" }))), true)
+    eq((Query.eval(whole, rec({ "base.saw_flint" }))), false, "not the flint saw")
+    eq((Query.eval(whole, rec({ "base.sawflylarva" }))), false, "nor a caterpillar")
+    eq((Query.eval(part, rec({ "base.saw_flint" }))), true) eq((Query.eval(part, rec({ "base.sawflylarva" }))), true)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

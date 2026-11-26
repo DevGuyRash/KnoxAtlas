@@ -22,7 +22,7 @@ local Query = {}
 -- Fields, what kind of value they hold, and their unit where there is one.
 Query.FIELDS = {
     kind = { text = true },
-    name = { text = true }, cat = { text = true }, mod = { text = true }, id = { text = true }, tag = { text = true }, folder = { text = true },
+    name = { text = true }, cat = { text = true }, mod = { text = true }, id = { text = true, wholeId = true }, tag = { text = true }, folder = { text = true },
     source = { text = true },
     -- Worked out for the values asked about, so "has:in" or "in:?" would mean nothing.
     ["in"] = { text = true, relation = true },
@@ -895,9 +895,13 @@ function Query.eval(tree, record, memo)
             return ok, nil, ok and (tree.field .. "=" .. shownNumber(value)) or nil
         end
         local list = type(value) == "table" and value or { value }
+        -- A whole item ID (module.name, as base.saw) names one item and matches only it;
+        -- part of one (saw) matches every ID it is part of.
+        local whole = Query.FIELDS[tree.field] and Query.FIELDS[tree.field].wholeId
         for _, want in ipairs(tree.values) do
+            local exact = whole and string.find(want, ".", 1, true) ~= nil
             for _, have in ipairs(list) do
-                if type(have) == "string" and string.find(have, want, 1, true) then
+                if type(have) == "string" and ((exact and have == want) or (not exact and string.find(have, want, 1, true))) then
                     -- What the record holds, unless that is too long to say.
                     return true, nil, tree.field .. "=" .. (#have <= 40 and have or want)
                 end
