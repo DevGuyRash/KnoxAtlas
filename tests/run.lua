@@ -2620,5 +2620,69 @@ test("noticed, second review: restoring a draft loses none, undo and redo move i
     Route.clear() Route.drafts = {}
 end)
 
+test("noticed, third review: restores undone one after another; dashes kept to a budget for the view on show, off-screen lines not counted, none past the end", function()
+    town2() px, py = 0, 100
+    Route.clear() Route.drafts = {} Route.resetUndo()
+    for k = 1, 6 do Route.goTo({ name = "P" .. k, x = k * 10, y = 100 }) end
+    local function names()
+        local out = {}
+        for i, d in ipairs(Route.drafts) do out[i] = d.stops[1].name end
+        return table.concat(out, ",")
+    end
+    local function restore(name) for i, d in ipairs(Route.drafts) do if d.stops[1].name == name then return Route.restoreDraft(i) end end end
+    restore("P5") restore("P4")
+    eq(Route.plan.stops[1].name, "P4") eq(names(), "P5,P6,P3,P2,P1")
+    Route.undoLast() Route.undoLast()
+    eq(Route.plan.stops[1].name, "P6") eq(names(), "P5,P4,P3,P2,P1", "as before both restores")
+    Route.redoLast()
+    eq(Route.plan.stops[1].name, "P5") eq(names(), "P6,P4,P3,P2,P1")
+    Route.clear() Route.drafts = {} Route.resetUndo()
+    -- The map layer's route drawing, on a panel that records what reaches the game.
+    local MapLayer = require "KnoxAtlas/ui/MapLayer"
+    local Game = require "KnoxAtlas/Game"
+    local savedPos, savedLegs, savedClock = Game.position, Route.legs, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    getTimestampMs = function() return 5000 end
+    local function panel(w, h)
+        local calls = {}
+        local jo = { DrawLine = function(_, _, x1, y1, x2, y2) calls[#calls + 1] = { x1, y1, x2, y2 } end, DrawTextureScaledColor = function() end }
+        return { width = w, height = h, javaObject = jo }, calls
+    end
+    local function to(x, y) return x, y end
+    local function straight(x1, y1, x2, y2) return { direct = true, pts = { x1, y1, x2, y2 }, stop = { x = x2, y = y2 } } end
+    -- A hundred 500-pixel dashed lines in view: about DASHES dashes on the first frame, not 3,600.
+    local legs = {}
+    for k = 1, 100 do legs[k] = straight(10, k * 7, 510, k * 7) end
+    Route.legs = legs
+    local map, calls = panel(1600, 900)
+    MapLayer.drawRoute(map, to, 1, false, nil)
+    eq(#calls <= 600 + 100, true, "bounded on the first frame: " .. #calls)
+    -- One 140-pixel line: 11 dashes 14 apart, with or without lines passing outside.
+    Route.legs = { straight(100, 100, 240, 100) }
+    map, calls = panel(400, 400)
+    MapLayer.drawRoute(map, to, 1, false, nil)
+    eq(#calls, 11)
+    local many = { straight(100, 100, 240, 100) }
+    for k = 1, 100 do many[#many + 1] = straight(-500, -10 * k, -100, -10 * k) end
+    Route.legs = many
+    map, calls = panel(400, 400)
+    MapLayer.drawRoute(map, to, 1, false, nil)
+    eq(#calls, 11, "lines off the panel do not thin the dashes on it")
+    -- No dash goes past the end of its line.
+    Route.legs = { straight(50, 200, 1436, 200) }
+    map, calls = panel(1700, 400)
+    MapLayer.drawRoute(map, to, 1, false, nil)
+    local furthest = 0
+    for _, c in ipairs(calls) do furthest = math.max(furthest, c[1], c[3]) end
+    eq(furthest <= 1436, true, "ends at " .. furthest)
+    -- The same view again draws the same calls from what was kept.
+    map, calls = panel(1700, 400)
+    MapLayer.drawRoute(map, to, 1, false, "view")
+    local first = #calls
+    MapLayer.drawRoute(map, to, 1, false, "view")
+    eq(#calls, first * 2, "replayed: the same calls a second time")
+    Game.position, Route.legs, getTimestampMs = savedPos, savedLegs, savedClock
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

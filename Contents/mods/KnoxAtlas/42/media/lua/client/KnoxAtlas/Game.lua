@@ -272,7 +272,8 @@ local function loader()
             Vehicles.fuel = prefs.fuel or {}
             Route.objective, Route.avoidHighways = prefs.objective or "fast", prefs.avoidHighways or false
             Options.hud = prefs.hud
-            Route.plan, Route.undo, Route.dirty = nil, {}, false
+            Route.plan, Route.dirty = nil, false
+            Route.resetUndo()
             -- Recent plans are a file of their own (Game.KEPT); a save from before that has
             -- them in prefs, each checked like a saved route.
             if #Route.drafts == 0 and type(prefs.drafts) == "table" then
@@ -546,7 +547,7 @@ function Game.startOver()
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
     Watch.reset()
     Route.clear()
-    Route.undo = {}
+    Route.resetUndo()
     Game.load()
     return true
 end
