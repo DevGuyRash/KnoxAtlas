@@ -188,9 +188,9 @@ local function loader()
 end
 
 -- Something the player needs to know about, above their head.
-function Game.tell(key)
+function Game.tell(key, ...)
     local player = Game.player()
-    if player then HaloTextHelper.addBadText(player, getText("UI_KnoxAtlas_" .. key)) end
+    if player then HaloTextHelper.addBadText(player, getText("UI_KnoxAtlas_" .. key, ...)) end
 end
 
 function Game.load(done)

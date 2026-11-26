@@ -21,6 +21,7 @@ local Watch = require "KnoxAtlas/Watch"
 local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
 local Log = require "KnoxAtlas/Log"
+local Picked = require "KnoxAtlas/Picked"
 local Actions = {}
 local t = Theme.t
 
