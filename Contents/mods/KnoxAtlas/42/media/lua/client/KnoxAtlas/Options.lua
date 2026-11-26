@@ -123,10 +123,24 @@ end
 function Options.toggle(id) return Options.set(id, not Options.get(id), Options.source(id) == "world" and "world" or nil) end
 
 -- Back to the default, here and on the page.
+-- A value kept for this world goes back to the default for this world only.
 function Options.reset(id)
     local s = Options.byId[id]
     if not s then return false end
-    return Options.set(id, s.default)
+    return Options.set(id, s.default, Options.source(id) == "world" and "world" or nil)
+end
+
+-- This world follows the shared value again.
+function Options.unsetWorld(id)
+    local before = Options.world[id]
+    if before == nil then return true end
+    Options.world[id] = nil
+    if not Options.saveWorld() then
+        Options.world[id] = before
+        return false
+    end
+    Options.changed(id)
+    return true
 end
 
 function Options.resetAll()
@@ -165,7 +179,10 @@ end
 -- Things that follow a setting the moment it changes.
 Options.watchers = {}
 function Options.changed(id)
-    for _, fn in ipairs(Options.watchers) do pcall(fn, id) end
+    for _, fn in ipairs(Options.watchers) do
+        local ok, problem = pcall(fn, id)
+        if not ok then require("KnoxAtlas/Log").error("options", { what = "follow a setting", id = id, problem = tostring(problem) }) end
+    end
 end
 
 -- What a value looks like in a menu or a result.
