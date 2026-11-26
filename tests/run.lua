@@ -1229,7 +1229,7 @@ test("searching by ID, module, unknown values and with counts per filter", funct
     eq(total, 3) eq(job.facets.kind.item, 3) eq(job.facets.cat.Tool, 3)
     rows, _, total, job = Search.run("age<5", 0, 0, 20, { now = 10 }) eq(total, 0) eq(job.unknown, 4, "four kinds of item, none seen, so none known")
     Memory.observe({ key = "k", x = 3, y = 3, z = 0, type = "crate", items = { ["Base.Nails"] = 2 }, count = 2, at = 8 }, true)
-    rows, _, total = Search.run("age<5", 0, 0, 20, { now = 10 }) eq(rows[1].title, "Nails") eq(rows[1].why[1], "age")
+    rows, _, total = Search.run("age<5", 0, 0, 20, { now = 10 }) eq(rows[1].title, "Nails") eq(rows[1].why[1], "age=2", "seen at hour 8, now hour 10")
     eq(titles("kind:item hammer")[1], "Hammer") eq(#titles("kind:street main"), 1) eq(#titles("-kind:item hammer"), 0)
     eq(titles("claw | /^sledge/")[1], "Claw Hammer")
 end)
@@ -1356,7 +1356,7 @@ test("saved places keep notes, tags, folders and floors, and are found by them",
     Places.load() local q = Places.list[1]
     eq(q.note, "Generator in the shed") eq(q.folder, "Homes") eq(q.z, 1) eq(#q.tags, 2)
     eq(titles("tag:food")[1], "Main base") eq(titles("folder:homes")[1], "Main base") eq(titles("generator")[1], "Main base")
-    eq(Search.run("generator", 0, 0, 5)[1].why[1], "note")
+    eq(Search.run("generator", 0, 0, 5)[1].why[1], "note=generator")
     Places.setFolderShown("Homes", false) eq(Places.shown(q), false) Places.load() eq(Places.shown(Places.list[1]), false, "remembered")
     Places.setFolderShown("Homes", true) Places.change(Places.list[1], "hidden", true) eq(Places.shown(Places.list[1]), false)
     Places.setFolderShown("Homes", false) Places.change(Places.list[1], "folder", nil)
@@ -1447,7 +1447,7 @@ test("settings are found by their names and the words that explain them", functi
     index()
     local env = { settings = { { id = "voice", name = "Chime before turns", tip = "A short sound when a turn is coming up." }, { id = "arrive", name = "Arrival distance", tip = "How close counts as arriving." } } }
     local rows = Search.run("chime", 0, 0, 10, env) eq(rows[1].kind, "setting") eq(rows[1].setting, "voice")
-    rows = Search.run("sound", 0, 0, 10, env) eq(rows[1].setting, "voice") eq(rows[1].why[1], "explanation")
+    rows = Search.run("sound", 0, 0, 10, env) eq(rows[1].setting, "voice") eq(rows[1].why[1], "explanation=sound")
     eq(#Search.run("kind:setting", 0, 0, 10, env), 2)
 end)
 
@@ -2828,6 +2828,366 @@ test("noticed, last delta: legs off the panel are not even looked at; an either 
     eq(asked, 0, "nothing worked out for a leg out of sight")
     Game.position, Route.legs, getTimestampMs, Game.known = sp, sl, sc, sk
 end)
+
+-- Search: scopes, facets, aliases, explanations, recipes -----------------------------------------
+-- Every expected value below is worked out by hand from the requirement or from the loot
+-- roll (a weight of w in 100 is a chance of w/100 per roll) and the rooms given.
+do
+    local function tagged(name, full, category, ...)
+        local tags = {}
+        for _, tag in ipairs({ ... }) do tags[#tags + 1] = setmetatable({}, { __tostring = function() return tag end }) end
+        local script = item(name, full, category)
+        script.getTags = function() return { toArray = function() return tags end } end
+        return script
+    end
+    -- Six buildings of 10 x 10 tiles, by the corner:
+    --   1 (0,0)    kitchen + bedroom      2 (1000,0) kitchen      3 (40,0) bedroom
+    --   4 (5000,0) toolstore              5 (2000,0) bedroom      6 (2060,0) kitchen
+    -- Tables: kitchen counter 40% nails; bedroom wardrobe 20% hammer; toolstore shelves 50% each.
+    local function scopeIndex()
+        local step = Items.builder(list({ tagged("Hammer", "Base.Hammer", "Tool", "base:ball_peen_hammer"), tagged("Nails", "Base.Nails", "Material"),
+            tagged("Hand Saw", "Base.Saw", "Tool", "base:saw", "base:sharp_blade") }))
+        while not step() do end
+        step = World.builder(list({ building(0, 0, "kitchen", "bedroom"), building(1000, 0, "kitchen"), building(40, 0, "bedroom"), building(5000, 0, "toolstore"),
+            building(2000, 0, "bedroom"), building(2060, 0, "kitchen") }))
+        while not step() do end
+        build({ suburbs = { kitchen = { counter = { rolls = 1, items = { "Nails", 40 } } }, bedroom = { wardrobe = { rolls = 1, items = { "Hammer", 20 } } },
+            toolstore = { shelves = { rolls = 1, items = { "Nails", 50, "Hammer", 50 } } } } })
+        Memory.reset() Places.list, Places.routes = {}, {}
+        World.zonesAt = nil
+    end
+    local function xsOf(text, env)
+        local rows = Search.run(text, 0, 0, 20, env or {})
+        local out = {}
+        for _, r in ipairs(rows) do out[#out + 1] = r.building and r.building.x or -1 end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
+    local function names(text, env)
+        local out = {}
+        for _, r in ipairs((Search.run(text, 0, 0, 20, env or { now = 10 }))) do out[#out + 1] = r.title end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
+
+    test("scopes parse, print and round-trip; a wrong one is refused", function()
+        for _, text in ipairs({ "ALL_OF(a, b) WITHIN room", "ALL_OF(a, b) WITHIN trip", "ALL_OF(a, b) WITHIN area:150", "ALL_OF(a, b) WITHIN area:2.5", "ALL_OF(a, b) WITHIN container" }) do
+            local tree = assert(Query.parse(text), text)
+            eq(Query.print(tree), text) assert(same(Query.parse(Query.print(tree)), tree), text)
+        end
+        eq(Query.print(Query.parse("ALL_OF(a, b) WITHIN area")), "ALL_OF(a, b) WITHIN area:100", "area alone is 100 tiles")
+        eq(Query.parse("ALL_OF(a, b) WITHIN AREA:150").radius, 150)
+        local cases = { ["ALL_OF(a, b) WITHIN area:0"] = "value", ["ALL_OF(a, b) WITHIN area:5001"] = "value", ["ALL_OF(a, b) WITHIN street"] = "value", ["ALL_OF(a, b) WITHIN ar"] = "unfinished",
+            ["ALL_OF(a, b) WITHIN area:"] = "unfinished", ["ALL_OF(a, b) WITHIN area:x"] = "value", ["ALL_OF(a, b) WITHIN tr"] = "unfinished", ["ALL_OF(a, b) WITHIN roomy"] = "value" }
+        for text, want in pairs(cases) do
+            local tree, problem = Query.parse(text)
+            eq(tree, nil, text) eq(problem, want, text)
+        end
+        eq(Query.print(Query.allOf(Query.parse("a b"), "area", 250)), "ALL_OF(a, b) WITHIN area:250")
+        eq(Query.print(Query.allOf(Query.parse("a b"), "trip", 250)), "ALL_OF(a, b) WITHIN trip", "only an area has a size")
+        eq(Query.allOf(Query.parse("a b"), "town"), nil)
+    end)
+
+    test("room, building, area and trip are different questions about the same parts", function()
+        scopeIndex()
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN building"), "0,5000", "buildings whose rooms between them could hold both: 1 (kitchen and bedroom) and 4")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN room"), "5000", "one room: only the hardware store rolls both in the same room")
+        local rows = Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {})
+        near(rows[1].chance, 0.5 * 0.5, 1e-9, "50% nails times 50% hammer in one shelf list") eq(rows[1].room, "toolstore") eq(rows[1].kind, "room")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN area:50"), "0,5000", "buildings 5 and 6 are 60 tiles apart")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN area:59"), "0,5000")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN area:60"), "0,2060,5000", "exactly 60 apart is within 60")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN area:100"), "0,2060,5000", "kitchen 6 with the wardrobe of 5 next door; building 3 has no nails")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN area"), "0,2060,5000")
+        rows = Search.run("ALL_OF(nails, hammer) WITHIN area:100", 0, 0, 20, {})
+        for _, r in ipairs(rows) do
+            if r.building.x == 2060 then near(r.chance, 0.4 * 0.2, 1e-9) near(r.apart, 60, 1e-9) eq(r.radius, 100) end
+            if r.building.x == 0 then near(r.apart, 0, 1e-9, "both in the same building: none apart") end
+        end
+        -- Part of the area is not discovered: what could supply from there is left out, and counted.
+        local rows2, _, _, job = Search.run("ALL_OF(nails, hammer) WITHIN area:100", 0, 0, 20, { knownBuilding = function(b) return b.x ~= 2000 end })
+        eq(#rows2, 2, "without building 5 nothing near 6 holds a hammer") eq(job.hidden, 1)
+    end)
+
+    test("seen containers count in rooms, buildings and areas; one with no room is not known", function()
+        scopeIndex()
+        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", building = World.buildings[1].id, room = "kitchen", items = { ["Base.Nails"] = 1, ["Base.Hammer"] = 1 }, count = 2, at = 8 }, true)
+        Memory.observe({ key = "c2", x = 43, y = 3, z = 0, type = "crate", building = World.buildings[3].id, items = { ["Base.Nails"] = 1 }, count = 1, at = 6 }, true)
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN building"), "0,40,5000", "nails seen in 3, where a wardrobe could hold a hammer")
+        local rows, _, _, job = Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20, {})
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN room"), "0,5000", "the kitchen of 1 holds both; 3's crate has no room recorded")
+        eq(job.unknown, 1, "and that one is counted, not called a miss")
+        local seen
+        for _, r in ipairs(rows) do if r.building.x == 0 then seen = r end end
+        eq(seen.seenHere, true) near(seen.chance, 1, 1e-9) eq(seen.evidence[1], "seen") eq(seen.newest, 8)
+        rows = Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 20, {})
+        for _, r in ipairs(rows) do
+            if r.building.x == 0 then eq(r.seenParts, 2) eq(#r.evidence, 1) eq(r.evidence[1], "seen") end
+            if r.building.x == 40 then eq(r.seenParts, 1) eq(r.evidence[1], "seen") eq(r.evidence[2], "likely", "one seen, the other from a table") eq(r.newest, 6) end
+            if r.building.x == 5000 then eq(r.seenParts, 0) eq(r.evidence[1], "likely") end
+        end
+    end)
+
+    test("a trip is covered by its stops together; a stop beside no building is not known", function()
+        scopeIndex()
+        local function at(x, y)
+            for _, b in ipairs(World.buildings) do if x >= b.x and x <= b.x2 and y >= b.y and y <= b.y2 then return b end end
+            return nil
+        end
+        local stops = { { name = "Wardrobe stop", x = 2005, y = 5 }, { name = "Kitchen stop", x = 2065, y = 5 }, { name = "Nowhere", x = 3000, y = 3000 } }
+        local env = { buildingAt = at, stops = function() return stops end }
+        local rows, problem, total, job = Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)
+        eq(problem, nil) eq(total, 2) eq(rows[1].title, "Wardrobe stop") eq(rows[1].here[1], "Hammer") eq(rows[2].title, "Kitchen stop") eq(rows[2].here[1], "Nails")
+        eq(job.unknownStops, 1, "the stop on open ground is not known to supply anything")
+        eq(rows[1].kind, "stop") eq(rows[1].evidence[1], "likely")
+        eq(xsOf("ALL_OF(nails, hammer) WITHIN building"), "0,5000", "neither of these stops is a building that holds both")
+        stops = { { name = "Wardrobe stop", x = 2005, y = 5 }, { name = "Nowhere", x = 3000, y = 3000 } }
+        rows, problem, _, job = Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)
+        eq(problem, "uncovered") eq(job.detail, "Nails") eq(#rows, 0) eq(job.unknownStops, 1)
+        stops = { { name = "Beside it", x = 2014, y = 5 } }
+        rows = Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)
+        eq(select(2, Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)), "uncovered", "a stop 4 tiles from the wardrobe's building supplies the hammer only")
+        stops = { { name = "Made from it", x = 2030, y = 5, building = World.buildings[5].id }, { name = "Kitchen stop", x = 2065, y = 5 } }
+        eq(#Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env), 2, "a stop made from a building knows it, wherever its point is")
+        stops = { { name = "Far", x = 2030, y = 5 } }
+        eq(select(2, Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, env)), "uncovered", "20 tiles away is not beside it")
+        eq(select(2, Search.run("ALL_OF(nails, hammer) WITHIN trip", 0, 0, 20, {})), "notrip", "no route")
+    end)
+
+    test("facets compose: either within one, all across, with counts and the unknown kept apart", function()
+        scopeIndex()
+        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", items = { ["Base.Nails"] = 2 }, count = 2, at = 8 }, true)
+        eq(names("kind:item evidence:seen"), "Nails")
+        eq(names("kind:item evidence:likely"), "Hammer,Nails")
+        eq(names("kind:item evidence:definition"), "Hand Saw", "defined, never seen, in no table")
+        eq(names("kind:item evidence:seen,definition"), "Hand Saw,Nails", "two values of one facet: either")
+        eq(names("kind:item evidence:likely cat:tool"), "Hammer", "two facets: both")
+        eq(names("kind:item fresh:day"), "Nails") eq(names("kind:item fresh:week"), "") eq(names("kind:item fresh:older"), "")
+        eq(names("kind:item fresh:?"), "Hammer,Hand Saw", "never seen is not known; asked for as such")
+        eq(names("kind:item -fresh:day"), "", "and not young does not take the unknown for old")
+        local _, _, _, job = Search.run("kind:item", 0, 0, 20, { now = 10 })
+        eq(job.facets.evidence.likely, 2) eq(job.facets.evidence.seen, 1) eq(job.facets.evidence.definition, 1, "an item with several values counts under each")
+        eq(job.facets.fresh.day, 1) eq(job.none.fresh, 2, "the two never seen are counted apart") eq(job.facets.floor[0], nil) eq(job.none.floor, nil, "an item has no floor to be missing")
+        eq(Query.print(Query.toggle(Query.parse("kind:item"), "evidence", "seen")), "kind:item evidence:seen")
+        eq(Query.print(Query.toggle(Query.parse("evidence:seen"), "evidence", "likely")), "evidence:seen,likely", "clicked as typed")
+        eq(select(2, Query.parse("evidence:bogus")), "value") eq(select(2, Query.parse("fresh:da")), "unfinished")
+    end)
+
+    test("state, floor and region are facets where a record has them", function()
+        scopeIndex()
+        local function zone(kind, name) return { getType = function() return kind end, getName = function() return name end } end
+        World.zonesAt = function(x) return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
+        Places.list = { { name = "Shown", x = 1, y = 1, z = 2, id = 1 }, { name = "Hid", x = 2, y = 2, z = 0, hidden = true, id = 2 }, { name = "Plain", x = 600, y = 2, id = 3 } }
+        eq(names("kind:saved state:hidden"), "Hid") eq(names("kind:saved state:shown"), "Plain,Shown")
+        eq(names("kind:saved floor=2"), "Shown") eq(names("kind:saved floor:?"), "Plain", "no floor given is not known (it was taken for not applying)")
+        eq(names("kind:saved (floor=0 | floor=2)"), "Hid,Shown") eq(names("kind:saved floor>=0"), "Hid,Shown")
+        eq(names("kind:saved region:westpoint"), "Hid,Shown") eq(names("kind:saved region:muldraugh"), "Plain")
+        local _, _, _, job = Search.run("kind:saved", 0, 0, 20, { now = 10 })
+        eq(job.facets.floor[2], 1) eq(job.facets.floor[0], 1) eq(job.none.floor, 1)
+        eq(job.facets.state.shown, 2) eq(job.facets.state.hidden, 1)
+        eq(job.facets.region.westpoint, 2) eq(job.facets.region.muldraugh, 1)
+        eq(job.facets.evidence.saved, 3)
+        -- A kind of room is in the regions of the discovered buildings that have it.
+        eq(names("kind:place region:muldraugh"), "Bedroom,Hardware store,Kitchen", "the bedroom of 5 and the kitchens of 2 and 6 are in Muldraugh")
+        eq(names("kind:place region:westpoint"), "Bedroom,Kitchen")
+        eq(names("kind:place region:westpoint", { now = 10, knownBuilding = function(b) return b.x > 500 end }), "", "a building not discovered does not tell its region")
+        _, _, _, job = Search.run("kind:place", 0, 0, 20, { now = 10 })
+        eq(job.none.region, 3, "not worked out unless a region is asked for: not known, not none") eq(job.facets.evidence.map, 3)
+        -- No region given by the game at all: unknown, not "outside every region".
+        World.zonesAt = nil
+        local rows, _, _, job2 = Search.run("kind:saved region:westpoint", 0, 0, 20, { now = 10 })
+        eq(#rows, 0) eq(job2.unknown, 3)
+        eq(names("kind:saved region:?"), "Hid,Plain,Shown")
+        eq(select(2, Search.run("kind:place state:?", 0, 0, 20, {})), nil)
+    end)
+
+    test("the same facet values are numbers in a query: floor=0 | floor=1 and back", function()
+        local tree = Query.toggleNumber(Query.parse("kind:saved"), "floor", 0)
+        eq(Query.print(tree), "kind:saved floor=0") eq(Query.hasNumber(tree, "floor", 0), true) eq(Query.hasNumber(tree, "floor", 1), false)
+        tree = Query.toggleNumber(tree, "floor", 1)
+        eq(Query.print(tree), "kind:saved (floor=0 | floor=1)") assert(same(Query.parse(Query.print(tree)), tree))
+        tree = Query.toggleNumber(tree, "floor", -1)
+        eq(Query.print(tree), "kind:saved (floor=0 | floor=1 | floor=-1)")
+        tree = Query.toggleNumber(tree, "floor", 0)
+        eq(Query.print(tree), "kind:saved (floor=1 | floor=-1)")
+        tree = Query.toggleNumber(Query.toggleNumber(tree, "floor", 1), "floor", -1)
+        eq(Query.print(tree), "kind:saved", "all taken away")
+    end)
+
+    test("item tags are aliases: searched like names, said as such, and unreadable ones are unknown", function()
+        scopeIndex()
+        local rows = Search.run("peen", 0, 0, 10, {})
+        eq(#rows, 1) eq(rows[1].title, "Hammer") eq(rows[1].why[1], "alias=ball peen hammer", "found by a name the game gives it, and says so")
+        eq(Search.run("sharp", 0, 0, 10, {})[1].title, "Hand Saw")
+        rows = Search.run("hammer", 0, 0, 10, {})
+        eq(rows[1].why[1], "name=hammer", "its own name first")
+        rows = Search.run("tag:blade", 0, 0, 10, {})
+        eq(#rows, 1) eq(rows[1].title, "Hand Saw") eq(rows[1].why[1], "tag=sharp blade")
+        eq(#Search.run("tag:?", 0, 0, 10, {}), 0, "tags that could be read and are none are none")
+        -- Items taken from a game that would not give tags have an unknown tag list.
+        local step = Items.builder(list({ item("Plain", "Base.Plain", "Tool") }))
+        while not step() do end
+        assert(Items.tagError, "said once")
+        eq(#Search.run("tag:?", 0, 0, 10, {}), 1) eq(#Search.run("tag:blade", 0, 0, 10, {}), 0)
+        eq(Search.run("plain", 0, 0, 10, {})[1].title, "Plain", "still found by name")
+    end)
+
+    test("every result says why for every condition, its evidence and its age", function()
+        scopeIndex()
+        Memory.observe({ key = "c1", x = 3, y = 3, z = 0, type = "crate", items = { ["Base.Nails"] = 2 }, count = 2, at = 8 }, true)
+        local rows = Search.run("hammer cat:tool -claw", 0, 0, 10, { now = 10 })
+        eq(#rows, 1) eq(table.concat(rows[1].why, ";"), "name=hammer;cat=tool;not=claw", "each condition on its own") eq(rows[1].evidence[1], "likely")
+        rows = Search.run("nails age<5 seen>=1", 0, 0, 10, { now = 10 })
+        eq(table.concat(rows[1].why, ";"), "name=nails;age=2;seen=2") eq(rows[1].evidence[1], "seen") eq(rows[1].evidence[2], "likely") eq(rows[1].newest, 8)
+        Places.list = { { name = "Stash", x = 5, y = 5, id = 1, note = "has a generator" } }
+        rows = Search.run("generator", 0, 0, 10, {})
+        eq(rows[1].kind, "saved") eq(rows[1].why[1], "note=generator") eq(rows[1].evidence[1], "saved")
+        rows = Search.run("kitchen", 0, 0, 10, {})
+        eq(rows[1].kind, "place") eq(rows[1].evidence[1], "map") eq(rows[1].why[1], "name=kitchen")
+        rows = Search.run("/^nai/", 0, 0, 10, {}) eq(rows[1].why[1], "pattern=^nai")
+        rows = Search.run("hamer", 0, 0, 10, {}) eq(rows[1].why[1], "typo=hamer")
+        rows = Search.run("base.saw", 0, 0, 10, {}) eq(rows[1].why[1], "id=base.saw")
+        rows = Search.run("kitchen weight:?", 0, 0, 10, {}) eq(#rows, 0, "a kind of room has no weight to be unknown")
+        rows = Search.run("saw age:?", 0, 0, 10, {}) eq(rows[1].why[2], "unknown=age")
+        local Why = require "KnoxAtlas/Why"
+        local function say(key, ...) return key .. ":" .. table.concat({ ... }, "|") end
+        local got = Why.reasons({ "name=axe", "cat=tool", "age=8", "not=claw", "alias=x", "name=axe", "known=weight", "typo=hamr" }, say)
+        eq(table.concat(got, ";"), "why_name:axe;why_field:cat|tool;why_f_age:8;why_not:claw;why_alias:x;why_known:weight;why_typo:hamr", "each reason once")
+        local function ago(hours) return tostring(10 - hours) .. "h" end
+        eq(Why.evidence({ evidence = { "seen", "likely" }, newest = 8 }, say, ago), "ev_seen:2h, ev_likely:")
+        eq(Why.evidence({ evidence = { "seen" } }, say, ago), "ev_seenNoAge:", "seen, and no age to say")
+        eq(Why.evidence({}, say, ago), nil) eq(Why.evidence({ evidence = {} }, say, ago), nil)
+    end)
+
+    -- Recipes ---------------------------------------------------------------------------------
+    ResourceType = ResourceType or { Item = "item", Fluid = "fluid", Energy = "energy" }
+    local calls = {}
+    local function thing(full, name) return { getFullName = function() calls[#calls + 1] = full return full end, getDisplayName = function() return name end } end
+    local function inputOf(rt, things, any)
+        return { getResourceType = function() return rt end, isAcceptsAnyItem = function() return any == "item" end, isAcceptsAnyFluid = function() return any == "fluid" end,
+            getPossibleInputItems = function() return list(things) end, getPossibleInputFluids = function() return list(things) end }
+    end
+    local function outputOf(rt, things)
+        return { getResourceType = function() return rt end, getPossibleResultItems = function() return list(things) end, getPossibleResultFluids = function() return list(things) end }
+    end
+    local function recipe(key, name, cat, learn, inputs, outputs)
+        return { getName = function() return key end, getTranslationName = function() return name end, getCategory = function() return cat end, getModID = function() return "base" end,
+            getInputs = function() return list(inputs) end, getOutputs = function() return list(outputs) end, needToBeLearn = function() return learn end, hasPlayerLearned = function() return false end }
+    end
+    local function recipes()
+        local many = {}
+        for i = 1, 100 do many[i] = thing("Base.Junk" .. i, "Junk " .. i) end
+        local craft = list({
+            recipe("ForgeNails", "Forge Nails", "Metalworking", true, { inputOf(ResourceType.Item, { thing("Base.IronBar", "Iron Bar") }) }, { outputOf(ResourceType.Item, { thing("Base.Nails", "Nails") }) }),
+            recipe("Mystery", "Mystery Craft", "General", false, { inputOf(ResourceType.Item, {}, "item") }, { outputOf(ResourceType.Item, { thing("Base.Hammer", "Hammer") }) }),
+            recipe("Pile", "Sort the Pile", "General", false, { inputOf(ResourceType.Item, many), inputOf(ResourceType.Item, many) }, { outputOf(ResourceType.Item, { thing("Base.Nails", "Nails") }) }),
+        })
+        local build = list({
+            recipe("Shelf", "Build Shelf", "Carpentry", false, { inputOf(ResourceType.Item, { thing("Base.Plank", "Plank"), thing("Base.Log", "Log") }), inputOf(ResourceType.Item, { thing("Base.Nails", "Nails") }),
+                inputOf(ResourceType.Fluid, { thing("Water", "Water") }) }, { outputOf(ResourceType.Item, { thing("Base.Shelf", "Shelf") }) }),
+        })
+        return craft, build
+    end
+    test("recipes are read from the game in small steps and found with nothing known of where", function()
+        scopeIndex() World.reset() Memory.reset()
+        local Recipes = require "KnoxAtlas/Recipes"
+        local craft, build = recipes()
+        local step, steps, worst = Recipes.builder(craft, build), 0, 0
+        repeat
+            local before = #calls
+            local done = step()
+            steps = steps + 1
+            worst = math.max(worst, #calls - before)
+        until done
+        eq(#Recipes.list, 4) eq(Recipes.ready, true)
+        assert(worst <= Recipes.PER_STEP + 1, "a step read " .. worst .. " entries")
+        assert(steps > 200 / Recipes.PER_STEP, "the long inputs took several steps, not one")
+        local pile
+        for _, r in ipairs(Recipes.list) do if r.key == "Pile" then pile = r end end
+        local _, n = string.gsub(pile.ins, "|Base.Junk", "")
+        eq(n, 100, "every item of the two equal inputs kept, once")
+        eq(Recipes.list[1].ins, "|Base.IronBar|") eq(Recipes.list[1].outs, "|Base.Nails|") eq(Recipes.list[4].build, true)
+        eq(Recipes.list[4].insNames, "plank|log|nails|water", "a fluid is named, an item named and listed")
+        eq(Recipes.list[2].insNames, "any item", "an input that takes anything is said so, not listed") eq(Recipes.list[2].ins, "||")
+        -- Searched: by name, kind, what it makes, what it needs; no building, loot table or sighting anywhere.
+        eq(names("kind:recipe"), "Build Shelf,Forge Nails,Mystery Craft,Sort the Pile")
+        eq(names("forge"), "Forge Nails") eq(names("makes:nails"), "Forge Nails,Sort the Pile") eq(names("needs:base.nails"), "Build Shelf")
+        eq(names("needs:water"), "Build Shelf") eq(names("makes:hammer"), "Mystery Craft")
+        eq(names("kind:recipe cat:carpentry"), "Build Shelf") eq(names("kind:recipe evidence:definition"), "Build Shelf,Forge Nails,Mystery Craft,Sort the Pile")
+        local rows = Search.run("iron", 0, 0, 10, {})
+        eq(rows[1].title, "Forge Nails") eq(rows[1].why[1], "needs=iron") eq(rows[1].evidence[1], "definition")
+        rows = Search.run("makes:hammer", 0, 0, 10, {}) eq(rows[1].why[1], "makes=hammer")
+        local env = { recipeState = function(script) return script:needToBeLearn() and "locked" or "free" end }
+        eq(names("kind:recipe state:locked", env), "Forge Nails") eq(names("kind:recipe state:free", env), "Build Shelf,Mystery Craft,Sort the Pile")
+        eq(select(4, Search.run("kind:recipe state:free", 0, 0, 10, {})).unknown, 4, "no player: not known which are learned")
+        local _, _, _, job = Search.run("kind:recipe", 0, 0, 10, env)
+        eq(job.facets.state.locked, 1) eq(job.facets.state.free, 3) eq(job.facets.kind.recipe, 4) eq(job.facets.cat.General, 2)
+    end)
+    test("a recipe's menu finds what it makes and needs, as searches the parser reads", function()
+        scopeIndex()
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local routeEnv, tripEnv = Route.env, Trip.env
+        local Actions = require "KnoxAtlas/ui/Actions"
+        Route.env, Trip.env = routeEnv, tripEnv
+        local Recipes = require "KnoxAtlas/Recipes"
+        Recipes.load(recipes())
+        local entry
+        for _, r in ipairs(Recipes.list) do if r.key == "Shelf" then entry = r end end
+        local asked = {}
+        local rows = Actions.recipeMenu(entry, function(text) asked[#asked + 1] = text end)
+        local byId = {}
+        for _, row in ipairs(rows) do byId[row.id] = row end
+        eq(byId.makesall.when(), true) eq(byId.needsall.when(), true)
+        byId.makesall.run() byId.needsall.run() byId.needs1.run()
+        eq(asked[1], "id:base.shelf") eq(asked[2], "id:base.plank,base.log,base.nails") eq(asked[3], "id:base.plank")
+        for _, text in ipairs(asked) do assert(Query.parse(text), text) end
+        eq(Search.run(asked[3], 0, 0, 5, {})[1], nil, "Plank is not an item of this test's world")
+        local pile
+        for _, r in ipairs(Recipes.list) do if r.key == "Pile" then pile = r end end
+        local big = Actions.recipeMenu(pile, function() end)
+        for _, row in ipairs(big) do if row.id == "needsall" then eq(row.when(), false, "100 items are too many for one search") end end
+    end)
+    test("the + Filter menu and the ALL_OF chip offer every facet and scope, written as the parser reads them", function()
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local routeEnv, tripEnv = Route.env, Trip.env
+        local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+        Route.env, Trip.env = routeEnv, tripEnv
+        local job = { facets = { evidence = { seen = 2, likely = 5 }, floor = { [0] = 3, [2] = 1 }, region = { ["west point"] = 4 }, state = { hidden = 1 }, cat = {}, mod = {} }, none = { floor = 5 }, labels = {} }
+        local function find(rows, id) for _, r in ipairs(rows) do if r.id == id then return r end end end
+        local got
+        local function apply(t2) got = Query.print(t2) end
+        local rows = FilterMenu.add(Query.parse("axe saw"), job, apply)
+        local ev = find(rows, "evidence").children()
+        find(ev, "evidenceseen").run() eq(got, "axe saw evidence:seen")
+        eq(find(ev, "evidenceseen").label, "UI_KnoxAtlas_facet_evidence_seen  2", "with how many results have it")
+        find(ev, "evidenceunknown").run() eq(got, "axe saw evidence:?")
+        local floors = find(find(FilterMenu.add(Query.parse("axe floor=0"), job, apply), "floor").children(), "floor2")
+        floors.run() eq(got, "axe (floor=0 | floor=2)")
+        eq(find(find(FilterMenu.add(Query.parse("axe floor=0"), job, apply), "floor").children(), "floor0").checked(), true)
+        eq(find(find(rows, "floor").children(), "floorunknown").label, "UI_KnoxAtlas_flt_unknown_floor  5", "the ones with no floor are counted apart")
+        find(find(rows, "region").children(), "regionwest point").run() eq(got, "axe saw region:west_point")
+        assert(Query.parse(got))
+        find(rows, "allofroom").run() eq(got, "ALL_OF(axe, saw) WITHIN room")
+        find(rows, "allofbuilding").run() eq(got, "ALL_OF(axe, saw) WITHIN building")
+        local area = find(rows, "allofarea").children()
+        find(area, "allofarea250").run() eq(got, "ALL_OF(axe, saw) WITHIN area:250")
+        eq(find(rows, "alloftrip").when(), false, "no route to look along")
+        eq(find(rows, "allofroom").when(), true)
+        eq(find(FilterMenu.add(Query.parse("axe"), job, apply), "allofroom").when(), false, "one condition is not all of several")
+        -- The one chip of an ALL_OF query: another scope, another size.
+        local chip = FilterMenu.allOf(Query.parse("ALL_OF(axe, saw) WITHIN area:100"), apply)
+        find(chip, "scoperoom").run() eq(got, "ALL_OF(axe, saw) WITHIN room")
+        find(chip, "radius250").run() eq(got, "ALL_OF(axe, saw) WITHIN area:250")
+        eq(find(chip, "radius100"), nil, "the size in use is not offered again") eq(find(chip, "scopearea"), nil)
+        find(chip, "scopebuilding").run() eq(got, "ALL_OF(axe, saw) WITHIN building")
+        find(chip, "plain").run() eq(got, "axe saw")
+        find(FilterMenu.allOf(Query.parse("ALL_OF(axe, saw) WITHIN building"), apply), "scopearea").run() eq(got, "ALL_OF(axe, saw) WITHIN area:100")
+    end)
+end
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
