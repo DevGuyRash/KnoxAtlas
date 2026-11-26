@@ -160,6 +160,8 @@ function SearchBox:pick(result, how)
         return
     elseif result.kind == "route" and Game.loaded then
         Route.load(result.route)
+        if Route.lastRepairKept == false then Game.tell("orderNotKept")
+        elseif (Route.lastRepair or 0) > 0 then Game.tell("orderRepaired") end
         Actions.showTrip()
     end
     self:close()

@@ -47,7 +47,12 @@ function Hypotheses.observe(h, hours, found)
     -- Kept as shares that add up to one, never quite zero, so a long history neither
     -- underflows nor rules anything out for good.
     if total <= 0 then total = 1 end
-    for i = 1, Hypotheses.SIZE do h.w[i] = math.max(h.w[i] / total, Hypotheses.FLOOR) end
+    local again = 0
+    for i = 1, Hypotheses.SIZE do
+        h.w[i] = math.max(h.w[i] / total, Hypotheses.FLOOR)
+        again = again + h.w[i]
+    end
+    for i = 1, Hypotheses.SIZE do h.w[i] = h.w[i] / again end
     h.n = h.n + 1
     return h
 end
@@ -60,9 +65,13 @@ function Hypotheses.range(h, mass, least)
     if h.n < (least or 10) then return nil, "sparse" end
     local c = Hypotheses.CANDIDATES
     if h.w[Hypotheses.ELSE] >= 1 / 3 then return nil, "other" end
-    local inside = 0
-    for i = 1, #c do inside = inside + h.w[i] end
-    if h.w[Hypotheses.NEVER] >= inside then return nil, "never" end
+    local inside, top = 0, 0
+    for i = 1, #c do
+        inside = inside + h.w[i]
+        if h.w[i] > top then top = h.w[i] end
+    end
+    -- "No respawn fits better than any interval": better than the likeliest one.
+    if h.w[Hypotheses.NEVER] >= top then return nil, "never" end
     local best = nil
     for a = 1, #c do
         local sum = 0
