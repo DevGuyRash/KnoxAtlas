@@ -9,6 +9,7 @@ local Ask = require "KnoxAtlas/ui/Ask"
 local Theme = require "KnoxAtlas/ui/Theme"
 local Log = require "KnoxAtlas/Log"
 local Game = require "KnoxAtlas/Game"
+local Util = require "KnoxAtlas/Util"
 local t = Theme.t
 
 local FilterMenu = {}
@@ -19,11 +20,31 @@ FilterMenu.KINDS = { "item", "place", "building", "container", "fixture", "stree
 -- a space), in quotes where the value holds anything else, so it is always one condition.
 local function term(field, v)
     v = string.gsub(string.lower(tostring(v)), '"', "")
-    v = string.gsub(v, "%c", " ")
-    if v == "?" or string.find(v, "[^%w %-%.']") or string.find(v, "_") then return field .. ':"' .. v .. '"' end
-    return field .. ":" .. string.gsub(v, "%s+", "_")
+    v = Util.trim((string.gsub(v, "%c", " ")))
+    return Query.term(field, { v })
 end
 FilterMenu.term = term
+
+-- "1 to 5", "1-5", "2-5d", "5, 1" as a range of `field`: the text of the two conditions,
+-- smaller end first (compared in the field's unit), or nil when it is not two numbers.
+-- Ages and weights are never below zero, so a dash between numbers is only a separator;
+-- a unit written once (2-5d) is the unit of both ends.
+local function rangeText(field, v)
+    local low = string.lower(tostring(v))
+    local n = {}
+    for w in string.gmatch(low, "%d+%.?%d*%a*") do n[#n + 1] = w end
+    local rest = string.gsub(string.gsub(string.gsub(low, "%d+%.?%d*%a*", "#"), "to", " "), "and", " ")
+    rest = string.gsub(rest, "%.%.", " ")
+    local _, dashes = string.gsub(rest, "%-", "")
+    if #n ~= 2 or dashes > 1 or not string.match(rest, "^%s*#[%s,%-]*#%s*$") then return nil end
+    local u1, u2 = string.match(n[1], "%a*$"), string.match(n[2], "%a*$")
+    if u1 == "" and u2 ~= "" then n[1] = n[1] .. u2 elseif u2 == "" and u1 ~= "" then n[2] = n[2] .. u1 end
+    local lo, hi = Query.parse(field .. "=" .. n[1]), Query.parse(field .. "=" .. n[2])
+    if not (lo and hi and lo.op == "cmp" and hi.op == "cmp") then return nil end
+    if lo.value > hi.value then n[1], n[2] = n[2], n[1] end
+    return field .. ">=" .. n[1] .. " " .. field .. "<=" .. n[2]
+end
+FilterMenu.rangeText = rangeText
 
 -- A number as typed: digits, a sign, a point and a unit (2d, 1.5kg); nil otherwise.
 local function numberWord(v)
@@ -114,19 +135,13 @@ function FilterMenu.add(tree, job, apply)
             for _, p in ipairs(presets) do r[#r + 1] = row(field .. p[1] .. p[2], p[3], field .. p[1] .. p[2]) end
             r[#r + 1] = { id = field .. "Between", label = t("flt_between"), run = function()
                 Ask.text("filter." .. field, ask .. " " .. t("flt_betweenAsk"), "", function(v)
-                    local n = {}
-                    local low = string.lower(v)
-                    for w in string.gmatch(low, "%-?%d+%.?%d*%a*") do n[#n + 1] = w end
-                    -- Two numbers and nothing but "to", commas, dashes and spaces between.
-                    local rest = string.gsub(string.gsub(low, "%-?%d+%.?%d*%a*", " "), "to", " ")
-                    if #n ~= 2 or string.find(rest, "[^%s,%-]") then Game.tell("filterBad") return end
-                    -- The smaller first, compared in the field's own unit (2d is 48 hours).
-                    local lo, hi = Query.parse(field .. "=" .. n[1]), Query.parse(field .. "=" .. n[2])
-                    if not lo or not hi then Game.tell("filterBad") return end
-                    if lo.value > hi.value then n[1], n[2] = n[2], n[1] end
+                    local text = rangeText(field, v)
                     -- Kept together, so it is one chip and stays a range.
-                    local out = Query.addGroup(tree, field .. ">=" .. n[1] .. " " .. field .. "<=" .. n[2])
-                    if out then apply(out) else Game.tell("filterBad") end
+                    local out = text and Query.addGroup(tree, text)
+                    if out then apply(out) else
+                        Log.warn("filter", { what = "range not read", field = field, typed = v })
+                        Game.tell("filterBad")
+                    end
                 end)
                 return "asked"
             end }
@@ -234,7 +249,24 @@ function FilterMenu.part(tree, part, apply)
             run = function() apply(Query.groupPrevious(tree, part.index)) return "group" end },
         { id = "split", label = t("flt_split"), when = function() return node.op == "or", "not an either" end,
             run = function() apply(Query.splitOr(tree, part.index)) return "split" end },
+        { id = "ungroup", label = t("flt_ungroup"), when = function() return node.op == "and" and #node.list > 1, "not kept together" end,
+            run = function() apply(Query.splitOr(tree, part.index)) return "ungrouped" end },
     }
+    -- A range (one field, at least and at most) is changed as a range.
+    local a, b = node.op == "and" and node.list[1], node.op == "and" and node.list[2]
+    if a and b and #node.list == 2 and a.op == "cmp" and b.op == "cmp" and a.field == b.field and a.cmp == ">=" and b.cmp == "<=" then
+        rows[#rows + 1] = { id = "changeRange", label = t("flt_changeRange"), run = function()
+            Ask.text("filter.change", t("flt_changeAsk", a.field) .. " " .. t("flt_betweenAsk"), tostring(a.value) .. " to " .. tostring(b.value), function(v)
+                local text = rangeText(a.field, v)
+                local out = text and Query.replace(tree, part.index, "(" .. text .. ")")
+                if out then apply(out) else
+                    Log.warn("filter", { what = "range not read", field = a.field, typed = v })
+                    Game.tell("filterBad")
+                end
+            end)
+            return "asked"
+        end }
+    end
     if node.op == "cmp" then
         rows[#rows + 1] = { id = "change", label = t("flt_change"), run = function()
             Ask.text("filter.change", t("flt_changeAsk", node.field), tostring(node.value), function(v)

@@ -2221,5 +2221,44 @@ test("second review: values, patterns and numbers read back exactly as they were
     local r = { Util.parseCoords("(10835, 10144)") } eq(r[1], 10835, "one pair around the whole is fine")
 end)
 
+test("third review: quoted lists stay one filter; ranges read dashes; ranges and groups can be changed back", function()
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    -- Mod ids with an underscore: picking two and then the first again leaves the second only.
+    local q = Query.toggle(Query.parse(""), "mod", "brita_2")
+    q = Query.parse(Query.print(Query.toggle(q, "mod", "authenticz")))
+    eq(Query.print(q), 'mod:"brita_2",authenticz', "one filter with two values")
+    eq(Query.hasFilter(q, "mod", "brita_2"), true, "the first is still ticked")
+    eq(Query.print(Query.toggle(q, "mod", "brita_2")), "mod:authenticz", "clicking it again takes it away")
+    eq(Query.parse('mod:"a,b",c').values[1], "a,b", "a comma inside quotes is part of the value")
+    eq(#Query.parse('mod:"a,b",c').values, 2)
+    eq(Query.parse('mod:"a" x').op, "and", "a quoted value then a word")
+    eq(Query.parse('mod:"a",'), nil, "a list ending in a comma is unfinished")
+    eq(Query.print(Query.parse('cat:a"b')), 'cat:a"b', "a quote inside a plain value stays")
+    -- Ranges: a dash is a separator; a unit written once counts for both ends.
+    eq(FilterMenu.rangeText("weight", "1-5"), "weight>=1 weight<=5")
+    eq(FilterMenu.rangeText("weight", "5 to 1"), "weight>=1 weight<=5", "smaller end first")
+    eq(FilterMenu.rangeText("age", "1d-12"), "age>=1d age<=12d", "a unit written once is the unit of both ends")
+    eq(FilterMenu.rangeText("age", "30h-1d"), "age>=1d age<=30h", "30 hours is more than 1 day: smaller first")
+    eq(FilterMenu.rangeText("age", "2-5d"), "age>=2d age<=5d")
+    eq(FilterMenu.rangeText("weight", "2-5kg"), "weight>=2kg weight<=5kg")
+    eq(FilterMenu.rangeText("weight", "1--5"), nil, "two dashes are not a range")
+    eq(FilterMenu.rangeText("weight", "1 5 9"), nil)
+    eq(FilterMenu.rangeText("weight", "a to b"), nil)
+    -- A range chip offers to change the range; a group chip offers to take it apart.
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local saved = Ask.text
+    Ask.text = function(_, _, _, cb) cb("3-7") end
+    local tree = Query.addGroup(Query.parse("axe"), "weight>=1 weight<=5")
+    local out
+    local rows = FilterMenu.part(tree, Query.parts(tree)[2], function(t2) out = Query.print(t2) end)
+    local function find(id) for _, r in ipairs(rows) do if r.id == id then return r end end end
+    find("changeRange").run()
+    eq(out, "axe (weight>=3 weight<=7)", "the range replaced in its place")
+    find("ungroup").run()
+    eq(out, "axe weight>=1 weight<=5", "taken apart into its conditions")
+    Ask.text = saved
+    eq(Query.replace(Query.parse("axe saw"), 1, "ALL_OF(a, b) WITHIN building"), nil, "ALL_OF cannot replace one part")
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

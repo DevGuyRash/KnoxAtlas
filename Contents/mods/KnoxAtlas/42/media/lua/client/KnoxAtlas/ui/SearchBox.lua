@@ -98,6 +98,7 @@ function SearchBox:close()
     self.entry:setText("")
     self.entry:unfocus()
     self.lastText, self.shownFor, self.chooseWhenReady, self.shown = "", nil, false, nil
+    self.menuOpen = nil
     Work.cancel("search")
     self.list:setRows({})
     self.chips:setChips({})
@@ -221,10 +222,11 @@ function SearchBox:showStart(text)
 end
 
 -- Puts a changed query back in the field; the search follows from there.
-function SearchBox:setQuery(tree, from, rev)
-    -- Chips belong to the results on show; once the field has changed since (even back to
-    -- the same words) their menus are stale and do nothing.
-    if from ~= self.entry:getInternalText() or (rev and rev ~= self.rev) then
+function SearchBox:setQuery(tree, from)
+    -- Chips belong to the words they were made for; once the field says something else
+    -- their menus are stale and do nothing. Typed and taken back again, it is the same
+    -- search, and the chips still fit it.
+    if from ~= self.entry:getInternalText() then
         Log.step("query edit dropped", { why = "the field changed since the menu was opened", from = from })
         Game.tell("filterStale")
         return
@@ -241,8 +243,8 @@ local SUGGEST = 5
 function SearchBox:showChips(job, text)
     local tree, chips = job.tree, {}
     local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
-    local list, rev = self.list, self.rev
-    local function apply(out) self:setQuery(out, text, rev) end
+    local list = self.list
+    local function apply(out) self:setQuery(out, text) end
     -- While a chip's menu is open, the panel it came from stays.
     local function menu(rows)
         self.menuOpen = Menus.open(rows, { surface = "results", focus = list }, getMouseX(), getMouseY())
@@ -487,6 +489,9 @@ function SearchBox:show(text, job, began)
 end
 
 function SearchBox:prerender()
+    -- The game has one right-click menu for everything: once the one a chip opened has
+    -- closed, a menu opened later elsewhere is not this panel's.
+    if self.menuOpen and not Menus.isOpen() then self.menuOpen = nil end
     -- Between the native legend and symbol panels, whatever their size.
     local left = self.map.keyUI and self.map.keyUI:isVisible() and self.map.keyUI:getRight() or 0
     local right = self.map.symbolsUI and self.map.symbolsUI:isVisible() and self.map.symbolsUI.x or self.map.width
@@ -509,7 +514,6 @@ function SearchBox:prerender()
     local now = getTimestampMs()
     if text ~= self.pendingText then
         self.pendingText, self.pendingAt = text, now
-        self.rev = (self.rev or 0) + 1
     end
     if not Game.ready and (self:isTyping() or Util.trim(text) ~= "") then
         -- Someone is waiting for the index.
