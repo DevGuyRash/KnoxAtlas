@@ -9,6 +9,7 @@ local Ask = require "KnoxAtlas/ui/Ask"
 local Theme = require "KnoxAtlas/ui/Theme"
 local Route = require "KnoxAtlas/Route"
 local Trip = require "KnoxAtlas/Trip"
+local Roads = require "KnoxAtlas/Roads"
 local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local Vehicles = require "KnoxAtlas/Vehicles"
@@ -29,6 +30,9 @@ local Actions = {}
 local t = Theme.t
 
 local function ready() return Game.ready and Game.loaded end
+
+-- What a preview could not show, said to the player (defined with the previews).
+local tellWhy
 
 -- Going places -------------------------------------------------------------
 
@@ -193,24 +197,92 @@ local nearest = { id = "nearest", job = nearestJob, icon = "map_question", label
 
 -- Roads --------------------------------------------------------------------
 
--- Must use (either way, or heading one way), prefer, avoid if possible, never, or no
--- preference. Each replaces whatever was chosen for the stretch before.
+-- The first point of a part of a stretch, kept until the second is chosen or it is let go:
+-- { key = the stretch, x, y }.
+Actions.partFrom = nil
+local function onThisStretch(pending, edge)
+    if not pending then return false end
+    local k = Roads.keyOf(edge)
+    return pending.key.street == k.street and Util.dist(pending.key.x, pending.key.y, k.x, k.y) < 3
+end
+
+-- The road a choice is about, for the question that comes before anything changes.
+local function roadLabel(edge, id) return t("road_" .. id) .. "  -  " .. Actions.roadName(Roads.keyOf(edge)) end
+
+-- Best remaining route via a stretch (PRD 8): the road goes on whichever leg costs least to
+-- add it to, with the stop order kept or, when asked, first looked at again. What was worked
+-- out beyond the road is said in the question, then applied only if the player says so.
+function Actions.bestVia(edge, reorder)
+    local _, heading, part = Route.roadChoice(edge)
+    local street = Actions.roadName(Roads.keyOf(edge))
+    local ok, why = Route.previewBestVia(edge, { heading = heading, part = part, reorder = reorder }, function(p, problem)
+        if not p then
+            Log.step("preview not shown", { label = "best via", why = problem })
+            tellWhy(problem)
+            return
+        end
+        local text = t("bestViaAsk", street, p.stop.name, Game.distance(p.length), Game.distance(p.before), tostring(p.tried))
+        text = text .. " " .. (p.reordered and t("bestViaOrder") or t("bestViaKept"))
+        if p.unsure then text = text .. " " .. t("previewUnsure") end
+        Ask.confirm("route.preview", text, function()
+            local applied, problem2 = Route.apply(p)
+            if not applied and (problem2 == "changed" or problem2 == "gone") then Game.tell("previewStale") end
+            return applied
+        end)
+    end)
+    return ok and "previewing" or false, why
+end
+
+-- Must use (either way, or heading one way, the whole stretch or a part of it), prefer,
+-- avoid if possible, never, or no preference. Each replaces whatever was chosen for the
+-- stretch before, and is shown before it changes the route.
 local function roadChildren(ctx)
     local edge = ctx.road
-    local choice, heading = Route.roadChoice(edge)
+    local choice, heading, part = Route.roadChoice(edge)
     local function option(id, value)
-        return { id = id, label = t("road_" .. id), checked = function() return choice == value and heading == nil end, run = function() return Route.chooseRoad(edge, value) and id end }
+        return { id = id, label = t("road_" .. id), checked = function() return choice == value and heading == nil and part == nil end,
+            run = function() return Actions.edit(roadLabel(edge, id), function() return Route.chooseRoad(edge, value) end) end }
     end
     local rows = { option("use", "use") }
     local h1, h2 = Route.headings(edge)
     for _, h in ipairs(h1 ~= h2 and { h1, h2 } or {}) do
-        rows[#rows + 1] = { id = "use" .. h, label = t("road_heading", h), checked = function() return choice == "use" and heading == h end,
-            run = function() return Route.chooseRoad(edge, "use", h) and ("use " .. h) end }
+        rows[#rows + 1] = { id = "use" .. h, label = t("road_heading", h), checked = function() return choice == "use" and heading == h and part == nil end,
+            run = function() return Actions.edit(roadLabel(edge, "use") .. " " .. h, function() return Route.chooseRoad(edge, "use", h) end) end }
     end
+    -- Only a part of the stretch: where it starts, then where it ends (the stretch has no
+    -- junction inside, so only a driven part can be asked for; preferring or avoiding one
+    -- stays with the whole stretch).
+    rows[#rows + 1] = { id = "partNow", info = true, label = t("road_partNow"), when = function() return part ~= nil, "the whole stretch" end }
+    rows[#rows + 1] = { id = "partStart", label = t("road_partStart"), when = function() return ctx.x ~= nil, "no point" end, run = function()
+        Actions.partFrom = { key = Roads.keyOf(edge), x = ctx.x, y = ctx.y }
+        Log.step("part started", { road = Actions.partFrom.key, x = math.floor(ctx.x), y = math.floor(ctx.y) })
+        Game.tell("partStarted")
+        return "part starts here"
+    end }
+    local function partEnd(either)
+        return function()
+            local from = Actions.partFrom
+            local label = roadLabel(edge, "use") .. " " .. t(either and "road_partEither" or "road_partEnd")
+            return Actions.edit(label, function()
+                local ok = Route.choosePart(edge, from.x, from.y, ctx.x, ctx.y, either)
+                if not ok then Game.tell("partTooShort") end
+                return ok
+            end, function() Actions.partFrom = nil end)
+        end
+    end
+    rows[#rows + 1] = { id = "partEnd", label = t("road_partEnd"), when = function() return onThisStretch(Actions.partFrom, edge), "no first point on this stretch" end, run = partEnd(false) }
+    rows[#rows + 1] = { id = "partEither", label = t("road_partEither"), when = function() return onThisStretch(Actions.partFrom, edge), "no first point on this stretch" end, run = partEnd(true) }
+    rows[#rows + 1] = { id = "partForget", label = t("road_partForget"), when = function() return Actions.partFrom ~= nil, "no first point" end,
+        run = function() Actions.partFrom = nil return "forgotten" end }
     rows[#rows + 1] = option("prefer", "prefer")
     rows[#rows + 1] = option("soft", "soft")
     rows[#rows + 1] = option("avoid", "avoid")
-    rows[#rows + 1] = { id = "any", label = t("road_any"), when = function() return choice ~= nil, "no choice made" end, run = function() return Route.chooseRoad(edge, nil) and "any" end }
+    rows[#rows + 1] = { id = "any", label = t("road_any"), when = function() return choice ~= nil, "no choice made" end,
+        run = function() return Actions.edit(roadLabel(edge, "any"), function() return Route.chooseRoad(edge, nil) end) end }
+    rows[#rows + 1] = { id = "best", label = t("road_best"), when = function() return #Route.pending() > 0, "no stops to reach" end, children = function()
+        return { { id = "bestKeep", label = t("road_bestKeep"), run = function() return Actions.bestVia(edge, false) end },
+            { id = "bestOrder", label = t("road_bestOrder"), when = function() return #Route.pending() >= 3, "fewer than three stops" end, run = function() return Actions.bestVia(edge, true) end } }
+    end }
     return rows
 end
 local road = { id = "road", icon = "map_steeringwheel", label = function(ctx) return ctx.road.street.name end,
@@ -239,18 +311,17 @@ local function stopChildren(ctx)
             return ok, why
         end },
         { id = "lock", label = t("stopLock"), checked = function() return stop.locked == true end, when = function() return not stop.back, "the way back is always last" end,
-            run = function() return Route.setRule(stop, "locked", not stop.locked) end },
+            run = function() return Actions.edit(t("stopLock") .. " " .. stop.name, function() return Route.setRule(stop, "locked", not stop.locked) end) end },
         { id = "optional", label = t("stopOptional"), checked = function() return stop.optional == true end,
-            run = function() return Route.setRule(stop, "optional", not stop.optional) end },
+            run = function() return Actions.edit(t("stopOptional") .. " " .. stop.name, function() return Route.setRule(stop, "optional", not stop.optional) end) end },
         { id = "after", label = t("stopAfter"), when = function() return n > 1 and not stop.done, "nothing to come after" end, children = function()
-            local rows = { { id = "any", label = t("stopAfterAny"), checked = function() return stop.after == nil end, run = function() return Route.setRule(stop, "after", nil) end } }
+            local rows = { { id = "any", label = t("stopAfterAny"), checked = function() return stop.after == nil end,
+                run = function() return Actions.edit(t("stopAfter") .. " " .. stop.name, function() return Route.setRule(stop, "after", nil) end) end } }
             for _, other in ipairs(Route.plan.stops) do
                 if other.id ~= stop.id and not other.back then
                     rows[#rows + 1] = { id = "after" .. other.id, label = other.name, checked = function() return stop.after == other.id end,
                         run = function()
-                            local ok, why = Route.setRule(stop, "after", other.id)
-                            if not ok and why == "after" then Game.tell("stopOrderRule") end
-                            return ok, why
+                            return Actions.edit(t("stopAfter") .. " " .. stop.name .. ": " .. other.name, function() return Route.setRule(stop, "after", other.id) end)
                         end }
                 end
             end
@@ -258,34 +329,48 @@ local function stopChildren(ctx)
         end },
         { id = "floor", label = t("stopFloor"), children = function()
             -- Not known: reached on any floor. A floor chosen: reached only there.
-            local rows = { { id = "zAny", label = t("floorAny"), checked = function() return stop.z == nil end, run = function() return Route.setRule(stop, "z", nil) end } }
+            local rows = { { id = "zAny", label = t("floorAny"), checked = function() return stop.z == nil end,
+                run = function() return Actions.edit(t("stopFloor") .. " " .. stop.name, function() return Route.setRule(stop, "z", nil) end) end } }
             for z = -2, 6 do
                 local label = Theme.floor(z, true)
-                rows[#rows + 1] = { id = "z" .. z, label = label, checked = function() return stop.z == z end, run = function() return Route.setRule(stop, "z", z) end }
+                rows[#rows + 1] = { id = "z" .. z, label = label, checked = function() return stop.z == z end,
+                    run = function() return Actions.edit(t("stopFloor") .. " " .. stop.name .. ": " .. label, function() return Route.setRule(stop, "z", z) end) end }
             end
             return rows
         end },
         { id = "recalc", label = t("stopRecalc"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, false) end },
         { id = "recalcOn", label = t("stopRecalcOn"), when = function() return not stop.done, "already reached" end, run = function() return Route.recalculate(stop, true) end },
+        { id = "recalcApproach", label = t("stopRecalcApproach"), when = function() return not stop.done, "already reached" end, run = function()
+            local ok, info = Route.recalculateApproach(stop)
+            if not ok then return false, "no leg to work out" end
+            -- What was kept, or what had to be worked out beyond the approach, said every time.
+            if info.blocked then Game.tell("approachBlocked")
+            elseif info.whole then Game.tell("approachWhole")
+            else Game.tell("approachKept", info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad")) end
+            return info.whole and "whole leg" or "approach only"
+        end },
         { id = "dwell", label = t("stopDwell"), children = function()
-            local rows = { { id = "none", label = t("stopDwellNone"), checked = function() return not stop.dwell end, run = function() return Route.setRule(stop, "dwell", nil) end } }
+            local label = t("stopDwell") .. " " .. stop.name
+            local rows = { { id = "none", label = t("stopDwellNone"), checked = function() return not stop.dwell end, run = function() return Actions.edit(label, function() return Route.setRule(stop, "dwell", nil) end) end } }
             for _, m in ipairs({ 5, 15, 30, 60 }) do
-                rows[#rows + 1] = { id = "m" .. m, label = t("stopDwellMinutes", tostring(m)), checked = function() return stop.dwell == m end, run = function() return Route.setRule(stop, "dwell", m) end }
+                rows[#rows + 1] = { id = "m" .. m, label = t("stopDwellMinutes", tostring(m)), checked = function() return stop.dwell == m end, run = function() return Actions.edit(label, function() return Route.setRule(stop, "dwell", m) end) end }
             end
             return rows
         end },
         { id = "approachClear", label = t("stopApproachClear"), when = function() return stop.approach ~= nil, "no other place set" end,
-            run = function() return Route.setRule(stop, "approach", nil) end },
-        { id = "remove", label = t("stopRemove"), run = function() return Route.removeStop(stop) end },
+            run = function() return Actions.edit(t("stopApproachClear") .. " " .. stop.name, function() return Route.setRule(stop, "approach", nil) end) end },
+        { id = "remove", label = t("stopRemove"), run = function() return Actions.edit(t("stopRemove") .. " " .. stop.name, function() return Route.removeStop(stop) end) end },
     }
 end
 
 -- A change to the whole order, worked out first and shown as before and after; it is put
 -- in place only if the player says so and the route has not changed meanwhile.
 -- What a preview could not show, said to the player.
-local function tellWhy(problem)
+tellWhy = function(problem)
     if problem == "changed" then Game.tell("previewStale")
     elseif problem == "after" then Game.tell("stopOrderRule")
+    elseif problem == "locked" then Game.tell("stopLocked")
+    elseif problem == "nowhere" then Game.tell("bestViaNowhere")
     elseif problem == "superseded" then return
     elseif problem == "same" then Game.tell("orderSame")
     elseif problem == "few" then Game.tell("orderFew")
@@ -294,17 +379,37 @@ local function tellWhy(problem)
 end
 
 -- `start(done)` begins a preview (Route.preview, Route.previewOrder); default: `change`
--- tried on a copy.
-function Actions.preview(label, change, adding, start)
+-- tried on a copy. `edit`, for a change to one row, road or area rather than to the whole
+-- order (PRD 8, NAV-15): such a change is put in place at once when it moves nothing on the
+-- road and nothing in the order (a lock, a floor, a stay, a rule the order already keeps),
+-- and is otherwise shown first as the new length against the old, with the stops reordered
+-- if it does that. `edit.after` runs once it has been applied.
+function Actions.preview(label, change, adding, start, edit)
     start = start or function(done) return Route.preview(change, done) end
+    local function apply(p)
+        local applied, problem = Route.apply(p)
+        if not applied and (problem == "changed" or problem == "gone") then Game.tell("previewStale") end
+        if applied and edit and edit.after then edit.after() end
+        return applied
+    end
     local ok, why = start(function(p, problem)
         if not p then
             Log.step("preview not shown", { label = label, why = problem })
             tellWhy(problem)
             return
         end
+        -- Nothing on the road or in the order moves: nothing to look at first.
+        if edit and p.unchanged then
+            Log.step("edit applied without a preview", { label = label, why = "no leg or order depends on it" })
+            apply(p)
+            return
+        end
         local shorter = p.length < p.before - 0.5
         local text = shorter and t("previewAsk", label, Game.distance(p.length), Game.distance(p.before)) or t("previewSame", label, Game.distance(p.length), Game.distance(p.before))
+        if edit then
+            text = t("editAsk", label, Game.distance(p.length), Game.distance(p.before))
+            if p.reordered then text = text .. " " .. t("editReordered") end
+        end
         -- A stop added: how much longer, by road, and in time.
         if adding then
             local extra = math.max(0, p.length - p.before)
@@ -313,14 +418,22 @@ function Actions.preview(label, change, adding, start)
         end
         -- What it is compared with was still being worked out: said, not passed off as known.
         if p.unsure then text = text .. " " .. t("previewUnsure") end
-        Ask.confirm("route.preview", text, function()
-            local applied, problem = Route.apply(p)
-            if not applied and (problem == "changed" or problem == "gone") then Game.tell("previewStale") end
-            return applied
-        end)
+        Ask.confirm("route.preview", text, function() return apply(p) end)
     end)
     if not ok and why == "after" then Game.tell("stopOrderRule") end
     return ok and "previewing" or false, why
+end
+
+-- One edit of a row, road or area: a change run on a copy, applied at once if it moves
+-- nothing, else shown first (Actions.preview). Returns what a menu entry returns.
+function Actions.edit(label, change, after)
+    return Actions.preview(label, change, false, nil, { after = after })
+end
+
+-- A way in worked out again that found nothing from the road kept: said, since the leg
+-- then had to be worked out whole (Route.recalculateApproach).
+Route.onApproach = function(stop, failed)
+    if failed then Game.tell("approachFailed") end
 end
 
 -- Moves a stop, saying why when the order rules refuse it.
@@ -335,7 +448,9 @@ local function areaChildren(hard)
     return function(ctx)
         local rows = {}
         for _, r in ipairs({ 25, 50, 100, 200 }) do
-            rows[#rows + 1] = { id = "r" .. r, label = t("areaRadius", Game.distance(r)), run = function() return Route.addArea(ctx.target.x, ctx.target.y, r, hard) end }
+            rows[#rows + 1] = { id = "r" .. r, label = t("areaRadius", Game.distance(r)), run = function()
+                return Actions.edit(t(hard and "areaHard" or "areaSoft") .. " " .. t("areaRadius", Game.distance(r)), function() return Route.addArea(ctx.target.x, ctx.target.y, r, hard) end)
+            end }
         end
         return rows
     end
@@ -350,9 +465,13 @@ local areaHard = { id = "areaHard", icon = "map_x", label = function() return t(
 local areaRemove = { id = "areaRemove", icon = "map_x", label = function() return t("areaRemove") end,
     when = function(ctx) return ctx.x ~= nil and #Route.areasAt(ctx.x, ctx.y) > 0, "no area here" end,
     run = function(ctx)
-        local n = 0
-        for _, a in ipairs(Route.areasAt(ctx.x, ctx.y)) do if Route.removeArea(a) then n = n + 1 end end
-        return n > 0
+        local areas = Route.areasAt(ctx.x, ctx.y)
+        -- All of them in one change: one look at what it does, one undo.
+        return Actions.edit(t("areaRemove"), function()
+            local n = 0
+            for _, a in ipairs(areas) do if Route.removeArea(a) then n = n + 1 end end
+            return n > 0
+        end)
     end }
 Actions.areaRemove = areaRemove
 
@@ -445,7 +564,9 @@ function Actions.roadName(key) return key.street and Game.known(key.x, key.y) an
 Actions.lostRoads = function()
     local rows = {}
     for i, key in ipairs(Route.lostRoads()) do
-        rows[#rows + 1] = { id = "lost" .. tostring(i), label = t("roadForget", Actions.roadName(key)), run = function() return Route.dropRoad(key) and (key.street or "?") end }
+        rows[#rows + 1] = { id = "lost" .. tostring(i), label = t("roadForget", Actions.roadName(key)), run = function()
+            return Actions.edit(t("roadForget", Actions.roadName(key)), function() return Route.dropRoad(key) end)
+        end }
     end
     return rows
 end
@@ -470,14 +591,14 @@ Actions.routeChildren = function()
                 local on = true
                 for _, s in ipairs(Route.plan.stops) do if s.back then on = false end end
                 Route.backName = t("routeBackName")
-                return Route.setReturn(on)
+                return Actions.edit(t("routeBack"), function() return Route.setReturn(on) end)
             end },
         { id = "skipOptional", label = t("routeSkipOptional"), when = function()
                 for _, s in ipairs(Route.pending()) do if s.optional then return true end end
                 return false, "no optional stops"
-            end, run = function() return Route.skipOptional() > 0 end },
+            end, run = function() return Actions.edit(t("routeSkipOptional"), function() return Route.skipOptional() > 0 end) end },
         { id = "lost", label = t("roadsLost", tostring(#Route.lostRoads())), when = function() return #Route.lostRoads() > 0, "every road choice matches" end, children = Actions.lostRoads },
-        { id = "roads", label = t("roadsClear"), when = function() return Route.plan ~= nil and (#Route.plan.vias + #Route.plan.avoid + #(Route.plan.prefer or {})) > 0, "no road choices" end, run = function() Route.clearRoads() end },
+        { id = "roads", label = t("roadsClear"), when = function() return Route.plan ~= nil and (#Route.plan.vias + #Route.plan.avoid + #(Route.plan.prefer or {})) > 0, "no road choices" end, run = function() return Actions.edit(t("roadsClear"), Route.clearRoads) end },
         { id = "follow", label = t("routeFollow"), checked = function() return Trip.follow ~= false end, when = function() return Route.plan ~= nil and Route.plan.active, "not following a trip" end,
             run = function() Trip.follow = Trip.follow == false return Trip.follow end },
         { id = "zoom", label = t("routeZoom"), checked = function() return Trip.zoomWithSpeed ~= false end,
@@ -532,7 +653,7 @@ end
 local layers = { id = "layers", icon = "map_eye", label = function() return t("layers") end,
     when = function(ctx) return ctx.surface == "map" and ctx.target ~= nil and (ctx.target.kind == "point" or ctx.target.kind == "building"), "pointing at something" end,
     children = function()
-        local rows = { layer("layerSaved"), layer("layerBuildings"), layer("unexplored") }
+        local rows = { layer("layerSaved"), layer("layerBuildings"), layer("layerSightings"), layer("unexplored") }
         local folders = Places.folders()
         if #folders > 0 then
             local inner = {}
@@ -652,6 +773,28 @@ end
 local followAgain = { id = "follow", icon = "map_arrowsoutheast", label = function() return t("followAgain") end,
     when = function() return Route.plan ~= nil and Route.plan.active and Trip.follow == false, "already following" end,
     run = function() Trip.follow = true return true end }
+Actions.recenter = followAgain
+
+-- The trip as it goes (PRD 3, Navigate): the next stop reached or passed over, the trip
+-- paused or taken up again, the chime. The strip above the hotbar and the Navigate view
+-- offer these same entries.
+Actions.arrived = { id = "arrived", icon = "map_checkmark", label = function() return t("navArrived") end,
+    when = function()
+        if not Route.exists() then return false, "no route" end
+        return Route.nextStop() ~= nil, "no stop to reach"
+    end,
+    run = function() return Route.setDone(Route.nextStop(), true) end }
+Actions.skipStop = { id = "skip", label = function() return t("skipStop") end,
+    when = function() return #Route.pending() > 1, "only one stop left" end,
+    run = function() return Route.setDone(Route.nextStop(), true, true) end }
+Actions.pauseTrip = { id = "pause", label = function() return t("routePause") end,
+    when = function() return Route.exists() and Route.plan.active, "not following" end,
+    run = function() Route.pause() end }
+Actions.resumeTrip = { id = "resume", label = function() return #Route.pending() == 0 and t("routeRestart") or t("routeStart") end,
+    when = function() return Route.exists() and not Route.plan.active, "already following" end,
+    run = function() return Route.start() end }
+Actions.chime = { id = "voice", label = function() return t("chime") end, checked = function() return Options.get("voice") == true end,
+    run = function() Options.toggle("voice") end }
 
 -- How much a place adds to the route if it becomes a stop where it fits best: worked out
 -- on a copy, by road, and offered as a stop.

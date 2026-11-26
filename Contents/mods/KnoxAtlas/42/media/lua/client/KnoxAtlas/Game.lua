@@ -14,6 +14,7 @@ local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local Route = require "KnoxAtlas/Route"
 local Trip = require "KnoxAtlas/Trip"
+local Sightings = require "KnoxAtlas/Sightings"
 local Watch = require "KnoxAtlas/Watch"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Options = require "KnoxAtlas/Options"
@@ -221,6 +222,29 @@ function Game.risk(x, y)
     return Util.clamp(sum / read / 4, 0, 1)
 end
 
+-- The zombies the player can see right now, as the engine works out what the player sees
+-- (IsoPlayer.updateLOS fills getSpottedList every frame, from the squares the player could
+-- see and can see): only what is in sight, never a look at zombies that are loaded but not
+-- seen, and nothing is asked of the server. A zombie playing dead, a dead one, and one on
+-- another floor than the road are not sightings. Called every quarter second.
+function Game.sight(player)
+    if not Options.get("sightings") or isGamePaused() then return end
+    local list = player:getSpottedList()
+    local n = list and list:size() or 0
+    if n == 0 then return end
+    local points = {}
+    for i = 0, n - 1 do
+        local o = list:get(i)
+        if o ~= player and instanceof(o, "IsoZombie") and not o:isDead() and not o:isFakeDead() and math.floor(o:getZ()) == 0 then
+            points[#points + 1], points[#points + 2] = o:getX(), o:getY()
+        end
+    end
+    if #points == 0 then return end
+    local before = Sightings.count
+    local gained = Sightings.see(points, getGameTime():getWorldAgeHours())
+    if gained > 0 then Log.debug("sighting", { zombies = #points / 2, areas = Sightings.count, new = Sightings.count - before, x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
+end
+
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
 -- Data kept with the world by modules of their own, each read and written the same way:
@@ -233,6 +257,8 @@ Game.KEPT = {
     { name = "revisit", module = require "KnoxAtlas/Revisit" },
     { name = "travel", module = require "KnoxAtlas/Travel" },
     { name = "drafts", module = Route.Drafts },
+    { name = "sightings", module = Sightings,
+        after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -576,7 +602,16 @@ function Game.startOver()
     return true
 end
 
-Route.env = { position = Game.position, driving = Game.driving, risk = Game.risk, later = function(step, done, failed) Work.now("route", step, done, failed) end,
+-- The zombies the player saw, for the quiet objective when the setting is on and there are
+-- any: how dangerous each place is by them, and a mark of what that was made from (the
+-- evidence as it stands and the hour, since it ages).
+local function sightedNow()
+    if not Options.get("sightings") or Sightings.count == 0 then return nil end
+    local now, life = getGameTime():getWorldAgeHours(), Options.get("sightingLife")
+    return function(x, y) return Sightings.risk(x, y, now, life) end, "s" .. tostring(Sightings.version) .. ":" .. tostring(math.floor(now)) .. ":" .. tostring(life)
+end
+
+Route.env = { position = Game.position, driving = Game.driving, risk = Game.risk, priorOn = function() return Options.get("riskMap") end, sightings = sightedNow, later = function(step, done, failed) Work.now("route", step, done, failed) end,
     background = function(step, done, failed, key) Work.now(key or "routePreview", step, done, failed) end }
 Trip.env = { now = function() return getTimestampMs() end, arrive = function() return Options.get("arrive") end, offMs = function() return Options.get("reroute") * 1000 end }
 
@@ -624,6 +659,7 @@ function Game.tick()
         fast = now
         Log.guard("trip", Trip.update, player:getX(), player:getY(), player:getZ())
         Log.guard("speed", Game.sampleSpeed, player, now)
+        Log.guard("sightings", Game.sight, player)
         Log.guard("legs", Game.timeLegs, player, now)
         -- The minimap follows speed even with the world map closed.
         if Game.onFastTick then Log.guard("fast", Game.onFastTick) end
@@ -647,6 +683,7 @@ function Game.tick()
     if now - minute >= 60000 then
         minute = now
         Log.guard("perf", Log.flushPerf)
+        Log.guard("sightings prune", function() Sightings.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end)
         -- Reminders that have come due, told once each, above the player's head.
         Log.guard("reminders", function()
             for _, r in ipairs(require("KnoxAtlas/Journal").due(getGameTime():getWorldAgeHours())) do

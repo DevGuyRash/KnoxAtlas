@@ -365,6 +365,109 @@ test("the shortest route matches an exhaustive search on random towns", function
     end
 end)
 
+-- A chosen part of a stretch (PRD 8, NAV-16): checked against Bellman-Ford over (junction,
+-- part driven yet), a different algorithm with the rule written out: the part counts when
+-- some traversal of the stretch, whole or begun or ended on it, covers it in an allowed way.
+test("a chosen part of a stretch is driven in the chosen way and the cost matches an exhaustive oracle", function()
+    math.randomseed(11)
+    local checked, mid, unreachable = 0, 0, 0
+    for _ = 1, 12 do
+        local raw = {}
+        for i = 0, 4 do
+            raw[#raw + 1] = street("H" .. i, 6, 0, i * 100 + math.random(0, 30), 400, i * 100 + math.random(0, 30))
+            raw[#raw + 1] = street("V" .. i, 6, i * 100 + math.random(0, 30), 0, i * 100 + math.random(0, 30), 430)
+        end
+        Roads.build(raw)
+        local long = {}
+        for _, e in ipairs(Roads.edges) do if e.length >= 80 and e.a ~= e.b then long[#long + 1] = e end end
+        local function at(e) return e.length * (0.25 + 0.5 * math.random()) end
+        for _ = 1, 10 do
+            local E = long[math.random(#long)]
+            local lo = E.length * (0.2 + 0.25 * math.random())
+            local hi = math.min(lo + 8 + E.length * 0.4 * math.random(), E.length * 0.85)
+            local Es, Et = long[math.random(#long)], long[math.random(#long)]
+            if math.random() < 0.3 then Es = E end
+            if math.random() < 0.3 then Et = E end
+            local ps, pt = at(Es), at(Et)
+            local choice = math.random(3) -- 1: from a to b, 2: from b to a, 3: either
+            local function ok(way) return choice == 3 or choice == way end
+            local sx, sy = Roads.pointAlong(Es.pts, Es.cum, ps)
+            local tx, ty = Roads.pointAlong(Et.pts, Et.cum, pt)
+            -- The oracle.
+            local inf, dist = math.huge, {}
+            for _, n in ipairs(Roads.nodes) do dist[n.id] = { [false] = inf, [true] = inf } end
+            local function relax(n, covered, cost) if cost < dist[n.id][covered] then dist[n.id][covered] = cost return true end return false end
+            local best = inf
+            local function covers(e, from, to) -- driven from position `from` to `to` along e
+                if e ~= E then return false end
+                if to >= from then return ok(1) and from <= lo and to >= hi end
+                return ok(2) and from >= hi and to <= lo
+            end
+            if Es == Et then
+                if covers(Es, ps, pt) then best = math.abs(pt - ps) end
+            end
+            relax(Es.a, covers(Es, ps, 0), ps) relax(Es.b, covers(Es, ps, Es.length), Es.length - ps)
+            local changed = true
+            while changed do
+                changed = false
+                for _, e in ipairs(Roads.edges) do
+                    if e.a ~= e.b then
+                        for _, c in ipairs({ false, true }) do
+                            if dist[e.a.id][c] < inf and relax(e.b, c or covers(e, 0, e.length), dist[e.a.id][c] + e.length) then changed = true end
+                            if dist[e.b.id][c] < inf and relax(e.a, c or covers(e, e.length, 0), dist[e.b.id][c] + e.length) then changed = true end
+                        end
+                    end
+                end
+            end
+            for _, c in ipairs({ false, true }) do
+                if dist[Et.a.id][c] < inf and (c or covers(Et, 0, pt)) then best = math.min(best, dist[Et.a.id][c] + pt) end
+                if dist[Et.b.id][c] < inf and (c or covers(Et, Et.length, pt)) then best = math.min(best, dist[Et.b.id][c] + Et.length - pt) end
+            end
+            -- The search.
+            local step, out = Roads.routeJob(sx, sy, tx, ty, { objective = "short" }, { E }, { choice < 3 and choice or nil }, { { lo, hi } })
+            while not step() do end
+            if best == inf then
+                -- A stretch on its own (no street crosses it): the search may leave the road for
+                -- the main network, which the oracle does not model; not compared.
+                unreachable = unreachable + 1
+            else
+                assert(out.route, "a route: " .. tostring(out.why))
+                near(out.route.length, best, 0.05, "part " .. string.format("%.0f-%.0f", lo, hi) .. " of a " .. string.format("%.0f", E.length) .. " stretch, choice " .. choice)
+                -- The span the route says it drove is the part.
+                local span = out.route.viaSpans[1]
+                assert(span, "the part is recorded")
+                near(span[2] - span[1], hi - lo, 0.05, "driven span")
+                if Es == E or Et == E then mid = mid + 1 end
+            end
+            checked = checked + 1
+        end
+    end
+    eq(checked, 120) eq(mid > 20, true, "the stops on the stretch itself were covered: " .. mid) eq(unreachable < 60, true, "most cases had a way: " .. unreachable)
+end)
+test("a part is driven in the chosen way: the way in turns round at the junction, never in the middle of the stretch", function()
+    -- Main St between the side streets (x=100 to x=300) is 200 long. Start on B St near
+    -- Main St, east of the part; the part is the 100 tiles from x=150 to x=250 and is to be
+    -- driven eastwards. Turning round in the middle of the stretch is not a thing roads
+    -- offer here, so the way in goes west along Main St past the part to the junction at
+    -- x=100 (10 down B St's end, then 200), turns round there and drives 50 east to the
+    -- part's start, then the 100 of the part: 10 + 200 + 50 + 100.
+    Roads.build({ street("Main St", 8, 0, 100, 400, 100), street("A St", 6, 100, 0, 100, 96), street("B St", 6, 300, 0, 300, 96), street("Back St", 6, 97, 0, 303, 0) })
+    local main
+    for _, e in ipairs(Roads.edges) do if e.street.name == "Main St" and e.a.x >= 99 and e.b.x <= 301 then main = e end end
+    local eastwards = main.a.x < main.b.x and 1 or 2
+    -- Positions along the stretch are measured from its end a: from x=100 when that is a, else from x=300.
+    local lo, hi = 50, 150
+    local r = Roads.route(300, 90, 250, 90, { objective = "short" }, { main }, { eastwards }, { { lo, hi } })
+    assert(r)
+    near(r.length, 10 + 200 + 50 + 100, 1)
+    -- Westwards instead: 10 to Main St, 50 west to the part's east end (x=250), the 100 of
+    -- the part to x=150, 50 more to the junction at x=100, round, and 150 east to x=250.
+    local westwards = eastwards == 1 and 2 or 1
+    r = Roads.route(300, 90, 250, 90, { objective = "short" }, { main }, { westwards }, { { lo, hi } })
+    assert(r)
+    near(r.length, 10 + 50 + 100 + 50 + 150, 1)
+end)
+
 -- Guidance ---------------------------------------------------------------------------
 local px, py, now, driving = 0, 0, 0, true
 Route.env = { position = function() return px, py end, driving = function() return driving end }
@@ -863,6 +966,397 @@ test("a saved route is a copy and reloads unstarted", function()
     Route.goTo({ name = "A", x = 100, y = 100 }) Places.saveRoute("Run", Route.export())
     Route.addStop({ name = "B", x = 200, y = 100 }, "last")
     Places.load() Route.load(Places.routes[1]) eq(names(), "A") eq(Route.plan.active, false)
+end)
+
+-- Part of a stretch in the plan, the leg and the trip (NAV-16) --------------------------------
+local function mainPart(x1, x2, heading)
+    return { x1 = x1, y1 = 100, x2 = x2, y2 = 100 }, heading
+end
+test("a chosen part of a stretch is what the leg drives, and only that part is ticked off", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    local edge = Roads.at(200, 100, 10)
+    local part, heading = mainPart(150, 250, "E")
+    eq(Route.chooseRoad(edge, "use", heading, part), true)
+    local leg = Route.legs[1]
+    eq(leg.direct, nil)
+    -- From x=130: 20 east to the part, its 100, 50 more to the junction at x=300, 10 up B St.
+    near(leg.length, 20 + 100 + 50 + 10, 1)
+    near(leg.viaSpans[1][2] - leg.viaSpans[1][1], 100, 0.5, "the part, not the stretch")
+    eq(Route.roadChoice(edge), "use") eq(select(3, Route.roadChoice(edge)).x2, 250)
+    -- Driving: the part is ticked off at its end, not before and not at the stretch's end.
+    Route.start()
+    local ticked = {}
+    for _, p in ipairs({ { 140, 100 }, { 170, 100 }, { 200, 100 }, { 240, 100 }, { 262, 100 }, { 298, 100 } }) do
+        now = now + 1000 px, py = p[1], p[2]
+        Trip.update(px, py, 0)
+        ticked[#ticked + 1] = Route.plan.vias[1].passed and "y" or "n"
+    end
+    eq(table.concat(ticked), "nnnnyy", "ticked once its end was reached having been on it, not before")
+end)
+test("a part shorter than the steps between samples is still driven when the player passed through it", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 190, y1 = 100, x2 = 196, y2 = 100 })
+    Route.start()
+    for _, p in ipairs({ { 140, 100 }, { 170, 100 }, { 186, 100 } }) do now = now + 1000 px, py = p[1], p[2] Trip.update(px, py, 0) end
+    eq(Route.plan.vias[1].passed, nil, "before it")
+    -- A quarter of a second later the car is 14 tiles on: the part lay between the two samples.
+    now = now + 250 px, py = 200, 100 Trip.update(px, py, 0)
+    eq(Route.plan.vias[1].passed, true, "driven")
+    -- A jump no vehicle makes (a teleport) is not driving through it.
+    town2() px, py, now = 130, 100, 0
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 190, y1 = 100, x2 = 196, y2 = 100 })
+    Route.start()
+    now = 1000 px, py = 140, 100 Trip.update(px, py, 0)
+    now = 1250 px, py = 260, 100 Trip.update(px, py, 0)
+    eq(Route.plan.vias[1].passed, nil, "not by being somewhere past it")
+end)
+test("a part whose points are no longer on the road is kept and shown as lost, never moved to another road", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 150, y1 = 100, x2 = 250, y2 = 100 })
+    eq(#Route.lostRoads(), 0)
+    -- The map changed: the same stretch is found, but the points lie 60 tiles off it.
+    Route.plan.vias[1].part = { x1 = 150, y1 = 160, x2 = 250, y2 = 160 }
+    Route.calculate("test")
+    eq(#Route.lostRoads(), 1, "shown") eq(#Route.plan.vias, 1, "and kept")
+    eq(Route.legs[1].missing, true, "the leg says it is without the chosen road")
+    -- Two points too close to be a part of it are lost too.
+    Route.plan.vias[1].part = { x1 = 200, y1 = 100, x2 = 201, y2 = 100 }
+    Route.calculate("test") eq(#Route.lostRoads(), 1)
+    -- A refused part (off the stretch) changes nothing.
+    local undos = #Route.undo
+    eq(Route.chooseRoad(Roads.at(200, 100, 10), "use", "E", { x1 = 150, y1 = 160, x2 = 250, y2 = 160 }), false)
+    eq(#Route.undo, undos, "and is not remembered for undo")
+    Route.clear() Route.resetUndo()
+end)
+test("a saved route keeps the part of a stretch it was given, and a damaged part is refused", function()
+    local plan = { stops = { { id = 1, name = "A", x = 1, y = 1 } }, vias = { { key = { street = "Main St", x = 200, y = 100 }, stop = 1, heading = "E", part = { x1 = 150, y1 = 100, x2 = 250, y2 = 100 } } }, avoid = {} }
+    local back = Places.aRoute(Json.decode(Json.encode(plan)))
+    eq(back ~= nil and back.vias[1].part.x2, 250)
+    for _, bad in ipairs({ "text", { x1 = 1, y1 = 1, x2 = 1, y2 = 1 }, { x1 = 1, y1 = 1, x2 = "a", y2 = 1 }, { x1 = 1, y1 = 1 } }) do
+        plan.vias[1].part = bad
+        eq(Places.aRoute(Json.decode(Json.encode(plan))), nil)
+    end
+end)
+
+-- Scoped edits and recalculation (NAV-15, NAV-17) ----------------------------------------------------
+local function previewOf(change)
+    local got = nil
+    Route.preview(change, function(p) got = p end)
+    return got
+end
+test("a preview says whether the change moves anything on the road or in the order", function()
+    town2() px, py, now, driving = 100, 10, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+    local one, two = Route.plan.stops[1], Route.plan.stops[2]
+    -- Rules that only describe a stop or the trip leave every leg depending on what it did.
+    eq(previewOf(function() return Route.setRule(one, "locked", true) end).unchanged, true, "a lock")
+    eq(previewOf(function() return Route.setRule(one, "optional", true) end).unchanged, true, "optional")
+    eq(previewOf(function() return Route.setRule(one, "dwell", 15) end).unchanged, true, "a stay")
+    eq(previewOf(function() return Route.setRule(one, "z", 2) end).unchanged, true, "a floor")
+    eq(previewOf(function() return Route.setRule(two, "after", one.id) end).unchanged, true, "only after a stop it already follows")
+    -- What moves a leg or the order does not.
+    eq(previewOf(function() return Route.removeStop(two) end).unchanged, false, "a stop removed")
+    eq(previewOf(function() return Route.chooseRoad(Roads.at(200, 100, 10), "use") end).unchanged, false, "a road to use")
+    eq(previewOf(function() return Route.moveStop(two, 1) end).unchanged, false, "the order")
+    eq(previewOf(function() return Route.setReturn(true) end).unchanged, false, "a way back")
+    eq(previewOf(function() return Route.addArea(200, 100, 50, true) end).unchanged, false, "an area")
+    eq(previewOf(function() return Route.setRule(one, "approach", { x = 200, y = 0 }) end).unchanged, false, "somewhere else to leave the vehicle")
+    -- Nothing was touched by any of them.
+    eq(names(), "One,Two") eq(one.locked, nil) eq(#Route.plan.vias, 0) eq(#Route.undo, 2, "only going there and adding a stop were remembered")
+    -- An unchanged one applied is still one change, undone in one step.
+    local p = previewOf(function() return Route.setRule(one, "locked", true) end)
+    eq(Route.apply(p), true) eq(Route.plan.stops[1].locked, true) eq(#Route.undo, 3)
+    Route.undoLast() eq(Route.plan.stops[1].locked, nil)
+    -- An area is removed from a copy by what it is, not by being the same table.
+    Route.addArea(200, 100, 50, true)
+    p = previewOf(function() return Route.removeArea(Route.plan.areas[1]) end)
+    eq(p ~= nil and #p.plan.areas, 0)
+    Route.clear() Route.resetUndo()
+end)
+test("approach only keeps the way to the chosen road and the road, works out the way in again, and says what it kept", function()
+    town2() px, py, now, driving = 100, 50, 0, true
+    Route.clear() Route.resetUndo()
+    -- Goal in the middle of Back St; Later is down A St, away from where the way in changes.
+    Route.goTo({ name = "Goal", x = 200, y = 0 }) Route.addStop({ name = "Later", x = 100, y = 10 }, "last")
+    Route.chooseRoad(Roads.at(200, 100, 10), "use", "E")
+    local first, second = Route.legs[1], Route.legs[2]
+    -- A St down 50, Main St 200, B St up 100, Back St 100 west.
+    near(first.length, 50 + 200 + 100 + 100, 1)
+    local kept = {}
+    for i = 1, 6 do kept[i] = first.pts[i] end
+    -- B St is shut. Approach only: the way up B St is replaced, the road and the way to it are not.
+    Route.plan.avoid[1] = Roads.keyOf(Roads.at(300, 50, 10))
+    local told = nil
+    Route.onApproach = function(stop, why) told = { stop = stop.name, why = why } end
+    local ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    Route.onApproach = nil
+    eq(ok, true) eq(info.whole, false, "something was kept") eq(info.street, "Main St", "kept up to the end of Main St")
+    local leg = Route.legs[1]
+    eq(leg ~= first, true, "a new leg") eq(Route.legs[2], second, "the next stop's leg is the one it was")
+    for i = 1, 6 do eq(leg.pts[i], kept[i], "the way to the road is as it was") end
+    -- 50 + 200 kept; then back west along Main St 200, up A St 100, east along Back St 100.
+    near(leg.length, 50 + 200 + 200 + 100 + 100, 1)
+    eq(leg.viaSpans[1][2], first.viaSpans[1][2], "the road is where it was")
+    eq(told ~= nil and told.stop, "Goal") eq(told.why, nil)
+    local streets = {}
+    for _, r in ipairs(leg.roads) do streets[#streets + 1] = r.street.name end
+    eq(table.concat(streets, ","), "A St,Main St,A St,Back St", "its roads in order")
+    near(leg.pts[#leg.pts - 1], 200, 0.5) near(leg.pts[#leg.pts], 0, 0.5)
+    eq(leg.edges[Roads.at(300, 50, 10).id], nil, "the shut stretch is not on it")
+    -- No way in from the road kept (the goal's own stretch is shut): the leg is not left with
+    -- the old way, which may be through what is shut; the whole leg is worked out and says what is wrong.
+    Route.plan.avoid = { Roads.keyOf(Roads.at(200, 0, 10)) }
+    local message = "none"
+    Route.onApproach = function(stop, why) message = why end
+    ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    Route.onApproach = nil
+    eq(ok, true) eq(info.whole, false) eq(message, "no way in from the road kept")
+    eq(Route.legs[1].direct, true) eq(Route.legs[1].why, "avoided roads")
+    -- A road kept for it that is now never to be driven is not kept: the whole leg is worked out and that is said.
+    Route.plan.avoid = {}
+    Route.calculate("test")
+    Route.plan.avoid = { Roads.keyOf(Roads.at(100, 25, 10)) }
+    ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    eq(ok, true) eq(info.whole, true) eq(info.blocked, true)
+    -- A leg with no road chosen has no road to keep up to: its whole leg is the approach.
+    Route.plan.avoid = {}
+    Route.calculate("test")
+    ok, info = Route.recalculateApproach(Route.plan.stops[2])
+    eq(ok, true) eq(info.whole, true) eq(info.blocked, nil)
+    Route.clear() Route.resetUndo()
+end)
+test("the time and distance to every stop still to go, each time meaning apart and the stays apart from both", function()
+    town2() px, py, now, driving = 100, 10, 0, true
+    Route.clear() Route.resetUndo()
+    local pace = Route.pace.drive
+    Route.pace.drive = 11
+    Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+    Route.setRule(Route.plan.stops[1], "dwell", 10)
+    -- A St up 10, Back St 200, B St down 10 is 220 tiles in three roads; then 80 more down B St, one road.
+    local list = Route.etas(nil, 10)
+    eq(#list, 2)
+    near(list[1].distance, 220, 1) near(list[2].distance, 300, 1)
+    -- 11 tiles a second and three seconds a turn (four turns by the second stop).
+    near(list[1].expected, 220 / 11 + 3 * 3, 0.5) near(list[2].expected, 300 / 11 + 4 * 3, 0.5)
+    -- At the steady speed of 10 tiles a second: distance over speed, turns not counted.
+    near(list[1].steady, 22, 0.1) near(list[2].steady, 30, 0.1)
+    eq(list[1].stay, 0) eq(list[2].stay, 600, "ten minutes at the first stop come before the second")
+    eq(Route.etas(nil, 1)[1].steady, nil, "no steady speed under two tiles a second")
+    -- While following, the first leg is what is left of it.
+    near(Route.etas(120, nil)[1].distance, 120, 0.01) near(Route.etas(120, nil)[2].distance, 200, 1)
+    Route.pace.drive = pace
+    Route.clear() Route.resetUndo()
+end)
+test("the best leg for a road is the one it costs least to add it to, previewed like any change", function()
+    town2() px, py, now, driving = 100, 90, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "One", x = 100, y = 5 }) Route.addStop({ name = "Two", x = 300, y = 5 }, "last")
+    Route.setObjective("short")
+    local main = Roads.at(200, 100, 10)
+    local got, why = nil, nil
+    Route.previewBestVia(main, {}, function(p, w) got, why = p, w end)
+    assert(got, tostring(why))
+    -- Shortest ways, by hand: on the way to One (85 as it is) the road costs 10 down, the
+    -- 200 of it, then 100 up B St, 200 along Back St and 5 down A St: 515, 430 more. On the
+    -- way from One to Two (210 as it is): 95 down A St, 200, 95 up B St: 390, 180 more.
+    eq(got.stop.name, "Two") eq(got.tried, 2) eq(got.reordered, false)
+    near(got.before, 85 + 210, 1) near(got.length, 85 + 390, 1)
+    eq(#got.plan.vias, 1) eq(got.plan.vias[1].stop, got.stop.id)
+    eq(#Route.plan.vias, 0, "nothing has changed until it is applied")
+    eq(names(), "One,Two")
+    eq(Route.apply(got), true) eq(Route.plan.vias[1].stop, got.stop.id)
+    Route.undoLast() eq(#Route.plan.vias, 0, "one undo takes it back")
+    -- The road is a part of the stretch, in a direction: kept as given.
+    local part = { x1 = 150, y1 = 100, x2 = 250, y2 = 100 }
+    got = nil
+    Route.previewBestVia(main, { heading = "E", part = part }, function(p) got = p end)
+    eq(got.plan.vias[1].part.x2, 250) eq(got.plan.vias[1].heading, "E")
+    -- Changed meanwhile: dropped, never applied over the newer route.
+    local pending, finish
+    Route.env.background = function(st, fin) pending, finish = st, fin end
+    got, why = "none", nil
+    Route.previewBestVia(main, {}, function(p, w) got, why = p, w end)
+    Route.setReturn(true)
+    while not pending() do end
+    finish()
+    Route.env.background = nil
+    eq(got, nil) eq(why, "changed")
+    -- With the order: the stops are tried in a shorter order (the straight-line heuristic), said so.
+    Route.clear() Route.resetUndo() Route.setObjective("short")
+    Route.addMany({ { name = "C", x = 300, y = 5 }, { name = "A", x = 100, y = 5 }, { name = "B", x = 200, y = 5 } }, true)
+    got = nil
+    Route.previewBestVia(main, { reorder = true }, function(p) got = p end)
+    assert(got) eq(got.reordered, true) eq(got.tried, 3)
+    local order = {}
+    for i, s in ipairs(got.plan.stops) do order[i] = s.name end
+    eq(table.concat(order, ","), "A,B,C", "the order the heuristic found")
+    eq(names(), "C,A,B", "the route itself is as it was")
+    Route.clear() Route.resetUndo()
+end)
+test("a part is chosen from one point to another, in the order they were given, or either way", function()
+    town2() px, py, now, driving = 130, 100, 0, true
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "Goal", x = 300, y = 90 })
+    local edge = Roads.at(200, 100, 10)
+    eq(Route.choosePart(edge, 150, 100, 250, 100, false), true)
+    eq(Route.plan.vias[1].heading, "E") eq(Route.plan.vias[1].part.x1, 150)
+    eq(Route.choosePart(edge, 250, 100, 150, 100, false), true)
+    eq(Route.plan.vias[1].heading, "W") eq(Route.plan.vias[1].part.x1, 250)
+    eq(#Route.plan.vias, 1, "a choice for the stretch replaces the one before")
+    eq(Route.choosePart(edge, 150, 100, 250, 100, true), true)
+    eq(Route.plan.vias[1].heading, nil, "either way")
+    -- Too close to be a part of it: refused, and the choice before stays.
+    eq(Route.choosePart(edge, 200, 100, 201, 100, false), false)
+    eq(Route.plan.vias[1].part.x1, 150)
+    Route.clear() Route.resetUndo()
+end)
+
+-- Zombies the player saw (NAV-05) ----------------------------------------------------------------------
+local Sightings = require "KnoxAtlas/Sightings"
+test("frames of one encounter are one observation; a later encounter replaces it; places never seen are not known", function()
+    Sightings.reset()
+    -- Three zombies at once in one 32-tile square (cell 3,3 holds x and y from 96 to 127).
+    eq(Sightings.see({ 100, 100, 110, 100, 120, 110 }, 10), 1) eq(Sightings.count, 1)
+    -- The next quarter second, two of them still in sight: the same encounter, nothing new.
+    eq(Sightings.see({ 100, 100, 110, 100 }, 10.05), 0) eq(Sightings.cells[3 * 100000 + 3].n, 3)
+    -- Two more come into sight: the most seen at once counts, not the sum of the frames.
+    eq(Sightings.see({ 100, 100, 110, 100, 120, 110, 121, 111, 122, 112 }, 10.1), 1) eq(Sightings.cells[3 * 100000 + 3].n, 5)
+    -- Another square is another area.
+    Sightings.see({ 500, 500 }, 10.1) eq(Sightings.count, 2)
+    -- An hour later, one zombie: a new encounter (more than the quarter hour gap), the latest evidence.
+    Sightings.see({ 100, 100 }, 11.2)
+    eq(Sightings.cells[3 * 100000 + 3].n, 1) eq(Sightings.cells[3 * 100000 + 3].at, 11.2) eq(Sightings.count, 2)
+    -- Where nothing was seen there is nothing: nil, not zero.
+    eq(Sightings.risk(2000, 2000, 11.2, 48), nil)
+    -- A hundred zombies are no more than 99 counted (a corrupt count cannot grow).
+    local many = {}
+    for i = 1, 200 do many[i] = 700 end
+    Sightings.see(many, 12) eq(Sightings.cells[21 * 100000 + 21].n, 99)
+    Sightings.reset()
+end)
+test("what was seen counts less as it ages, as exp(-age / life), and is let go once it counts for almost nothing", function()
+    Sightings.reset()
+    Sightings.see({ 100, 100, 110, 100, 120, 110 }, 100)
+    -- Three at once is half of the six that count as certain; at once, no ageing.
+    near(Sightings.risk(100, 100, 100, 48), 0.5, 1e-9)
+    -- After one life, 1/e of that: 0.5 * 0.36788.
+    near(Sightings.risk(100, 100, 148, 48), 0.5 * math.exp(-1), 1e-9)
+    -- Six at once are certain danger, and never more than 1.
+    Sightings.see({ 300, 300, 301, 300, 302, 300, 303, 300, 304, 300, 305, 300, 306, 300 }, 100)
+    near(Sightings.risk(300, 300, 100, 48), 1, 1e-9)
+    -- A longer life, slower ageing.
+    near(Sightings.risk(100, 100, 148, 96), 0.5 * math.exp(-0.5), 1e-9)
+    -- Counted: both still count after a day; pruned past 48 * ln 20 = 143.8 hours (weight under 0.05).
+    local n, newest = Sightings.summary(124, 48) eq(n, 2) near(newest, 24, 1e-9)
+    eq(Sightings.prune(200, 48), 0, "a hundred hours on, a sighting still counts for an eighth")
+    eq(Sightings.prune(250, 48), 2) eq(Sightings.count, 0)
+    n, newest = Sightings.summary(250, 48) eq(n, 0) eq(newest, nil)
+    -- A clock that went back: the sighting is as fresh as now, never worth more than it was.
+    Sightings.see({ 100, 100 }, 100)
+    near(Sightings.risk(100, 100, 50, 48), 1 / 6, 1e-9)
+    Sightings.reset()
+end)
+test("sightings are bounded: past the most kept the one seen longest ago is let go", function()
+    Sightings.reset()
+    local most = Sightings.MOST
+    Sightings.MOST = 3
+    for i = 1, 5 do Sightings.see({ i * 100, 0 }, i) end
+    eq(Sightings.count, 3)
+    local at = {}
+    for _, c in pairs(Sightings.cells) do at[#at + 1] = c.at end
+    table.sort(at)
+    eq(table.concat(at, ","), "3,4,5", "the two seen first were let go")
+    -- Loading more than the limit keeps the newest.
+    local rows = Sightings.rows()
+    rows[#rows + 1] = { t = "cell", cx = 50, cy = 50, n = 2, at = 9, from = 9 }
+    Sightings.load(rows)
+    eq(Sightings.count, 3) eq(Sightings.cells[50 * 100000 + 50] ~= nil, true) eq(Sightings.cells[9 * 100000], nil, "the oldest of those kept (x 300) went")
+    Sightings.MOST = most
+    Sightings.reset()
+end)
+test("sightings survive a save and load, and a damaged row is refused rather than guessed at", function()
+    Sightings.reset()
+    Sightings.see({ 100, 100, 101, 100 }, 7.5) Sightings.see({ 900, 40 }, 8)
+    local rows = Json.decode(Json.encode(Sightings.rows()))
+    Sightings.reset()
+    Sightings.load(rows)
+    eq(Sightings.count, 2) eq(Sightings.cells[3 * 100000 + 3].n, 2) eq(Sightings.cells[3 * 100000 + 3].at, 7.5)
+    eq(Sightings.dirty, false, "what was just read is not to be written again")
+    local good = { t = "cell", cx = 3, cy = 3, n = 2, at = 7.5, from = 7 }
+    eq(Sightings.accept(good), good)
+    for _, bad in ipairs({ { n = 0 }, { n = 100 }, { n = 1.5 }, { cx = -1 }, { cx = 1.5 }, { cy = "a" }, { at = 1 / 0 }, { at = 0 / 0 }, { from = 8 }, { t = "other" } }) do
+        local row = { t = good.t, cx = good.cx, cy = good.cy, n = good.n, at = good.at, from = good.from }
+        for k, v in pairs(bad) do row[k] = v end
+        eq(Sightings.accept(row), nil)
+    end
+    Sightings.reset()
+end)
+test("the quiet route goes by the map's danger and by what was seen, as two layers; a sighting moves the route, switching them off moves it back", function()
+    town2() px, py, now, driving = 100, 60, 0, true
+    Route.clear() Route.resetUndo()
+    local env = { risk = Route.env.risk, sightings = Route.env.sightings, priorOn = Route.env.priorOn }
+    Sightings.reset()
+    local on = true
+    Route.env.risk = function() return 0.1 end
+    Route.env.priorOn = function() return on end
+    Route.env.sightings = function()
+        if Sightings.count == 0 then return nil end
+        return function(x, y) return Sightings.risk(x, y, 100, 48) end, "s" .. Sightings.version
+    end
+    local function streets()
+        local out = {}
+        for _, r in ipairs(Route.legs[1].roads) do out[#out + 1] = r.street.name end
+        return table.concat(out, ",")
+    end
+    Route.goTo({ name = "Goal", x = 300, y = 60 })
+    Route.setObjective("quiet")
+    -- The map says 0.1 everywhere: the shorter way, Main St (40 + 200 + 40 against 60 + 200 + 60).
+    eq(streets(), "A St,Main St,B St")
+    -- Six zombies seen at once in the squares that two of the four points along Main St fall in
+    -- (x 166.7 is in the square 160-192, x 233.3 in 224-256, both at y 100): half of Main St's
+    -- points are certain danger. Its risk goes from 0.1 to 1 - 0.9 * 0.5 = 0.55: 860 for the
+    -- stretch, against 320 for Back St. Back St wins whatever the rest costs.
+    local six = {}
+    for i = 1, 6 do six[#six + 1], six[#six + 2] = 170, 100 end
+    for i = 1, 6 do six[#six + 1], six[#six + 2] = 240, 100 end
+    Sightings.see(six, 100)
+    Route.calculate("sighted")
+    eq(streets(), "A St,Back St,B St", "the route is worked out again from the new evidence")
+    -- The layers are separate: the map's own danger switched off leaves the sightings alone.
+    on = false
+    Route.calculate("map off")
+    eq(streets(), "A St,Back St,B St", "the sightings alone still send it round")
+    -- Sightings not used (the setting off, nothing to go by): the map's danger alone, as before.
+    local saved = Route.env.sightings
+    Route.env.sightings = function() return nil end
+    on = true
+    Route.calculate("sightings off")
+    eq(streets(), "A St,Main St,B St", "without the evidence the shorter way")
+    -- Both off: nothing to go by, so the shortest way (never a made-up danger).
+    on = false
+    Route.calculate("both off")
+    eq(streets(), "A St,Main St,B St")
+    -- Evidence aged away counts for nothing: the route is back on Main St.
+    on = true
+    Route.env.sightings = function()
+        return function(x, y) return Sightings.risk(x, y, 100 + 48 * 6, 48) end, "aged"
+    end
+    Route.calculate("aged")
+    eq(streets(), "A St,Main St,B St")
+    Route.env.sightings = saved
+    Route.env.risk, Route.env.sightings, Route.env.priorOn = env.risk, env.sightings, env.priorOn
+    Sightings.reset()
+    Route.setObjective("fast")
+    Route.clear() Route.resetUndo()
 end)
 
 -- Memory -----------------------------------------------------------------------------
@@ -2321,6 +2815,249 @@ test("best order is worked out in steps and previewed only if the route did not 
     eq(type(got2), "table") eq(Route.plan.stops[1].name, before, "a preview changes nothing")
     eq(Route.apply(got2), true) eq(Route.plan.stops[1].name, "s10")
     Route.clear()
+end)
+
+-- The Navigate view (UX-03) -----------------------------------------------------------------------
+test("Navigate shows the next maneuver, the street, the stops with both time meanings, and being off the route, from the one route and trip", function()
+    -- Loading the view loads Theme, which asks the game for fonts, and Game, which sets the
+    -- game's own Route.env and Trip.env: the tests' ones are put back.
+    UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+    getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sp, sd, sk, ss, sg = Game.position, Game.distance, Game.known, Game.steadySpeed, getText
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    Game.distance = function(d) return tostring(math.floor(d)) .. "m" end
+    Game.known = function() return true end
+    Game.steadySpeed = function() return 10 end
+    local ok, why = pcall(function()
+    town2() px, py, now, driving = 100, 60, 0, true
+    Game.position = function() return px, py, 0 end
+    Route.clear() Route.resetUndo()
+    local pace = Route.pace.drive Route.pace.drive = 11
+    Route.goTo({ name = "One", x = 300, y = 60 }) Route.addStop({ name = "Two", x = 10, y = 100 }, "last")
+    Route.setRule(Route.plan.stops[1], "dwell", 10)
+    Route.start()
+    now = 1000 px, py = 100, 80 Trip.update(px, py, 0)
+    local v = Navigate.view(nil, nil)
+    -- The maneuver and where it leads, from the same view the strip above the hotbar shows.
+    local main, sub = Navigate.lines(Trip.view)
+    eq(v.title, main) eq(v.sub, sub) eq(v.navigate, true)
+    eq(string.find(v.title, "turnIn", 1, true) ~= nil, true, "the next turn is the first thing said")
+    eq(v.rows[1].title, "navOn(A St)", "the street the player is on")
+    -- Every stop still to go, nearest first, with how far and how long, each meaning of the time.
+    local stops = {}
+    for _, row in ipairs(v.rows) do if row.number then stops[#stops + 1] = row end end
+    eq(#stops, 2) eq(stops[1].title, "One") eq(stops[2].title, "Two")
+    eq(string.find(stops[1].sub, "etaExpected", 1, true) ~= nil, true, "the expected time")
+    eq(string.find(stops[1].sub, "etaSteady", 1, true) ~= nil, true, "the time at the steady speed")
+    eq(string.find(stops[1].sub, "etaDwell", 1, true), nil, "no stay before the first")
+    eq(string.find(stops[2].sub, "etaDwell(600 s", 1, true) ~= nil or string.find(stops[2].sub, "etaDwell(10 min", 1, true) ~= nil, true, "ten minutes at the first stop, apart")
+    -- The distance to the first stop is what is left of its leg: the view's, not the leg's whole length.
+    eq(stops[1].sub:find("^" .. tostring(math.floor(Trip.view.remaining)) .. "m") ~= nil, true)
+    -- Off the route: said, with how far.
+    px, py = 180, 50 now = 1500 Trip.update(px, py, 0)
+    v = Navigate.view(nil, nil)
+    eq(Trip.view.off, true)
+    local said = false
+    for _, row in ipairs(v.rows) do if string.find(row.title, "navOff(", 1, true) then said = true end end
+    eq(said, true, "off the route is a row of its own")
+    -- Paused: the same route, said as not followed; the stops are still listed.
+    Route.pause() Trip.update(px, py, 0)
+    v = Navigate.view(nil, nil)
+    eq(v.title, "navNotFollowing()") eq(#Route.etas(nil, nil), 2)
+    local n = 0
+    for _, row in ipairs(v.rows) do if row.number then n = n + 1 end end
+    eq(n, 2)
+    Route.pace.drive = pace
+    Route.clear() Route.resetUndo()
+    end)
+    Game.position, Game.distance, Game.known, Game.steadySpeed, getText = sp, sd, sk, ss, sg
+    if not ok then error(why, 0) end
+end)
+
+-- Row edits through the menus (NAV-15) -------------------------------------------------------------
+test("an edit that moves nothing applies at once; one that moves the road or the order is asked about first, and can be refused", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sc, st, sd, sg = Ask.confirm, Game.tell, Game.distance, getText
+    local asked, told = {}, {}
+    Ask.confirm = function(_, text, fn) asked[#asked + 1] = { text = text, yes = fn } end
+    Game.tell = function(key) told[#told + 1] = key end
+    Game.distance = function(d) return tostring(math.floor(d + 0.5)) .. "m" end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 100, 10, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "One", x = 300, y = 10 }) Route.addStop({ name = "Two", x = 300, y = 90 }, "last")
+        local one, two = Route.plan.stops[1], Route.plan.stops[2]
+        local undos = #Route.undo
+        -- A lock moves nothing: applied, no question, one undo.
+        Actions.edit("lock", function() return Route.setRule(one, "locked", true) end)
+        eq(#asked, 0) eq(Route.plan.stops[1].locked, true) eq(#Route.undo, undos + 1)
+        Route.undoLast() eq(Route.plan.stops[1].locked, nil)
+        -- Removing a stop moves the road: asked, with before and after; nothing changes until yes.
+        Actions.edit("remove Two", function() return Route.removeStop(two) end)
+        eq(#asked, 1) eq(#Route.plan.stops, 2, "not yet")
+        eq(string.find(asked[1].text, "remove Two", 1, true) ~= nil, true) eq(string.find(asked[1].text, "editAsk(", 1, true) ~= nil, true)
+        -- 220 tiles to One, 300 to Two: the route would be 220 instead of 300.
+        eq(string.find(asked[1].text, "220m,300m", 1, true) ~= nil, true, asked[1].text)
+        asked[1].yes()
+        eq(#Route.plan.stops, 1) eq(#Route.undo, undos + 1)
+        Route.undoLast() eq(#Route.plan.stops, 2, "one undo")
+        -- Asked and refused (the dialog's No never runs it): the route is as it was.
+        Actions.edit("remove Two", function() return Route.removeStop(Route.plan.stops[2]) end)
+        eq(#asked, 2) eq(#Route.plan.stops, 2)
+        -- Said when what was asked is refused by the order rules.
+        Route.setRule(Route.plan.stops[2], "after", Route.plan.stops[1].id)
+        local refused = Actions.edit("move", function() return Route.moveStop(Route.plan.stops[2], 1) end)
+        eq(refused, false) eq(told[#told], "stopOrderRule")
+        -- A stale answer is refused: the route changed after the question was asked.
+        Actions.edit("remove One", function() return Route.removeStop(Route.plan.stops[1]) end)
+        local last = asked[#asked]
+        Route.setReturn(true)
+        last.yes()
+        eq(told[#told], "previewStale") eq(#Route.plan.stops, 3, "nothing applied over the newer route")
+        Route.clear() Route.resetUndo()
+    end)
+    Ask.confirm, Game.tell, Game.distance, getText = sc, st, sd, sg
+    if not ok then error(why, 0) end
+end)
+
+test("the road menu offers a part of a stretch from two clicks, and the best leg for the road, each shown before it applies", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sc, st, sd, sg, sk = Ask.confirm, Game.tell, Game.distance, getText, Game.known
+    Game.known = function() return true end
+    local asked, told = {}, {}
+    Ask.confirm = function(_, text, fn) asked[#asked + 1] = { text = text, yes = fn } end
+    Game.tell = function(key) told[#told + 1] = key end
+    Game.distance = function(d) return tostring(math.floor(d + 0.5)) .. "m" end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 130, 100, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "Goal", x = 300, y = 90 })
+        local road
+        for _, a in ipairs(Actions.map) do if a.id == "road" then road = a end end
+        local edge = Roads.at(200, 100, 10)
+        local function rows(x, y)
+            local out = {}
+            for _, r in ipairs(road.children({ road = edge, x = x, y = y })) do out[r.id] = r end
+            return out
+        end
+        local first = rows(150, 100)
+        eq(first.partEnd.when and first.partEnd.when(), false, "no end before a start")
+        first.partStart.run()
+        eq(told[#told], "partStarted") eq(Actions.partFrom ~= nil, true)
+        local second = rows(250, 100)
+        eq(second.partEnd.when(), true) eq(second.partEither.when(), true)
+        -- Another stretch's menu does not offer the end of this one's part.
+        local other = {}
+        for _, r in ipairs(road.children({ road = Roads.at(100, 50, 10), x = 100, y = 50 })) do other[r.id] = r end
+        eq(other.partEnd.when(), false)
+        second.partEnd.run()
+        eq(#asked, 1, "a part moves the road, so it is shown first") eq(#Route.plan.vias, 0)
+        asked[1].yes()
+        eq(Route.plan.vias[1].part.x1, 150) eq(Route.plan.vias[1].part.x2, 250) eq(Route.plan.vias[1].heading, "E")
+        eq(Actions.partFrom, nil, "the first point is used up")
+        -- The menu now says it is a part, and the whole-stretch choices are not ticked.
+        local now2 = rows(200, 100)
+        eq(now2.partNow.when(), true) eq(now2.use.checked(), false)
+        -- Best remaining route via the stretch: asks for the question with what was tried.
+        now2.best.children()[1].run()
+        eq(#asked >= 2, true)
+        local text = asked[#asked].text
+        eq(string.find(text, "bestViaAsk(", 1, true) ~= nil, true, text)
+        eq(string.find(text, "bestViaKept", 1, true) ~= nil, true, "the order is kept, said")
+        Route.clear() Route.resetUndo()
+    end)
+    Ask.confirm, Game.tell, Game.distance, getText, Game.known = sc, st, sd, sg, sk
+    if not ok then error(why, 0) end
+end)
+
+test("only zombies in sight are noted: not the player, the dead, another floor or other creatures; nothing while paused or switched off", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Game = require "KnoxAtlas/Game"
+    local Options = require "KnoxAtlas/Options"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local si, sp, sg = instanceof, isGamePaused, getGameTime
+    local paused = false
+    instanceof = function(o, name) return o.kind == name end
+    isGamePaused = function() return paused end
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    local ok, why = pcall(function()
+        Sightings.reset()
+        local function creature(kind, x, y, z, flags)
+            flags = flags or {}
+            return { kind = kind, getX = function() return x end, getY = function() return y end, getZ = function() return z end,
+                isDead = function() return flags.dead or false end, isFakeDead = function() return flags.fake or false end }
+        end
+        local player = creature("IsoPlayer", 105, 105, 0)
+        local list = { player, creature("IsoZombie", 100, 100, 0), creature("IsoZombie", 101, 100, 0, { dead = true }), creature("IsoZombie", 102, 100, 0, { fake = true }),
+            creature("IsoZombie", 103, 100, 1.2), creature("IsoSurvivor", 104, 100, 0), creature("IsoZombie", 130, 100, 0.4) }
+        player.getSpottedList = function() return { size = function() return #list end, get = function(_, i) return list[i + 1] end } end
+        Game.sight(player)
+        -- Two zombies count: one at (100,100) in the square 3,3, one at (130,100) in the same square: x 96 to 127 is 3, 130 is 4.
+        eq(Sightings.count, 2) eq(Sightings.cells[3 * 100000 + 3].n, 1) eq(Sightings.cells[4 * 100000 + 3].n, 1)
+        -- Nothing in sight, or nothing asked of a player with no list: nothing noted, no error.
+        Sightings.reset()
+        list = { player }
+        Game.sight(player) eq(Sightings.count, 0)
+        player.getSpottedList = function() return nil end
+        Game.sight(player) eq(Sightings.count, 0)
+        -- Paused: the list is last frame's, not noted. Switched off: not noted.
+        list = { player, creature("IsoZombie", 100, 100, 0) }
+        player.getSpottedList = function() return { size = function() return #list end, get = function(_, i) return list[i + 1] end } end
+        paused = true Game.sight(player) eq(Sightings.count, 0)
+        paused = false Options.world.sightings = false Game.sight(player) eq(Sightings.count, 0)
+        Options.world.sightings = nil Game.sight(player) eq(Sightings.count, 1)
+    end)
+    Options.world.sightings = nil
+    instanceof, isGamePaused, getGameTime = si, sp, sg
+    Sightings.reset()
+    if not ok then error(why, 0) end
+end)
+test("the route says what a quiet route goes by: both layers, the sightings, or nothing", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Options = require "KnoxAtlas/Options"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local sg, st = getGameTime, getText
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        town2() px, py, now, driving = 100, 60, 0, true
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "Goal", x = 300, y = 60 })
+        eq(Navigate.riskRow(), nil, "not a quiet route: nothing to say")
+        Route.setObjective("quiet")
+        Sightings.reset()
+        eq(Navigate.riskRow().title, "quietNoSightings()")
+        Sightings.see({ 100, 100, 101, 100 }, 90)
+        local row = Navigate.riskRow()
+        eq(row.title, "quietSightings(1)") eq(string.find(row.sub, "quietSightingsHelp(10 h", 1, true) ~= nil, true, row.sub)
+        Options.world.riskMap = false
+        eq(Navigate.riskRow().title, "quietSightingsOnly(1)")
+        Options.world.sightings = false
+        eq(Navigate.riskRow().title, "quietNone()")
+        Options.world.riskMap = nil
+        eq(Navigate.riskRow().title, "quietMapOnly()")
+    end)
+    Options.world.riskMap, Options.world.sightings = nil, nil
+    getGameTime, getText = sg, st
+    Sightings.reset()
+    Route.setObjective("fast")
+    Route.clear() Route.resetUndo()
+    if not ok then error(why, 0) end
 end)
 
 -- Fourth review (Claude and GPT) -----------------------------------------------------------
