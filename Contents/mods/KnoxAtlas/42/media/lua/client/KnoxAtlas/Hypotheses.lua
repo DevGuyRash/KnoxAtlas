@@ -1,8 +1,8 @@
 -- What the loot respawn interval could be, when the game does not say (PRD 11, RSP-07).
 --
 -- Only used when the rules cannot be read: a direct setting always wins (RSP-01). The
--- candidates are a fixed, small set of intervals plus "something else" (no respawn,
--- another mod's rule, other players), so the work is bounded and no candidate is ever
+-- candidates are a fixed, small set of intervals, "no respawn", and "something else"
+-- (another mod's rule, other players), so the work is bounded and no candidate is ever
 -- the answer just because it is the largest. Each revisit of a looted container weighs
 -- them: new contents after h hours fit intervals of h or less (the refill roll is taken
 -- as a half), and fit longer ones only by chance; nothing new fits longer intervals
