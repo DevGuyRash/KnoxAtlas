@@ -1814,6 +1814,73 @@ test("a reminder is told once when it comes due, and can be dismissed", function
     Journal.reset()
 end)
 
+-- Transformations and gaps, apart from net changes (PRD 9: "Observable changes") ---------------------------------
+test("what the game turns into something else by itself is not counted as one thing removed and another added", function()
+    -- Three ice creams before; two melted ones, nails and the axe now. Food.updateRotting swaps a rotten item for its
+    -- ReplaceOnRotten type, so two of the three are the melted ones; the third was taken.
+    local added, removed, became = Memory.settle({ Ice = 3, Axe = 1 }, { Melted = 2, Axe = 1, Nail = 4 }, { Ice = "Melted" })
+    eq(became["Ice>Melted"], 2) eq(removed.Ice, 1) eq(added.Melted, nil) eq(added.Nail, 4) eq(Util.count(became), 1)
+    -- The target must really have arrived: a removal alone is only a removal.
+    added, removed, became = Memory.settle({ Ice = 3 }, {}, { Ice = "Melted" })
+    eq(removed.Ice, 3) eq(Util.isEmpty(became), true)
+    -- More melted ones than ice creams that went: only as many as went are transformations.
+    added, removed, became = Memory.settle({ Ice = 1, Melted = 1 }, { Melted = 4 }, { Ice = "Melted" })
+    eq(became["Ice>Melted"], 1) eq(added.Melted, 2) eq(removed.Ice, nil)
+    -- Nothing declared, nothing claimed.
+    added, removed, became = Memory.settle({ Ice = 1 }, { Melted = 1 }, nil)
+    eq(removed.Ice, 1) eq(added.Melted, 1) eq(Util.isEmpty(became), true)
+end)
+test("a visit that finds only melted food is a transformation, with no new contents for the revisit model", function()
+    Memory.reset() Journal.reset()
+    Memory.observe(seen({ Ice = 2 }, 10, { becomes = { Ice = "Melted" } }), true)
+    local r, change = Memory.observe(seen({ Melted = 2 }, 50), true)
+    eq(Util.isEmpty(change.added), true) eq(Util.isEmpty(change.removed), true) eq(change.became["Ice>Melted"], 2)
+    local e = Journal.add(r, change, 50, nil)
+    eq(#Journal.entries, 1, "no change entry beside it: nothing was added or removed") eq(e.kind, "transform") eq(e.turned, 2) eq(e.since, 10) eq(e.at, 50)
+    -- A change that is both: two entries, each of its own kind.
+    Memory.observe(seen({ Ice = 1, Melted = 2 }, 60, { becomes = { Ice = "Melted" } }), true)
+    r, change = Memory.observe(seen({ Melted = 3, Nail = 1 }, 90), true)
+    Journal.add(r, change, 90, nil)
+    eq(#Journal.entries, 3) eq(Journal.entries[2].kind, "change") eq(Journal.entries[2].gained, 1) eq(Journal.entries[3].kind, "transform")
+    Journal.load(Journal.rows())
+    eq(#Journal.entries, 3, "all kinds are read back") eq(Journal.entries[3].became["Ice>Melted"], 1)
+    Memory.reset() Journal.reset()
+end)
+test("what the game declared a container's food becomes is kept with it and read back checked", function()
+    files = {} Store.open(1) Memory.reset()
+    Memory.observe(seen({ Ice = 2 }, 1, { becomes = { Ice = "Melted" } }), true)
+    Memory.save() Memory.load()
+    eq(Memory.find("10,10,0:crate:0", 10, 10).becomes.Ice, "Melted")
+    local row = { key = "k", x = 1, y = 1, type = "crate", items = { Ice = 1 }, becomes = { Ice = 5 }, at = 1 }
+    local dir = "KnoxAtlas/" .. Store.world .. "/"
+    files[dir .. "cells.txt"] = '{"cell":"0_0"}\n#end'
+    files[dir .. "seen-0_0.txt"] = Json.encode(row) .. "\n#end"
+    Memory.load()
+    eq(Memory.find("k", 1, 1).becomes, nil, "a declaration that is not type to type is not kept")
+end)
+test("a span nobody saw is a gap of its own, once, and only when it is long enough to matter", function()
+    Journal.reset()
+    eq(Journal.session(100, 100.5, true), nil, "half an hour is not a gap") eq(Journal.session(nil, 50, true), nil, "nothing stamped before: nothing known")
+    local g = Journal.session(100, 172, true)
+    eq(g.kind, "gap") eq(g.why, "away") eq(g.since, 100) eq(g.at, 172)
+    eq(Journal.session(100, 172, true), g, "the same span is not told twice")
+    eq(Journal.session(200, 400, false).why, "unrecorded", "in single player the world did not go on without you: the game ended without a save")
+    eq(Journal.gap({ why = "because", since = 1, at = 2 }, 2, nil), nil, "only the reasons the journal knows")
+    eq(Journal.gap({ why = "away", since = 5, at = 2 }, 2, nil), nil)
+    local u = Journal.gap({ why = "unsynced", since = 300, at = 305, key = "1,1,0:crate:0", x = 1, y = 1, z = 0, name = "crate" }, 305, nil)
+    eq(u.key, "1,1,0:crate:0")
+    eq(Journal.gap({ why = "unsynced", since = 300, at = 310, key = "1,1,0:crate:0", x = 1, y = 1, z = 0 }, 310, nil), u, "the same container from the same last sight is one gap")
+    -- A change whose interval spans 90 to 180 holds the first gap (100 to 172) but not the one of one container.
+    eq(#Journal.gapsWithin(90, 180), 1) eq(Journal.gapsWithin(90, 180)[1].since, 100) eq(#Journal.gapsWithin(172, 180), 0, "a gap that ended when the interval began does not touch it")
+    Journal.load(Journal.rows())
+    eq(#Journal.entries, 3, "kept") eq(Journal.entries[1].why, "away") eq(Journal.entries[2].key, "1,1,0:crate:0")
+    local rows = Journal.rows()
+    rows[#rows + 1] = { t = "gap", at = 5, since = 1, why = "nonsense" }
+    rows[#rows + 1] = { t = "transform", at = 5, since = 1, key = "k", x = 1, y = 1, became = { a = "text" } }
+    eq(Journal.accept(rows[#rows]), nil, "a transformation whose count is not a number is set aside") eq(Journal.accept(rows[#rows - 1]), nil)
+    Journal.reset()
+end)
+
 -- Revisits ---------------------------------------------------------------------------------
 local Revisit = require "KnoxAtlas/Revisit"
 test("revisit groups: a Beta(1,1) mean, one outcome per building and window, rules generations apart", function()

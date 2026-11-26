@@ -400,7 +400,11 @@ local function memoryView(sel)
         for _, e in ipairs(Journal.recent(15)) do
             -- When it happened is only known to lie between the two visits.
             local when = t("journalBetween", Actions.ago(now - e.since), Actions.ago(now - e.at))
-            rows[#rows + 1] = { title = e.name, sub = t("journalCounts", tostring(e.gained), tostring(e.lost)) .. "  -  " .. when, icon = "map_lock", run = function() Actions.centerOn(e.x, e.y) end }
+            -- Net changes, what the game turned into something else, and spans nobody saw are said apart.
+            local what = Actions.journalWhat(e)
+            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. t("journalHoldsGap") end
+            rows[#rows + 1] = { title = e.name or t("journalWorld"), sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
+                run = e.x and function() Actions.centerOn(e.x, e.y) end or nil }
         end
     end
     if #m.changed > 0 then

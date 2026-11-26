@@ -232,7 +232,13 @@ end
 -- steps, saved when dirty and cleared when the player starts over.
 Game.KEPT = {
     { name = "journal", module = require "KnoxAtlas/Journal",
-        after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("journal")) end },
+        after = function(m)
+            local now = getGameTime():getWorldAgeHours()
+            m.prune(now, Options.get("journal"))
+            -- Time this client was not in the world, or the game ended without a save, is a gap.
+            local gap = m.session(Store.lastAge, now, isClient())
+            if gap then Log.info("journal", { what = "gap since last session", why = gap.why, since = gap.since, now = now }) end
+        end },
     { name = "revisit", module = require "KnoxAtlas/Revisit" },
     { name = "travel", module = require "KnoxAtlas/Travel" },
     { name = "drafts", module = Route.Drafts },

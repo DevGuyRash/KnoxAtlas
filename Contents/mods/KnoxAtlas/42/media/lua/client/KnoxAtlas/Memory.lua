@@ -65,7 +65,29 @@ function Memory.diff(before, after)
     return added, removed
 end
 
--- seen = { key, x, y, z, type, name, room, building, items, count, at, looted, playerMade }
+-- The net difference, with what the game says turned into something else taken out of it.
+-- `becomes` is { [type] = type it becomes } as the game declared it when the container was last
+-- seen (Watch.describe: a food's ReplaceOnRotten, which Food.updateRotting in 42.22.2 acts on:
+-- ice cream melts). Where a type that went and the type it becomes arrived are both there, up to
+-- the smaller of the two counts is a transformation, not a removal and an addition. Returns
+-- added, removed and became, `became` as { ["from>to"] = count }.
+function Memory.settle(before, after, becomes)
+    local added, removed = Memory.diff(before, after)
+    local became = {}
+    for _, from in ipairs(Util.sortedKeys(becomes or {})) do
+        local to = becomes[from]
+        local r, a = removed[from], type(to) == "string" and added[to]
+        if r and a and from ~= to and not string.find(from .. to, ">", 1, true) then
+            local n = math.min(r, a)
+            became[from .. ">" .. to] = n
+            removed[from] = r > n and r - n or nil
+            added[to] = a > n and a - n or nil
+        end
+    end
+    return added, removed, became
+end
+
+-- seen = { key, x, y, z, type, name, room, building, items, count, at, looted, playerMade, becomes }
 -- `fresh` is true when this starts a new visit rather than refreshing the one
 -- already on screen, which is when a difference means something happened meanwhile.
 function Memory.observe(seen, fresh)
@@ -80,10 +102,10 @@ function Memory.observe(seen, fresh)
     local old = cell[seen.key]
     local change = nil
     if old then
-        local added, removed = Memory.diff(old.items, seen.items)
-        local differs = not (Util.isEmpty(added) and Util.isEmpty(removed))
+        local added, removed, became = Memory.settle(old.items, seen.items, old.becomes)
+        local differs = not (Util.isEmpty(added) and Util.isEmpty(removed) and Util.isEmpty(became))
         if fresh and differs then
-            change = { at = seen.at, since = old.at, added = added, removed = removed }
+            change = { at = seen.at, since = old.at, added = added, removed = removed, became = not Util.isEmpty(became) and became or nil }
             seen.change = change
         else
             seen.change = old.change
@@ -362,6 +384,19 @@ local function restored(row)
         for _, n in pairs(row.items) do row.count = row.count + n end
     end
     if type(row.at) ~= "number" then row.at = 0 end
+    -- Only a table of type names to type names; anything else is not what the game declared.
+    if row.becomes ~= nil then
+        local becomes = nil
+        if type(row.becomes) == "table" then
+            for from, to in pairs(row.becomes) do
+                if type(from) == "string" and type(to) == "string" then
+                    becomes = becomes or {}
+                    becomes[intern(from)] = intern(to)
+                end
+            end
+        end
+        row.becomes = becomes
+    end
     return row
 end
 

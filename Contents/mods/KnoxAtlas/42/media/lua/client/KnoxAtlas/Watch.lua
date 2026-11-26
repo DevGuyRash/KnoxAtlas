@@ -16,6 +16,8 @@ function Watch.reset() Watch.visit, Watch.inside, Watch.recheck = nil, nil, nil 
 
 -- In multiplayer contents arrive a moment after the container is first shown.
 local SETTLE_SP, SETTLE_MP = 150, 1200
+-- Past this, a container whose contents have still not arrived is a gap in what could be seen.
+local UNSYNC_MS = 6000
 
 -- Only things that stay put can be remembered by position.
 local function fixture(container)
@@ -59,13 +61,25 @@ function Watch.record(container)
     return key and sq and Memory.find(key, sq:getX(), sq:getY()) or nil, key
 end
 
+-- What is in a container by type, how many items, and what the game says some of it turns into by
+-- itself: { [type] = type } for food with a ReplaceOnRotten (42.22.2: Food.updateRotting swaps a
+-- rotten item for module.target in the same container, on the server or in single player only).
+-- Looked at once per type, not per item.
 local function contents(container)
-    local items, counts = container:getItems(), {}
+    local items, counts, becomes = container:getItems(), {}, nil
     for i = 0, items:size() - 1 do
-        local t = items:get(i):getFullType()
+        local item = items:get(i)
+        local t = item:getFullType()
+        if counts[t] == nil and instanceof(item, "Food") then
+            local to = item:getReplaceOnRotten()
+            if to and to ~= "" then
+                becomes = becomes or {}
+                becomes[t] = string.find(to, ".", 1, true) and to or (item:getModule() .. "." .. to)
+            end
+        end
         counts[t] = (counts[t] or 0) + 1
     end
-    return counts, items:size()
+    return counts, items:size(), becomes
 end
 
 -- Only the server is told that something was taken.
@@ -76,11 +90,11 @@ local function looted(container)
 end
 
 local function describe(container, key, sq, parent)
-    local counts, n = contents(container)
+    local counts, n, becomes = contents(container)
     local room, building = sq:getRoom(), sq:getBuilding()
     local b = building and World.fromDef(building:getDef()) or nil
     return { key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(), type = container:getType(),
-        name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n,
+        name = container:getCustomName() or nil, room = room and room:getName() or nil, building = b and b.id or nil, items = counts, count = n, becomes = becomes,
         at = getGameTime():getWorldAgeHours(), looted = looted(container), playerMade = instanceof(parent, "IsoThumpable") or instanceof(parent, "IsoCompost") or nil }
 end
 
@@ -221,6 +235,19 @@ function Watch.shown(playerNum)
     return pane and pane.inventory, page
 end
 
+-- A container looked at whose contents never arrived: a gap from when it was last seen (or now,
+-- when it never was) in the journal. Nothing is learned from it.
+function Watch.unsynced(container, key)
+    local sq = container:getSourceGrid()
+    if not sq then return end
+    local at = getGameTime():getWorldAgeHours()
+    local old = Memory.find(key, sq:getX(), sq:getY())
+    local Journal = require "KnoxAtlas/Journal"
+    local e = Journal.gap({ why = "unsynced", since = old and old.at or at, at = at, key = key, x = sq:getX(), y = sq:getY(), z = sq:getZ(),
+        name = old and (old.name or old.type) or container:getType() }, at, Options.get("journal"))
+    Log.info("seen", { why = "contents never arrived", key = key, container = Snap.container(container), since = old and old.at or nil, journal = e ~= nil })
+end
+
 -- Called a few times a second.
 function Watch.tick(player)
     if not Options.get("remember") or player:isDead() or player:isAsleep() then Watch.visit = nil return end
@@ -241,7 +268,15 @@ function Watch.tick(player)
     end
     if not visit.key then return end
     if now - visit.began < (isClient() and SETTLE_MP or SETTLE_SP) then return end
-    if not container:isExplored() then return end
+    if not container:isExplored() then
+        -- On a server the contents are sent after the container is opened. Still not here after
+        -- several seconds: this client could not see it, which the journal says rather than leave out.
+        if isClient() and not visit.unsynced and now - visit.began > UNSYNC_MS then
+            visit.unsynced = true
+            Log.guard("unsynced", Watch.unsynced, container, visit.key)
+        end
+        return
+    end
     local size = container:getItems():size()
     if visit.counted and size == visit.items and now - visit.checked < 2000 then return end
     local first = not visit.counted

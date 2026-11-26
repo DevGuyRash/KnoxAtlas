@@ -783,9 +783,24 @@ local function changeText(record)
     for _, n in pairs(record.change.removed) do removed = removed + n end
     if added > 0 then parts[#parts + 1] = t("changeAdded", tostring(added)) end
     if removed > 0 then parts[#parts + 1] = t("changeRemoved", tostring(removed)) end
+    local turned = 0
+    for _, n in pairs(record.change.became or {}) do turned = turned + n end
+    if turned > 0 then parts[#parts + 1] = t("changeBecame", tostring(turned)) end
     return table.concat(parts, ", ")
 end
 Actions.changeText = changeText
+
+-- What a journal entry says happened, by its kind.
+function Actions.journalWhat(e)
+    if e.kind == "gap" then
+        if e.why == "away" then return t("journalGapAway") end
+        if e.why == "unsynced" then return t("journalGapUnsynced") end
+        if e.why == "world" then return t("journalGapWorld") end
+        return t("journalGapUnrecorded")
+    end
+    if e.kind == "transform" then return t("journalBecame", tostring(e.turned)) end
+    return t("journalCounts", tostring(e.gained), tostring(e.lost))
+end
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
 -- and with a note when a basement was never counted.
