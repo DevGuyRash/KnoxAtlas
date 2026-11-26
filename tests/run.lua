@@ -1095,7 +1095,8 @@ test("a setting is this world's value, else the page's, else its default; bad va
     Options.loadWorld() eq(Options.get("arrive"), 30, "kept with the world")
     files["KnoxAtlas/" .. Store.world .. "/settings.txt"] = '{"id":"arrive","value":"x"}\n{"id":"nope","value":1}\n{"id":"voice","value":false}\n#end'
     Options.loadWorld() eq(Options.get("arrive"), 15, "a bad value is ignored") eq(Options.get("voice"), false)
-    Options.reset("voice") eq(Options.get("voice"), true) eq(Options.source("voice"), "default")
+    Options.reset("voice") eq(Options.get("voice"), true) eq(Options.source("voice"), "world", "a value kept for this world is reset for this world only")
+    eq(Options.unsetWorld("voice"), true) eq(Options.source("voice"), "default", "and it can follow the shared value again")
     Options.world = {}
 end)
 test("every default is a value its setting can hold, so each can be reset", function()
