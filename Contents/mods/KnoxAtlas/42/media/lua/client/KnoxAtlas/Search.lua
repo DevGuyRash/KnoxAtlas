@@ -739,10 +739,10 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             if not where then where, mergeKeys = Search.whereJob(group, x, y, nil, 1), nil end
             if not mergeKeys then
                 if not where.step() then return end
-                -- The chances are merged a few hundred a step: a common item can be likely
-                -- in thousands of buildings.
-                mergeKeys, mi = {}, 1
-                for index in pairs(where.chances) do mergeKeys[#mergeKeys + 1] = index end
+                -- The chances are merged a few hundred a step, walking the job's own list of
+                -- the buildings it gave one (a common item is likely in thousands of them, and
+                -- listing a table's keys would be one long step).
+                mergeKeys, mi = where.touched or {}, 1
                 return
             end
             for _ = 1, 300 do
@@ -1345,7 +1345,7 @@ function Search.whereJob(group, x, y, accept, limit)
             if ranking() then stage = 4 end
         else
             local seen, seenTotal = Memory.holding(group.types, x, y)
-            job.chances = chances
+            job.chances, job.touched = chances, touched
             job.result = { seen = seen, seenTotal = seenTotal, likely = likely, hidden = hidden, total = total, sources = sources }
             return true
         end
