@@ -9,6 +9,7 @@ local Recipes = require "KnoxAtlas/Recipes"
 local Loot = require "KnoxAtlas/Loot"
 local World = require "KnoxAtlas/World"
 local Roads = require "KnoxAtlas/Roads"
+local Index = require "KnoxAtlas/Index"
 local Store = require "KnoxAtlas/Store"
 local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
@@ -171,52 +172,143 @@ local function streetReader(raw)
     end
 end
 
+-- The sandbox options the loot index is read under (every loot option 42.22.2's SandboxOptions has
+-- that ItemPickerJava.InitSandboxLootSettings or the loot multiplier reads, found with javap), and
+-- the multiplier itself. An option this build lacks reads "?": unknown, not zero. Whether the engine
+-- itself takes up a changed option mid-session was not established (InitSandboxLootSettings is
+-- called by IsoWorld when the world starts, and nothing else was found calling it), so a rebuild
+-- may find the same modifiers; it never finds fewer than the options say.
+local LOOT_OPTIONS = { "FoodLootNew", "LiteratureLootNew", "SkillBookLoot", "RecipeResourceLoot", "MedicalLootNew", "SurvivalGearsLootNew", "CannedFoodLootNew",
+    "WeaponLootNew", "RangedWeaponLootNew", "AmmoLootNew", "MechanicsLootNew", "OtherLootNew", "ClothingLootNew", "ContainerLootNew", "KeyLootNew", "MediaLootNew",
+    "MementoLootNew", "CookwareLootNew", "MaterialLootNew", "FarmingLootNew", "ToolLootNew", "RollsMultiplier", "LootItemRemovalList", "ZombiePopLootEffect",
+    "InsaneLootFactor", "ExtremeLootFactor", "RareLootFactor", "NormalLootFactor", "CommonLootFactor", "AbundantLootFactor" }
+function Game.lootFingerprint()
+    local options = getSandboxOptions()
+    local parts = {}
+    for _, name in ipairs(LOOT_OPTIONS) do
+        local o = options:getOptionByName(name)
+        local v = o and o:getValue()
+        parts[#parts + 1] = name .. "=" .. (v == nil and "?" or tostring(v))
+    end
+    parts[#parts + 1] = "multiplier=" .. tostring(options:getCurrentLootMultiplier())
+    return table.concat(parts, ";")
+end
+
+-- What each partition of the index is built from (Index.PARTS says which reads which). The loot
+-- options are a few dozen reads; the rest (the version, the active mods and the map) cannot change
+-- without a restart as far as is known, so they are read on load and now and then, not every check.
+-- (Game.manifest is defined further down; this runs long after the file is loaded.)
+function Game.fingerprints(full)
+    local f = { loot = Game.lootFingerprint() }
+    if full then
+        local m = Game.manifest()
+        f.game, f.mods, f.map = m.game, m.mods .. "|" .. m.layout, tostring(getWorld():getMap())
+    end
+    return f
+end
+
+-- Set up one step at a time: even finding what there is to read takes a moment.
+local function lazily(make)
+    local step = nil
+    return function()
+        if not step then step = make() return false end
+        return step()
+    end
+end
+
+-- How each partition is built, for Index.rebuild: queue its jobs, and say when the last is done
+-- (or failed). A job builds aside and puts its result in place in its last step.
+local function registerPartitions()
+    local S = Index.starters
+    S.items = function(done, failed)
+        Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end), done, failed)
+    end
+    -- After the items: a recipe lists the items it makes and needs by name.
+    S.recipes = function(done, failed)
+        Work.add("recipes", lazily(function() return Recipes.builder(getScriptManager():getAllCraftRecipes(), getScriptManager():getAllBuildableRecipes()) end), done, failed)
+    end
+    S.buildings = function(done, failed)
+        Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end), function()
+            -- New buildings have no basements linked: until the linking is done (or if it fails) a
+            -- building's totals are not complete (Memory.underKnown).
+            Memory.underKnown, Memory.under = false, {}
+            Memory.version = Memory.version + 1
+            done()
+        end, failed)
+    end
+    -- Which building each basement lies under, so a building's totals can say a basement was not counted.
+    S.basements = function(done, failed)
+        Memory.underKnown = false
+        Work.add("basements", lazily(function() return World.linker(function(x, y) return getWorld():getMetaGrid():getBuildingAt(x, y, 0) end) end), function()
+            Memory.under = World.under
+            Memory.underKnown = true
+            Memory.version = Memory.version + 1
+            local linked = 0
+            for _, list in pairs(World.under) do linked = linked + #list end
+            Log.info("basements", { found = World.basements, linked = linked })
+            done()
+        end, failed)
+    end
+    S.loot = function(done, failed)
+        -- The game's modifiers are asked again for each build: they follow the options.
+        local modifiers = {}
+        Work.add("loot", lazily(function()
+            return Loot.builder({ suburbs = SuburbsDistributions, procedural = ProceduralDistributions and ProceduralDistributions.list, vehicles = VehicleDistributions,
+                modifier = function(item)
+                    local m = modifiers[item]
+                    if not m then m = ItemPickerJava.getLootModifier(item) modifiers[item] = m end
+                    return m
+                end,
+                multiplier = getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
+        end), done, failed)
+    end
+    S.roads = function(done, failed)
+        local raw = {}
+        Work.add("streets", streetReader(raw), nil, failed)
+        Work.add("roads", lazily(function() return Roads.builder(raw) end), function()
+            raw = nil
+            done()
+        end, failed)
+    end
+end
+
+-- What the index being ready means for the rest of the mod. A search, the selection, a route and
+-- a menu being filled are cancelled by Index.rebuild before the data under them is replaced; the
+-- ones that can ask again do so when it is ready.
+Index.stale[#Index.stale + 1] = function(names)
+    Game.ready = false
+    if Game.onIndexStale then Game.onIndexStale(names) end
+end
+Index.fresh[#Index.fresh + 1] = function(names)
+    Game.ready = true
+    local roads = false
+    for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
+    Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
+        roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
+    if roads and Route.exists() then Route.calculate("index ready") end
+    if Game.onIndexFresh then Game.onIndexFresh(names) end
+end
+
 function Game.buildIndex()
     Game.ready = false
     -- The metagrid zones at a point, for the map's regions (World.regionAt).
     World.zonesAt = function(x, y) return getWorld():getMetaGrid():getZonesAt(math.floor(x), math.floor(y), 0) end
-    local modifiers = {}
-    -- Set up one step at a time: even finding what there is to read takes a moment.
-    local function lazily(make)
-        local step = nil
-        return function()
-            if not step then step = make() return false end
-            return step()
-        end
-    end
-    Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end))
-    -- After the items: a recipe lists the items it makes and needs by name.
-    Work.add("recipes", lazily(function() return Recipes.builder(getScriptManager():getAllCraftRecipes(), getScriptManager():getAllBuildableRecipes()) end))
-    Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end))
-    -- Which building each basement lies under, so a building's totals can say a basement was not counted.
-    -- Until that is done (or if it fails) a building's totals are not complete (Memory.underKnown).
+    registerPartitions()
     Memory.underKnown = false
-    Work.add("basements", lazily(function() return World.linker(function(x, y) return getWorld():getMetaGrid():getBuildingAt(x, y, 0) end) end), function()
-        Memory.under = World.under
-        Memory.underKnown = true
-        Memory.version = Memory.version + 1
-        local linked = 0
-        for _, list in pairs(World.under) do linked = linked + #list end
-        Log.info("basements", { found = World.basements, linked = linked })
-    end)
-    Work.add("loot", lazily(function()
-        return Loot.builder({ suburbs = SuburbsDistributions, procedural = ProceduralDistributions and ProceduralDistributions.list, vehicles = VehicleDistributions,
-            modifier = function(item)
-                local m = modifiers[item]
-                if not m then m = ItemPickerJava.getLootModifier(item) modifiers[item] = m end
-                return m
-            end,
-            multiplier = getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
-    end))
-    local raw = {}
-    Work.add("streets", streetReader(raw))
-    Work.add("roads", lazily(function() return Roads.builder(raw) end), function()
-        raw = nil
-        Game.ready = true
-        Log.info("index", { items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes, roadParts = #Roads.parts,
-            lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
-        if Route.exists() then Route.calculate("index ready") end
-    end)
+    Index.seen = {}
+    Index.remember(Game.fingerprints(true))
+    Index.rebuild(Index.names(), "load")
+end
+
+-- The fingerprints against those the index was built under; what a changed one affects is built
+-- again, in steps, and the player is told. `full` also reads the version, mods and map.
+function Game.checkIndex(why, full)
+    local changed, names = Index.check(Game.fingerprints(full), why)
+    if #changed > 0 then
+        Log.warn("index", { what = "fingerprint changed", changed = changed, partitions = names, why = why })
+        Game.tell("indexRebuilding")
+    end
+    return changed
 end
 
 -- What identifies how this world was generated, as far as this client can read it: the maps and,
@@ -794,9 +886,11 @@ function Game.tick()
     if now - ruleCheck >= 10000 then
         ruleCheck = now
         Log.guard("rules", Game.checkRules, "play")
+        Log.guard("index", Game.checkIndex, "play", false)
     end
     if now - minute >= 60000 then
         minute = now
+        Log.guard("index", Game.checkIndex, "play", true)
         Log.guard("perf", Log.flushPerf)
         Log.guard("sightings prune", function() Sightings.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end)
         -- Reminders that have come due, told once each, above the player's head.

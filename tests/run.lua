@@ -5164,5 +5164,169 @@ test("final review 2: arriving by a big building's edge does not count a road wi
     Route.clear() Route.resetUndo()
 end)
 
+-- Index partitions (DAT-05) -----------------------------------------------------------------------
+-- What depends on what is the requirement's own example: the loot tables on the loot options and the
+-- mods, the roads and buildings on the map and the mods.
+local Index = require "KnoxAtlas/Index"
+local function names(t) return table.concat(t, ",") end
+test("partitions: a changed loot option affects the loot tables only; the map, the buildings and what is built from them", function()
+    eq(names(Index.affected({ "loot" })), "loot")
+    eq(names(Index.affected({ "map" })), "buildings,basements,roads", "the basements are made from the buildings")
+    eq(names(Index.affected({ "mods" })), "items,recipes,buildings,basements,loot,roads")
+    eq(names(Index.affected({ "game" })), "items,recipes,buildings,basements,loot,roads")
+    eq(names(Index.affected({})), "")
+end)
+test("partitions: a fingerprint that cannot be read, or was never read, is not a change; a change is acted on once", function()
+    Index.seen = {}
+    eq(#Index.changes({ loot = "a", game = "g" }), 0, "first reading")
+    eq(#Index.changes({ loot = nil, game = "g" }), 0, "unreadable now")
+    eq(Index.seen.loot, "a", "and what was seen is kept")
+    eq(names(Index.changes({ loot = "b", game = "g" })), "loot")
+    eq(#Index.changes({ loot = "b", game = "g" }), 0, "the same again")
+    eq(#Index.changes({ map = "m" }), 0, "a key not seen before has nothing to differ from")
+end)
+
+-- A loot index for the new options: only a sledgehammer; the old one (index()) has nails and a hammer.
+local function newLootStarter(log, steps)
+    return function(done, failed)
+        log[#log + 1] = "loot"
+        local step = Loot.builder({ modifier = function() return 1 end, multiplier = 1, rollsMultiplier = 1,
+            suburbs = { toolstore = { shelves = { rolls = 1, items = { "Sledge", 20 } } } } })
+        local n = 0
+        Work.add("loot", function() n = n + 1 return n > steps and step() end, done, failed)
+    end
+end
+local function resetIndexState()
+    Index.seen, Index.building, Index.failed, Index.rebuilt, Index.starters, Index.ready = {}, {}, {}, {}, {}, true
+    Index.stale, Index.fresh = {}, {}
+    Work.queue, Work.front = {}, {}
+end
+local function likely()
+    local out = {}
+    for _, r in ipairs((Search.run("kind:item evidence:likely", 0, 0, 20))) do out[#out + 1] = r.title end
+    table.sort(out)
+    return table.concat(out, ",")
+end
+test("partitions: a loot rebuild is built aside; the old index stays whole until the last step, and only loot is built", function()
+    index() resetIndexState()
+    eq(likely(), "Hammer,Nails")
+    local log, fresh, stale = {}, {}, {}
+    Index.stale[1] = function(n) stale[#stale + 1] = names(n) end
+    Index.fresh[1] = function(n) fresh[#fresh + 1] = names(n) end
+    for _, n in ipairs(Index.names()) do Index.starters[n] = function() log[#log + 1] = "WRONG " .. n end end
+    Index.starters.loot = newLootStarter(log, 5)
+    Index.remember({ loot = "A", map = "m" })
+    local changed, rebuilt = Index.check({ loot = "B", map = "m" }, "test")
+    eq(names(changed), "loot") eq(names(rebuilt), "loot") eq(table.concat(log, ","), "loot", "no other partition was started")
+    eq(Index.ready, false) eq(stale[1], "loot") eq(#fresh, 0)
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    for _ = 1, 3 do
+        Work.tick(1, 1)
+        eq(Index.ready, false) eq(likely(), "Hammer,Nails", "while it is built the old index is read, all of it")
+        eq(Loot.ready, true)
+    end
+    for _ = 1, 400 do Work.tick(3, 3) end
+    getTimestampMs = nil
+    eq(Index.ready, true) eq(#fresh, 1) eq(fresh[1], "loot")
+    eq(likely(), "Sledgehammer", "then the new one, none of the old")
+end)
+test("partitions: a search running while loot is rebuilt is cancelled, never finished on a mix, and asks again on the new data", function()
+    index() resetIndexState()
+    local clock3, shown = 0, nil
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local job = Search.job("kind:item evidence:likely", 0, 0, 20, {})
+    Work.now("search", job.step, function() shown = job end)
+    eq(Work.busy("search"), true, "the search is under way, not finished in its first slice")
+    eq(shown, nil)
+    local log = {}
+    Index.starters.loot = newLootStarter(log, 0)
+    Index.remember({ loot = "A" })
+    Index.check({ loot = "B" }, "test")
+    eq(Work.busy("search"), false, "cancelled when the data under it went stale")
+    for _ = 1, 400 do Work.tick(3, 3) end
+    eq(shown, nil, "its answer is never shown")
+    eq(Index.ready, true)
+    -- Asked again, as the search box does when the index is ready again.
+    eq(likely(), "Sledgehammer")
+    getTimestampMs = nil
+end)
+test("partitions: a partition changed while it is being built starts over; a failed one is tried again with the next", function()
+    index() resetIndexState()
+    local log, finish = {}, true
+    Index.starters.loot = function(done, failed) log[#log + 1] = "loot" Work.add("loot", function() return finish end, done, failed) end
+    Index.starters.roads = function(done, failed) log[#log + 1] = "roads" Work.add("roads", function() error("boom") end, done, failed) end
+    local realPrint, clock3, snapshot = print, 0, Log.snapshot
+    print, Log.snapshot = function() end, nil
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    Index.rebuild({ "loot", "roads" }, "one")
+    for _ = 1, 5 do Work.tick(3, 3) end
+    eq(Index.failed.roads, true) eq(Index.ready, false, "a partition that failed is not served as built")
+    finish = false
+    Index.rebuild({ "loot" }, "two")
+    eq(table.concat(log, ","), "loot,roads,loot,roads", "the failed roads were tried again with the loot")
+    -- Changed again before it was done: the unfinished loot job is replaced, not kept beside the new one.
+    Index.rebuild({ "loot" }, "three")
+    print, getTimestampMs, Log.snapshot = realPrint, nil, snapshot
+    local n = 0
+    for _, j in ipairs(Work.queue) do if j.name == "loot" then n = n + 1 end end
+    eq(n, 1)
+end)
+test("partitions: a stale index tells the game, which says so once and is not ready until it is rebuilt", function()
+    resetIndexState()
+    -- What requiring Game registered went with the reset: load it afresh to register its hooks again.
+    package.loaded["KnoxAtlas/Game"] = nil
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local value = { FoodLootNew = 1, RollsMultiplier = 1, LootItemRemovalList = "" }
+    local told, s1, s2, s3, s4 = {}, getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText
+    getSandboxOptions = function()
+        return { getOptionByName = function(_, name) return value[name] ~= nil and { getValue = function() return value[name] end } or nil end, getCurrentLootMultiplier = function() return 1.5 end }
+    end
+    getSpecificPlayer = function() return {} end
+    HaloTextHelper = { addBadText = function(_, text) told[#told + 1] = text end }
+    getText = function(key) return key end
+    local started = {}
+    Index.starters.loot = function(done) started[#started + 1] = done end
+    Game.ready = true
+    Index.remember(Game.fingerprints(false))
+    eq(#Game.checkIndex("test", false), 0) eq(#told, 0) eq(Game.ready, true)
+    value.FoodLootNew = 2
+    eq(names(Game.checkIndex("test", false)), "loot")
+    eq(#told, 1) eq(told[1], "UI_KnoxAtlas_indexRebuilding") eq(Game.ready, false) eq(#started, 1)
+    eq(#Game.checkIndex("test", false), 0) eq(#told, 1, "told once, not on every check") eq(#started, 1)
+    -- An option this build lacks reads as unknown, not as zero.
+    eq(string.find(Game.lootFingerprint(), "MedicalLootNew=?", 1, true) ~= nil, true)
+    eq(string.find(Game.lootFingerprint(), "FoodLootNew=2;", 1, true) ~= nil, true)
+    started[1]()
+    eq(Game.ready, true)
+    getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText = s1, s2, s3, s4
+end)
+
+-- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
+test("partitions: items, recipes and buildings are built aside and put in place whole", function()
+    index()
+    local oldGroups, oldBuildings = Items.groups, World.buildings
+    local step = Items.builder(list({ item("Saw", "Base.Saw", "Tool"), item("Axe", "Base.Axe", "Tool") }))
+    step()
+    eq(Items.groups, oldGroups, "a step in: the old groups")
+    eq(Items.byName["Saw"], nil)
+    eq(Items.byName["Nails"] ~= nil, true)
+    step() eq(step(), true)
+    eq(#Items.groups, 2) eq(Items.byName["Nails"], nil) eq(Items.byType["Base.Axe"].name, "Axe")
+    local wstep = World.builder(list({ building(0, 0, "bedroom"), building(500, 0, "kitchen") }))
+    wstep()
+    eq(World.buildings, oldBuildings, "the old buildings until the last step")
+    wstep() eq(wstep(), true)
+    eq(#World.buildings, 2) eq(World.count, 2) eq(World.byRoom.toolstore, nil)
+    local Recipes = require "KnoxAtlas/Recipes"
+    local old = Recipes.list
+    local rstep = Recipes.builder({ size = function() return 0 end }, nil)
+    eq(Recipes.list, old, "recipes untouched until done")
+    while not rstep() do end
+    eq(#Recipes.list, 0)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
