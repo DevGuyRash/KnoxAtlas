@@ -930,7 +930,7 @@ test("along: how far a place is from the route still to go, and nothing when the
     Route.clear()
     eq(Route.along(200, 50), nil)
     Route.goTo({ name = "Goal", x = 300, y = 10 })
-    near(Route.along(200, 50), 50, Route.ALONG_TOLERANCE, "Back St runs along y = 0; the line is kept to within 10 tiles")
+    near(Route.along(200, 50), 50, 10, "Back St runs along y = 0 (the leg's line starts and ends a little off it)")
     files = {} Store.open(1) Places.load()
     Places.add("Near", 200, 20, 0, "map_star") Places.add("Far", 200, 300, 0, "map_star")
     local rows = Search.run("kind:saved along<100", 0, 0, 10, { along = Route.along })
@@ -1008,6 +1008,60 @@ test("along: a search's step does about the same work on a route ten times longe
     -- segments, and one distance more that overruns it. Linear in the route it would be ~10 times.
     eq(long <= 40 * 16 + 1000, true, "segments measured in the worst step of the long route: " .. long)
     eq(long < short * 4, true, "short " .. short .. ", long " .. long)
+    Route.plan, Route.legs = nil, {}
+end)
+test("along: one distance looks at a few hundred pieces of the line, on one long leg or a hundred short ones", function()
+    -- One straight leg of 10000 segments.
+    local pts = {}
+    for i = 0, 10000 do pts[#pts + 1], pts[#pts + 2] = 1000 + i, 5000 end
+    Route.plan = { stops = { { id = "s", name = "S", x = 11000, y = 5000 } } }
+    Route.legs = { { pts = pts, roads = {}, stop = Route.plan.stops[1] } }
+    Route.along(0, 0) -- the boxes are made once, on the first
+    local most = 0
+    math.randomseed(3)
+    for _ = 1, 100 do
+        local x, y = math.random(0, 12000), math.random(4000, 6000)
+        local want = math.abs(y - 5000)
+        if x < 1000 then want = math.sqrt((x - 1000) ^ 2 + (y - 5000) ^ 2) elseif x > 11000 then want = math.sqrt((x - 11000) ^ 2 + (y - 5000) ^ 2) end
+        local got, work = Route.along(x, y)
+        near(got, want, 1e-9)
+        if work > most then most = work end
+    end
+    -- 40 groups of 256 segments: about 40 to look at, then one group's 16 boxes, then a few chunks.
+    eq(most < 200, true, "most work for one distance on 10000 segments: " .. most)
+    -- A hundred legs of a hundred points each, checked against every segment.
+    Route.plan = { stops = {} }
+    Route.legs = {}
+    math.randomseed(5)
+    local all = {}
+    for k = 1, 100 do
+        local leg, x, y = {}, math.random(0, 10000), math.random(0, 10000)
+        for _ = 1, 100 do
+            x, y = x + math.random(-40, 40), y + math.random(-40, 40)
+            leg[#leg + 1], leg[#leg + 2] = x, y
+        end
+        local stop = { id = "s" .. k, name = "S", x = x, y = y }
+        Route.plan.stops[k] = stop
+        Route.legs[k] = { pts = leg, roads = {}, stop = stop }
+        all[k] = leg
+    end
+    Route.version, Route.legSerial = (Route.version or 0) + 1, (Route.legSerial or 0) + 1
+    Route.along(0, 0)
+    most = 0
+    for q = 1, 100 do
+        local x, y = math.random(0, 10000), math.random(0, 10000)
+        local want = nil
+        for _, leg in ipairs(all) do
+            for i = 1, #leg / 2 - 1 do
+                local d = segDist(x, y, leg[i * 2 - 1], leg[i * 2], leg[i * 2 + 1], leg[i * 2 + 2])
+                if not want or d < want then want = d end
+            end
+        end
+        local got, work = Route.along(x, y)
+        near(got, want, 1e-9, "q=" .. q)
+        if work > most then most = work end
+    end
+    eq(most < 400, true, "most work for one distance on 100 legs: " .. most)
     Route.plan, Route.legs = nil, {}
 end)
 test("a point along a street, found by halving, is the one found by walking it", function()
@@ -1965,6 +2019,32 @@ do
         -- The crate still carried (the game's item A now) is B, and goes down with B's history.
         placed = piece(sq3, { "crate" })
         ISMoveableSpriteProps.placeMoveableInternal({}, player, sq3, itemA, "s")
+        local there = Memory.find("30,30,0:crate:0", 30, 30)
+        assert(there) eq(there.note, "B") eq(there.first, 1)
+    end)
+    test("a rotation whose put down did not happen is not taken for part of a later put down", function()
+        Memory.reset() Watch.reset() Watch.moveHooked = false Watch.rotating = {}
+        local itemA, itemB, made, placed = item("Moveables.Crate"), item("Moveables.Crate"), nil, nil
+        ISMoveableSpriteProps = {
+            pickUpMoveableInternal = function(self, character, sq, object) Watch.removed(object) leave(object) return made end,
+            placeMoveableInternal = function() return placed end,
+        }
+        Watch.installMoves()
+        local sqA, sqB, sq3 = square(10, 10), square(20, 20), square(30, 30)
+        local b = piece(sqB, { "crate" })
+        Memory.setFlag(Memory.observe({ key = "20,20,0:crate:0", x = 20, y = 20, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true), "note", "B")
+        made = itemB
+        ISMoveableSpriteProps.pickUpMoveableInternal({}, player, sqB, b, nil, "s", true, false)
+        local a = piece(sqA, { "crate" })
+        Memory.setFlag(Memory.observe({ key = "10,10,0:crate:0", x = 10, y = 10, z = 0, type = "crate", items = {}, count = 0, at = 2 }, true), "note", "A")
+        made = itemA
+        ISMoveableSpriteProps.pickUpMoveableInternal({}, player, sqA, a, nil, "s", true, true)
+        -- The game could not put it down (nothing placed).
+        placed = nil
+        ISMoveableSpriteProps.placeMoveableInternal({}, player, sqA, itemA, "s")
+        -- Later, B is put down somewhere else: it is B, with B's history.
+        placed = piece(sq3, { "crate" })
+        ISMoveableSpriteProps.placeMoveableInternal({}, player, sq3, itemB, "s")
         local there = Memory.find("30,30,0:crate:0", 30, 30)
         assert(there) eq(there.note, "B") eq(there.first, 1)
     end)
@@ -5722,10 +5802,11 @@ test("partitions: a partition that fails stops what is made from it, and both ar
     print, getTimestampMs, Log.snapshot = realPrint, nil, snapshot
     eq(Index.ready, true)
 end)
-test("partitions: with a partition failed the rest is used and the failure said; it is tried again after 10 s, then 20 s, and so on", function()
+test("partitions: with a partition failed the rest is used and the failure said; it is tried again 10 s after, then 20 s, at most five times", function()
     index() resetIndexState()
     Index.retries, Index.retryAt = 0, nil
-    local fails, fresh = 2, {}
+    local fails, fresh, now = 2, {}, 0
+    Index.clock = function() return now end
     Index.fresh[1] = function(n, epoch, failed) fresh[#fresh + 1] = names(n) .. "/" .. names(failed or {}) end
     Index.starters.loot = function(done, failed) Work.add("loot", function() if fails > 0 then fails = fails - 1 error("boom") end return true end, done, failed) end
     Index.starters.items = function(done) Work.add("items", function() return true end, done) end
@@ -5736,17 +5817,46 @@ test("partitions: with a partition failed the rest is used and the failure said;
     Index.rebuild({ "items", "loot" }, "one")
     for _ = 1, 5 do Work.tick(3, 3) end
     eq(fresh[1], "items,recipes/loot", "told what was built (recipes are made from the items) and what failed") eq(Index.ready, false) eq(names(Index.failedNames()), "loot")
-    -- First check: the wait starts. Not before 10 s.
-    eq(Index.retryDue(0), false) eq(Index.retryDue(9999), false)
-    eq(Index.retryDue(10000), true, "tried again after 10 s")
+    -- It failed at 0: not before 10 s.
+    eq(Index.retryDue(9999), false)
+    eq(Index.retryDue(10000), true, "tried again 10 s after it failed")
+    now = 10000
     for _ = 1, 5 do Work.tick(3, 3) end
     eq(fresh[2], "/loot", "failed again")
-    eq(Index.retryDue(20000), false) eq(Index.retryDue(39999), false)
-    eq(Index.retryDue(40000), true, "then after twice as long (20 s)")
+    eq(Index.retryDue(29999), false)
+    eq(Index.retryDue(30000), true, "then twice as long (20 s) after that")
     for _ = 1, 5 do Work.tick(3, 3) end
     eq(fresh[3], "loot/") eq(Index.ready, true) eq(#Index.failedNames(), 0)
-    eq(Index.retryDue(100000), false, "nothing to try again")
+    eq(Index.retryDue(1e9), false, "nothing to try again")
+    -- One that never succeeds: five tries, then only a change of the game's data.
+    fails = 1e9
+    Index.rebuild({ "loot" }, "two")
+    for _ = 1, 5 do Work.tick(3, 3) end
+    local tries = 0
+    for _ = 1, 20 do
+        now = now + 400000
+        if Index.retryDue(now) then tries = tries + 1 for _ = 1, 5 do Work.tick(3, 3) end end
+    end
+    eq(tries, 5, "tried five times, not for the whole session")
+    Index.rebuild({ "loot" }, "changed")
+    for _ = 1, 5 do Work.tick(3, 3) end
+    eq(Index.retryDue(now + 10000), true, "a change of the game's data gives it its tries again")
+    print, getTimestampMs, Log.snapshot, Index.clock = realPrint, nil, snapshot, nil
+end)
+test("partitions: a roads read that fails part way does not put the half read in place", function()
+    index() resetIndexState()
+    local installed = "old roads"
+    Index.starters.roads = function(done, failed)
+        Work.add("streets", function() error("a street file would not read") end, nil, failed)
+        Work.add("roads", function() installed = "half the roads" return true end, done, failed)
+    end
+    local realPrint, clock3, snapshot = print, 0, Log.snapshot
+    print, Log.snapshot = function() end, nil
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    Index.rebuild({ "roads" }, "one")
+    for _ = 1, 10 do Work.tick(3, 3) end
     print, getTimestampMs, Log.snapshot = realPrint, nil, snapshot
+    eq(Index.failed.roads, true) eq(installed, "old roads", "what it had is kept")
 end)
 test("partitions: the loot multiplier moving with the days rebuilds the loot only in steps of 0.05, and says why", function()
     resetIndexState()
@@ -5778,7 +5888,7 @@ test("partitions: the loot multiplier moving with the days rebuilds the loot onl
     eq(names(Game.checkIndex("test", false)), "loot") eq(told[#told], "UI_KnoxAtlas_indexRebuilding") eq(started, 2)
     getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText = s1, s2, s3, s4
 end)
-test("partitions: a route being worked out when the index went stale is worked out again; a preview and pick-all stopped are said", function()
+test("partitions: a route being worked out when what it reads goes stale is worked out again; a preview and pick-all stopped are said", function()
     resetIndexState()
     package.loaded["KnoxAtlas/Game"] = nil
     local routeEnv, tripEnv = Route.env, Trip.env
@@ -5807,18 +5917,81 @@ test("partitions: a route being worked out when the index went stale is worked o
     Index.remember(Game.fingerprints(false))
     value.FoodLootNew = 2
     Game.checkIndex("test", false)
-    eq(Work.busy("route"), false) eq(Work.busy("routePreview"), false) eq(Work.busy("pickAll"), false)
+    -- The loot is not read by a route or a preview: they go on. Pick-all reads it: stopped, and said.
+    eq(Work.busy("route"), true) eq(Work.busy("routePreview"), true) eq(Work.busy("pickAll"), false)
     local said = table.concat(told, ",")
-    eq(string.find(said, "UI_KnoxAtlas_previewStopped", 1, true) ~= nil, true, "the before and after asked for is said stopped")
     eq(string.find(said, "UI_KnoxAtlas_pickAllStopped", 1, true) ~= nil, true)
+    eq(string.find(said, "UI_KnoxAtlas_previewStopped", 1, true), nil)
+    finish()
+    -- The buildings are read by both: stopped, the preview said, and the route asked again when ready.
+    Index.starters.buildings = function(done) finish = done end
+    Index.starters.basements = function(done) done() end
+    -- Only the way to one stop being worked out: asked again as it was asked, not the whole route.
+    local stopId = Route.plan.stops[1].id
+    Route.calculate("one leg", { only = { [stopId] = true } })
+    eq(Route.busy, true)
+    local realCalculate, asked = Route.calculate, nil
+    Route.calculate = function(reason, scope) asked = scope return realCalculate(reason, scope) end
+    Index.rebuild({ "buildings" }, "test")
+    eq(Work.busy("route"), false) eq(Work.busy("routePreview"), false)
+    eq(string.find(table.concat(told, ","), "UI_KnoxAtlas_previewStopped", 1, true) ~= nil, true, "the before and after asked for is said stopped")
     finish()
     eq(Game.ready, true)
     eq(Work.busy("route"), true, "asked again when the index is ready")
+    Route.calculate = realCalculate
+    eq(asked and asked.only and asked.only[stopId], true, "with the scope it was asked with")
     for _ = 1, 400 do Work.tick(3, 3) end
     eq(Route.busy, false) eq(Route.legs[1].waiting, nil, "the leg is worked out, not left waiting")
     Route.env.later = nil
     Route.clear()
     getSandboxOptions, getSpecificPlayer, HaloTextHelper, getText, getTimestampMs = s1, s2, s3, s4, nil
+end)
+
+test("a submenu being filled when the index went stale is filled again when pointed at, from the new index only", function()
+    resetIndexState()
+    local Menus = require "KnoxAtlas/ui/Menus"
+    -- Stand-ins for the game's context menu: options, submenus, clear.
+    local function newMenu()
+        local m = { options = {}, subs = {} }
+        function m:addOption(name, target, fn, param) local o = { name = name, subOption = #self.options + 1 } self.options[#self.options + 1] = o return o end
+        function m:addSubMenu(option, sub) self.subs[option.subOption] = sub end
+        function m:getSubMenu(i) return self.subs[i] end
+        function m:clear() self.options = {} end
+        function m:isOptionSingleMenu() return false end
+        function m:setOptionChecked() end
+        return m
+    end
+    local saved = { ISContextMenu = ISContextMenu, JoypadState = JoypadState, getTimestampMs = getTimestampMs, getText = getText }
+    ISContextMenu = { getNew = function() return newMenu() end }
+    JoypadState = { players = {} }
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    getText = function(key) return key end
+    local data, finish = "old", false
+    local action = { id = "lazy", label = "Lazy", job = function()
+        local out, seen = {}, data
+        return function() if finish then out.value = seen return true end return false end, out
+    end, children = function(ctx, out) return { { id = "v", label = out.value, run = function() end } } end }
+    local menu = newMenu()
+    Menus.fill(menu, { action }, { surface = "test" })
+    local option = menu.options[1]
+    local sub = menu.subs[option.subOption]
+    option.onHighlight(nil, nil, true)
+    eq(#Work.front + #Work.queue, 1, "being filled")
+    -- The index goes stale: the job is cancelled; the data is being replaced.
+    Index.starters.loot = function(done) finish = done end
+    Index.rebuild({ "loot" }, "test")
+    local doneLoot = finish
+    finish = false
+    data = "new"
+    option.onHighlight(nil, nil, true)
+    eq(#Work.front + #Work.queue, 0, "not asked again while the index is being built")
+    doneLoot()
+    finish = true
+    option.onHighlight(nil, nil, true)
+    for _ = 1, 5 do Work.tick(3, 3) end
+    eq(sub.options[1] and sub.options[1].name, "new", "filled from the new index")
+    ISContextMenu, JoypadState, getTimestampMs, getText = saved.ISContextMenu, saved.JoypadState, saved.getTimestampMs, saved.getText
 end)
 
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).

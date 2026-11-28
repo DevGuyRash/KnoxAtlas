@@ -209,6 +209,8 @@ function Route.calculate(reason, scope)
     Route.legs, Route.length, Route.busy = {}, 0, false
     Route.version = Route.version + 1
     local run = Route.version
+    -- What it was asked, while it is worked out: asked again as it was if it is cancelled.
+    Route.runningScope = scope
     if not Route.exists() then return end
     local began = getTimestampMs and getTimestampMs() or 0
     local x, y = Route.env.position()
@@ -299,7 +301,7 @@ function Route.calculate(reason, scope)
     end
     local function finished()
         if run ~= Route.version then return end
-        Route.busy = false
+        Route.busy, Route.runningScope = false, nil
         local rows = {}
         for n, l in ipairs(Route.legs) do
             local names = {}
@@ -317,7 +319,7 @@ function Route.calculate(reason, scope)
             Route.legs[todo[k].n].missing = todo[k].input.missing
         end
         Route.legSerial = (Route.legSerial or 0) + 1
-        Route.busy = false
+        Route.busy, Route.runningScope = false, nil
         measure()
     end
     if Route.env.later and #todo > 0 then Route.env.later(advance, finished, failed)
@@ -768,7 +770,7 @@ approachJob = function(input, opts, old, j, joinLength)
         leg.pts, leg.roads, leg.edges, leg.length, leg.endGap = pts, roads, edges, length, found.endGap
         -- What was worked out for the whole of it is no longer one cost; the parts kept are
         -- not repriced here.
-        leg.cost, leg.cum, leg.boxes, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
+        leg.cost, leg.cum, leg.boxes, leg.groups, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil, nil
         leg.undoTo, leg.prev, leg.redoTo, leg.next = nil, nil, nil, nil
         -- The stretches driven: those up to the join as they were, then the new ones.
         if old.driven and found.driven then
@@ -873,7 +875,7 @@ entryJob = function(input, opts, old, span)
         if span.k == 1 then leg.startGap = found.startGap end
         -- Only the parts that are kept are as they were, so what was worked out for the whole of
         -- it is no longer one cost.
-        leg.cost, leg.cum, leg.boxes, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
+        leg.cost, leg.cum, leg.boxes, leg.groups, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil, nil
         leg.undoTo, leg.prev, leg.redoTo, leg.next = nil, nil, nil, nil
         leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
         out.leg = leg
@@ -1876,11 +1878,13 @@ function Route.export() return copy(Route.plan) end
 -- bounding box of each, made once for a leg (a leg is never changed, only replaced, and the two
 -- that are change it and drop its boxes), so a distance skips the chunks that cannot be nearer
 -- than the best found and the cost does not grow with every point of a long route.
-local CHUNK = 16
--- Flat, five numbers a chunk: its first segment, min x, min y, max x, max y.
+local CHUNK, GROUP = 16, 16
+-- Two levels, flat, five numbers an entry: boxes, each chunk's first segment and its bounding box
+-- (min x, min y, max x, max y); groups, each run of GROUP chunks' first box (an offset into boxes)
+-- and the box around them. Returns them and the work it took to make them now (0 when kept).
 local function boxesOf(l)
-    if l.boxes then return l.boxes end
-    local pts, boxes = l.pts, {}
+    if l.boxes then return l.boxes, l.groups, 0 end
+    local pts, boxes, groups = l.pts, {}, {}
     local segments = #pts / 2 - 1
     for first = 1, segments, CHUNK do
         local o = first * 2
@@ -1894,21 +1898,33 @@ local function boxesOf(l)
         local n = #boxes
         boxes[n + 1], boxes[n + 2], boxes[n + 3], boxes[n + 4], boxes[n + 5] = first, x0, y0, x1, y1
     end
-    l.boxes = boxes
-    return boxes
+    for b = 0, #boxes - 5, 5 * GROUP do
+        local x0, y0, x1, y1 = boxes[b + 2], boxes[b + 3], boxes[b + 4], boxes[b + 5]
+        for c = b, math.min(b + 5 * (GROUP - 1), #boxes - 5), 5 do
+            if boxes[c + 2] < x0 then x0 = boxes[c + 2] end
+            if boxes[c + 3] < y0 then y0 = boxes[c + 3] end
+            if boxes[c + 4] > x1 then x1 = boxes[c + 4] end
+            if boxes[c + 5] > y1 then y1 = boxes[c + 5] end
+        end
+        local n = #groups
+        groups[n + 1], groups[n + 2], groups[n + 3], groups[n + 4], groups[n + 5] = b, x0, y0, x1, y1
+    end
+    l.boxes, l.groups = boxes, groups
+    -- Made once a leg; each point is looked at once, a tenth of a measured segment.
+    return boxes, groups, math.ceil(segments / 10)
 end
 
--- Kept for callers: the distance is to the legs' own line now, not one thinned to this.
-Route.ALONG_TOLERANCE = 10
-
 -- How far a point is from the route still to go, or nil when there is none. Also the work it
--- took (chunks looked at and segments measured), for a caller that budgets it.
+-- took (boxes looked at, segments measured, boxes made), for a caller that budgets it. The
+-- nearest group of chunks is looked into first, then every group and chunk nearer than the best
+-- found: the work grows with the number of groups (a group is 256 segments) and with what lies
+-- near the point, not with every segment.
 function Route.along(x, y)
     if not Route.exists() or #Route.legs == 0 then return nil, 1 end
     local best, work = nil, 0
-    local function boxDist(boxes, b)
-        local dx = math.max(boxes[b + 2] - x, 0, x - boxes[b + 4])
-        local dy = math.max(boxes[b + 3] - y, 0, y - boxes[b + 5])
+    local function boxDist(list, b)
+        local dx = math.max(list[b + 2] - x, 0, x - list[b + 4])
+        local dy = math.max(list[b + 3] - y, 0, y - list[b + 5])
         return math.sqrt(dx * dx + dy * dy)
     end
     local function measure(pts, first)
@@ -1920,32 +1936,47 @@ function Route.along(x, y)
         end
         work = work + last - first + 1
     end
-    -- The chunk whose box is nearest first (a leg of one point is that point), then every other
-    -- chunk whose box is nearer than the best found.
-    local nearLeg, nearB, nearD = nil, nil, nil
+    -- The chunks of one group, nearest first, then those nearer than the best.
+    local function group(l, g)
+        local boxes, from = l.boxes, l.groups[g + 1]
+        local to = math.min(from + 5 * (GROUP - 1), #boxes - 5)
+        local nb, nd = nil, nil
+        for b = from, to, 5 do
+            local d = boxDist(boxes, b)
+            if not nd or d < nd then nb, nd = b, d end
+        end
+        work = work + (to - from) / 5 + 1
+        if not best or nd < best then measure(l.pts, boxes[nb + 1]) end
+        for b = from, to, 5 do
+            if b ~= nb and boxDist(boxes, b) < best then measure(l.pts, boxes[b + 1]) end
+        end
+        work = work + (to - from) / 5 + 1
+    end
+    local nearLeg, nearG, nearD = nil, nil, nil
     for _, l in ipairs(Route.legs) do
         local pts = l.pts
         if #pts >= 4 then
-            local boxes = boxesOf(l)
-            for b = 0, #boxes - 5, 5 do
-                local d = boxDist(boxes, b)
-                if not nearD or d < nearD then nearLeg, nearB, nearD = l, b, d end
+            local _, groups, made = boxesOf(l)
+            work = work + made
+            for g = 0, #groups - 5, 5 do
+                local d = boxDist(groups, g)
+                if not nearD or d < nearD then nearLeg, nearG, nearD = l, g, d end
             end
-            work = work + #boxes / 5
+            work = work + #groups / 5
         elseif #pts >= 2 then
             local d = Util.dist(x, y, pts[1], pts[2])
             if not best or d < best then best = d end
         end
     end
-    if nearLeg then measure(nearLeg.pts, nearLeg.boxes[nearB + 1]) end
+    if nearLeg and (not best or nearD < best) then group(nearLeg, nearG) end
     if best == nil then return nil, work + 1 end
     for _, l in ipairs(Route.legs) do
-        local boxes = #l.pts >= 4 and l.boxes or nil
-        if boxes then
-            for b = 0, #boxes - 5, 5 do
-                if not (l == nearLeg and b == nearB) and boxDist(boxes, b) < best then measure(l.pts, boxes[b + 1]) end
+        local groups = #l.pts >= 4 and l.groups or nil
+        if groups then
+            for g = 0, #groups - 5, 5 do
+                if not (l == nearLeg and g == nearG) and boxDist(groups, g) < best then group(l, g) end
             end
-            work = work + #boxes / 5
+            work = work + #groups / 5
         end
     end
     return best, work

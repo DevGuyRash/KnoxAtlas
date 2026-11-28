@@ -196,10 +196,13 @@ function Game.lootFingerprint()
     return table.concat(parts, ";")
 end
 
--- The loot multiplier now (42.22.2: 1 - MaximumDiminishedLoot * min(days, DaysUntil...) / DaysUntil...
--- / 100, the days counted whole), to the nearest 0.05: diminishing loot moves it a little most
--- days, and the loot tables are read again only for a step of 0.05, not each day. So the chances
--- the tables give can be up to 0.025 of a multiplier off the game's.
+-- The loot multiplier now (42.22.2 SandboxOptions.getCurrentLootMultiplier: 1 - the diminished
+-- percentage / 100, the percentage MaximumDiminishedLoot * days / DaysUntil..., in whole numbers,
+-- the days whole, at least 1 and at most DaysUntil...), to the nearest 0.05: diminishing loot
+-- moves it a little most days, and the loot tables are read again only for a step of 0.05, built
+-- with this rounded value, so they are at most 0.025 off the game's. Not handled: outside the map's
+-- named regions the game multiplies the percentage by RuralLooted, square by square
+-- (ItemPickerJava.getActualSpawnChance); the tables use the value with no square.
 Game.LOOT_SCALE_STEP = 0.05
 function Game.lootScale()
     local m = getSandboxOptions():getCurrentLootMultiplier()
@@ -276,7 +279,9 @@ local function registerPartitions()
                     if not m then m = ItemPickerJava.getLootModifier(item) modifiers[item] = m end
                     return m
                 end,
-                multiplier = getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
+                -- The multiplier the fingerprint holds (to 0.05), so the tables are never further
+                -- than 0.025 from the game's until they are read again.
+                multiplier = tonumber(Game.lootScale()) or getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
         end), done, failed)
     end
     S.roads = function(done, failed)
@@ -314,8 +319,11 @@ Index.fresh[#Index.fresh + 1] = function(names, epoch, failed)
     for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
     Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, models = #Models.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
         roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
-    -- Route.busy still set: a route was being worked out when the rebuild cancelled it.
-    if (roads or Route.busy) and Route.exists() then Route.calculate("index ready") end
+    -- Route.busy still set: a route was being worked out when the rebuild cancelled it; it is
+    -- asked again as it was asked (only the way in, say). Not on roads that failed to read.
+    if not roadsFailed and (roads or Route.busy) and Route.exists() then
+        Route.calculate("index ready", Route.busy and Route.runningScope or nil)
+    end
     if Game.onIndexFresh then Game.onIndexFresh(names) end
 end
 
@@ -324,6 +332,7 @@ function Game.buildIndex()
     -- The metagrid zones at a point, for the map's regions (World.regionAt).
     World.zonesAt = function(x, y) return getWorld():getMetaGrid():getZonesAt(math.floor(x), math.floor(y), 0) end
     registerPartitions()
+    Index.clock = getTimestampMs
     Memory.underKnown = false
     Index.seen = {}
     Index.remember(Game.fingerprints(true))

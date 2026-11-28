@@ -18,6 +18,7 @@ local Memory = require "KnoxAtlas/Memory"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Work = require "KnoxAtlas/Work"
 local Util = require "KnoxAtlas/Util"
+local Index = require "KnoxAtlas/Index"
 local Menus = { actions = {} }
 
 function Menus.define(action)
@@ -118,14 +119,18 @@ fill = function(menu, actions, ctx, report, prefix)
                     option.onHighlightParams = {}
                     local function highlighted(_, _, on)
                         -- Started and no longer under way, unfilled: its job was cancelled (the
-                        -- index being read again), so pointing at it again asks again.
-                        if not on or filled or (started and Work.busy(key)) then return end
+                        -- index being read again), so pointing at it again asks again, once the
+                        -- index is built: not of the data being replaced.
+                        if not on or filled or (started and Work.busy(key)) or Index.busy() then return end
                         started = true
                         began = getTimestampMs()
+                        local epoch = Index.epoch
                         local step, out = action.job(ctx)
                         Work.now(key, step, function()
                             -- The menu may be closed by now and its parts in use elsewhere.
                             if option.onHighlight ~= highlighted or not Util.indexOf(menu.options, option) or menu:getSubMenu(option.subOption) ~= sub then return end
+                            -- Worked out on an index since replaced: not shown; asked again when pointed at.
+                            if Index.epoch ~= epoch then started = false return end
                             filled = true
                             local inner = { offered = {}, hidden = {} }
                             sub:clear()

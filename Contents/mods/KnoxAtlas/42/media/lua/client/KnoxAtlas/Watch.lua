@@ -331,17 +331,20 @@ function Watch.installMoves()
     end
     ISMoveableSpriteProps.placeMoveableInternal = function(self, character, square, item, spriteName)
         local object = place(self, character, square, item, spriteName)
+        -- Pieces lifted to rotate are matched by the put downs that follow them, and no others:
+        -- once one is put down, a later put down is not part of the rotation.
+        local lifted = Watch.rotating
+        local found = false
+        for i, it in ipairs(lifted) do
+            if it == item then table.remove(lifted, i) found = true break end
+        end
+        if not found then Watch.rotating = {} end
         if object and mine(character) then
             Log.guard("move:rotated", function()
-                local lifted, found = Watch.rotating, false
-                for i, it in ipairs(lifted) do
-                    if it == item then table.remove(lifted, i) found = true break end
-                end
-                -- One piece lifted to rotate, and another like it put down: they trade.
+                -- One piece lifted to rotate, and another like it put down in its place: they trade.
                 if not found and #lifted == 1 then
                     Log.info("move", { what = "rotated onto another piece carried", swapped = true })
                     Memory.swapCarried(lifted[1], item)
-                    Watch.rotating = {}
                 end
             end)
             Log.guard("move:lower", Watch.lowered, item, object)

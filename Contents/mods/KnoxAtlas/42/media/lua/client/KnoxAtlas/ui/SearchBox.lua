@@ -615,10 +615,15 @@ function SearchBox:prerender()
     if not Game.ready and (self:isTyping() or Util.trim(text) ~= "") then
         -- Someone is waiting for the index.
         Game.hurry = now
-        if Util.trim(text) ~= "" and not self.waiting then
-            self.waiting = true
+        local Index = require "KnoxAtlas/Index"
+        -- Not ready because the roads could not be read, and nothing being built: that is said,
+        -- not shown as still getting ready.
+        local stuck = Index.failed.roads and not Index.busy()
+        if Util.trim(text) ~= "" and (not self.waiting or self.waitingStuck ~= stuck) then
+            self.waiting, self.waitingStuck = true, stuck
             self.lastText = text
-            self.list:setRows({ { title = t("gettingReady") } })
+            if stuck then self.list:setRows({ { title = t("roadsMissing") } })
+            else self.list:setRows({ { title = t("gettingReady") } }) end
         end
     elseif self.packsSeen and self.packsSeen ~= require("KnoxAtlas/Packs").version and Util.trim(text) ~= "" and text == self.lastText then
         -- A source was turned off, put first or read again: what it gave is not shown as it was.

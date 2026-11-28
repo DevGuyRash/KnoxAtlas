@@ -30,6 +30,16 @@ Index.PARTS = {
 -- menus' lazily filled submenus run as menu1, menu2, ...
 Index.CONSUMERS = { "search", "select", "pickAll", "route", "routePreview" }
 Index.CONSUMER_PREFIX = "menu"
+-- The partitions a consumer reads, where it is not all of them: a route reads the roads and the
+-- buildings (stops made from them), so the loot being read again does not stop one.
+Index.READS = { route = { roads = true, buildings = true }, routePreview = { roads = true, buildings = true } }
+
+local function reads(key, set)
+    local only = Index.READS[key]
+    if not only then return true end
+    for name in pairs(set) do if only[name] then return true end end
+    return false
+end
 
 function Index.names()
     local out = {}
@@ -110,6 +120,8 @@ end
 function Index.rebuild(names, why)
     if #names == 0 and not anyOf(Index.failed) then return end
     Index.epoch = Index.epoch + 1
+    -- Something changed: a partition that fails now has its tries again.
+    if why ~= "retry" then Index.retries = 0 end
     -- A partition that failed earlier is tried again with them, and so is what is made from it.
     local set = {}
     for _, name in ipairs(names) do set[name] = true end
@@ -126,8 +138,10 @@ function Index.rebuild(names, why)
     -- Which of them were under way, so those hooked to Index.stale can say what stopped.
     local interrupted = {}
     for _, key in ipairs(Index.CONSUMERS) do
-        if Work.busy(key) then interrupted[#interrupted + 1] = key end
-        Work.cancel(key)
+        if reads(key, set) then
+            if Work.busy(key) then interrupted[#interrupted + 1] = key end
+            Work.cancel(key)
+        end
     end
     Work.cancelLike(Index.CONSUMER_PREFIX)
     Index.ready = false
@@ -153,7 +167,11 @@ local function settle(epoch)
     end
     Index.rebuilt = {}
     Index.ready = #failed == 0
-    if Index.ready then Index.retries, Index.retryAt = 0, nil end
+    if Index.ready then Index.retries, Index.retryAt = 0, nil
+    elseif Index.clock and (Index.retries or 0) < Index.RETRY_TIMES then
+        -- The wait starts now; it is looked at with the other checks (every 10 s in play).
+        Index.retryAt = Index.clock() + math.min(Index.RETRY_MOST, Index.RETRY_MS * 2 ^ (Index.retries or 0))
+    else Index.retryAt = nil end
     fire(Index.fresh, names, epoch, failed)
 end
 
@@ -169,6 +187,10 @@ end
 -- to be built again together.
 local function failWith(name, epoch)
     Index.building[name], Index.failed[name] = nil, true
+    -- Its own jobs still queued (the roads are read in two) stop too: the half read is not put in
+    -- place over what it had.
+    local own = partOf(name)
+    for _, job in ipairs(own and own.jobs or {}) do Work.cancel(job) end
     Log.error("index", { what = "partition not built", partition = name, epoch = epoch })
     for _, p in ipairs(Index.PARTS) do
         for _, from in ipairs(p.after or {}) do
@@ -186,20 +208,21 @@ function Index.fail(name, epoch)
 end
 
 -- A failed partition is tried again by itself, not only when a fingerprint changes: an error may
--- pass. First after RETRY_MS, then twice as long each time, at most RETRY_MOST apart. `now` in ms.
--- Returns true when it started a retry.
-Index.RETRY_MS, Index.RETRY_MOST, Index.retries = 10000, 300000, 0
+-- pass. RETRY_MS after it failed, then twice as long each time, at most RETRY_MOST apart, and
+-- RETRY_TIMES times; after that only a changed fingerprint builds it again (each try stops what
+-- reads it, so one that never succeeds must not keep interrupting the player). `Index.clock()`
+-- gives the time in ms (Game sets it). Returns true when it started a retry.
+Index.RETRY_MS, Index.RETRY_MOST, Index.RETRY_TIMES, Index.retries = 10000, 300000, 5, 0
 function Index.retryDue(now)
-    if not anyOf(Index.failed) or anyOf(Index.building) then return false end
-    if not Index.retryAt then
-        Index.retryAt = now + math.min(Index.RETRY_MOST, Index.RETRY_MS * 2 ^ (Index.retries or 0))
-        return false
-    end
+    if not Index.retryAt or anyOf(Index.building) or not anyOf(Index.failed) then return false end
     if now < Index.retryAt then return false end
     Index.retries, Index.retryAt = (Index.retries or 0) + 1, nil
     Index.rebuild({}, "retry")
     return true
 end
+
+-- Whether any partition is being built now (what reads the index waits).
+function Index.busy() return anyOf(Index.building) end
 
 -- The names of the partitions that failed, in build order.
 function Index.failedNames()
