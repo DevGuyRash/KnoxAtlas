@@ -4945,6 +4945,12 @@ do
         return { name = "Avenue " .. n, lower = "avenue " .. n, width = 6, pts = { 0, y, 3000, y }, cum = { 0, 3000 }, length = 3000 }
     end
     local function streetsOf(list) Roads.streets = list end
+    local function names(text, env)
+        local out = {}
+        for _, r in ipairs((Search.run(text, 0, 0, 20, env or { now = 10 }))) do out[#out + 1] = r.title end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
     test("a one-letter search: a step asks the game about a bounded number of street points, however many streets there are", function()
         index()
         local list = {}
@@ -5029,6 +5035,103 @@ do
         eq(Query.print(Query.toggle(Query.parse("detour:near"), "detour", "far")), "detour:near,far", "clicked as typed")
         eq(select(2, Query.parse("detour:nearby")), "value") eq(select(2, Query.parse("detour:sh")), "unfinished")
         Places.list = {}
+    end)
+    -- Vehicle models: scripts as the game's VehicleScript gives them (getName, getFullName, the
+    -- module's name, getCarModelName). Names are what ISVehicleMenu.getVehicleDisplayName gives.
+    local Models = require "KnoxAtlas/Models"
+    local function script(module, name, carName, broken)
+        return { getName = function() if broken then error("unreadable") end return name end, getFullName = function() return module .. "." .. name end,
+            getModule = function() return { getName = function() return module end } end, getCarModelName = function() return carName end }
+    end
+    local translations = { IGUI_VehicleNameCarNormal = "Chevalier Nyala", IGUI_VehicleNameStepVan = "Chevalier Step Van", IGUI_VehicleNameCarNormalSmashed = "Wrecked Chevalier Nyala" }
+    local function withText(fn)
+        local oldOrNull, oldText = getTextOrNull, getText
+        getTextOrNull = function(k) return translations[k] end
+        getText = function(k, a) if k == "IGUI_VehicleNameBurntCar" then return "Burnt " .. a end return translations[k] or k end
+        local ok, why = pcall(fn)
+        getTextOrNull, getText = oldOrNull, oldText
+        if not ok then error(why, 0) end
+    end
+    local function modelWorld()
+        Models.load(list({ script("Base", "CarNormal", "CarNormal"), script("Base", "CarNormalBurnt", "CarNormalBurnt"), script("Base", "StepVan_Citr8", "StepVan"),
+            script("MyMod", "Hauler", nil), script("Base", "Broken", nil, true) }))
+    end
+    test("vehicle models are read from the game's scripts a few at a time, named as the game names a vehicle", function()
+        withText(function()
+            local scripts, reads = {}, 0
+            for i = 1, 45 do
+                local sc = script("Base", "Car" .. i, nil)
+                local get = sc.getName
+                sc.getName = function() reads = reads + 1 return get() end
+                scripts[i] = sc
+            end
+            local step, most = Models.builder(list(scripts)), 0
+            repeat
+                local before = reads
+                local done = step()
+                if reads - before > most then most = reads - before end
+            until done
+            eq(most, Models.PER_STEP, "a step reads PER_STEP scripts") eq(#Models.list, 45) eq(Models.ready, true) eq(Models.failed, 0)
+            modelWorld()
+            eq(#Models.list, 4) eq(Models.failed, 1, "the one that could not be read is counted, not skipped silently") eq(Models.ready, true)
+            local by = Models.byFull
+            eq(by["base.carnormal"].name, "Chevalier Nyala", "the translation of the car model name")
+            eq(by["base.carnormalburnt"].name, "Burnt Chevalier Nyala", "a wreck is burnt plus the car it was")
+            eq(by["base.stepvan_citr8"].name, "Chevalier Step Van", "the car model name, not the script's, is translated")
+            eq(by["mymod.hauler"].name, "Hauler", "no translation: the script's own name, nothing made up")
+            eq(by["mymod.hauler"].moduleName, "MyMod")
+        end)
+    end)
+    test("vehicle models are searched as kind:model, apart from kind:vehicle, with the player's own counted", function()
+        index()
+        withText(modelWorld)
+        Memory.vehicles = { k1 = { key = "k1", script = "Base.CarNormal", name = "Dad's car", x = 3, y = 40, own = true, at = 4 },
+            k2 = { key = "k2", script = "Base.CarNormal", name = "Spare", x = 9, y = 9, own = true, at = 8 },
+            k3 = { key = "k3", script = "MyMod.Hauler", name = "Not mine", x = 9, y = 9, at = 8 } }
+        eq(names("kind:model"), "Burnt Chevalier Nyala,Chevalier Nyala,Chevalier Step Van,Hauler")
+        eq(names("kind:model nyala"), "Burnt Chevalier Nyala,Chevalier Nyala") eq(names("kind:model burnt"), "Burnt Chevalier Nyala")
+        eq(names("kind:model van"), "Chevalier Step Van") eq(names("kind:model stepvan_citr8"), "Chevalier Step Van", "found by script name too")
+        eq(names("kind:model id:base.carnormal"), "Chevalier Nyala", "a whole ID is one model") eq(names("kind:model mod:mymod"), "Hauler")
+        eq(names("kind:vehicle"), "Dad's car,Spare", "only the player's own vehicles; a model is not a vehicle")
+        local rows, _, _, job = Search.run("kind:model nyala", 0, 0, 10, { now = 10 })
+        eq(rows[1].title, "Chevalier Nyala", "the name as typed first") eq(rows[1].count, 2) eq(rows[1].newest, 8) eq(rows[1].evidence[1], "seen")
+        eq(rows[2].count, 0) eq(rows[2].evidence[1], "definition", "defined, none of yours")
+        eq(job.facets.kind.model, 2) eq(job.facets.mod.Base, 2, "counted by the model's module") eq(job.modelsMissing, true, "one script could not be read")
+        eq(names("kind:model count>0"), "Chevalier Nyala") eq(names("kind:model count=0"), "Burnt Chevalier Nyala,Chevalier Step Van,Hauler")
+        eq(names("kind:model evidence:seen"), "Chevalier Nyala") eq(names("kind:model evidence:definition"), "Burnt Chevalier Nyala,Chevalier Step Van,Hauler")
+        eq(names("kind:model fresh:day"), "Chevalier Nyala", "last seen 2 hours before now") eq(names("kind:model fresh:?"), "Burnt Chevalier Nyala,Chevalier Step Van,Hauler", "never seen is not known")
+        eq(names("kind:model age<5"), "Chevalier Nyala") eq(select(4, Search.run("kind:model age<5", 0, 0, 10, { now = 10 })).unknown, 3)
+        -- Everything, not only the best few, when asked to pick all.
+        eq(#Search.run("kind:model", 0, 0, 2, { now = 10 }), 2)
+        Models.load(list({})) eq(select(4, Search.run("kind:model", 0, 0, 10, { now = 10 })).modelsMissing, nil, "all read: nothing missing")
+        Models.reset() eq(select(4, Search.run("kind:model", 0, 0, 10, { now = 10 })).modelsMissing, true, "not read yet is said")
+        Memory.vehicles = {}
+    end)
+    test("a model's menu finds the player's own vehicles of it, through the parser", function()
+        index()
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local Actions = require "KnoxAtlas/ui/Actions"
+        withText(modelWorld)
+        Memory.vehicles = { k1 = { key = "k1", script = "Base.CarNormal", name = "Dad's car", x = 3, y = 40, own = true, at = 4 },
+            k2 = { key = "k2", script = "MyMod.Hauler", name = "Hauler of mine", x = 9, y = 9, own = true, at = 8 } }
+        local rows = Search.run("kind:model nyala", 0, 0, 10, { now = 10 })
+        local asked
+        local menu = Actions.modelMenu(rows[1], function(text) asked = text end)
+        local find
+        for _, r in ipairs(menu) do if r.id == "find" then find = r end end
+        eq(find ~= nil, true, "a model of which one is remembered offers to find it") find.run()
+        eq(asked, "kind:vehicle id:base.carnormal")
+        eq(names(asked), "Dad's car", "the text the menu wrote finds that vehicle and not the other")
+        asked = nil
+        local none = Actions.modelMenu(rows[2], function(text) asked = text end)
+        for _, r in ipairs(none) do eq(r.id ~= "find", true, "none of yours: nothing to find") end
+        -- A script ID with an underscore is written in quotes, and still means the same.
+        Memory.vehicles = { k3 = { key = "k3", script = "Base.StepVan_Citr8", name = "Delivery", x = 1, y = 1, own = true, at = 2 } }
+        local text = "kind:vehicle " .. Query.term("id", { "base.stepvan_citr8" })
+        eq(text, 'kind:vehicle id:"base.stepvan_citr8"') eq(names(text), "Delivery") eq(Query.print(Query.parse(text)), text)
+        Memory.vehicles = {}
     end)
     test("how far off the route covers listed places, vehicles and streets at the point they are shown", function()
         index()

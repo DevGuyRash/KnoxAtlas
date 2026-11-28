@@ -788,6 +788,21 @@ function Actions.recipeMenu(entry, searchFor)
     return rows
 end
 
+-- A vehicle model found by search (`result` has the model entry and how many of the player's
+-- remembered vehicles are of it): what it is, and a search for those vehicles, by the model's
+-- script ID, which a remembered vehicle keeps (`searchFor(text)` puts text in the field).
+function Actions.modelMenu(result, searchFor)
+    local entry = result.model
+    local rows = { { id = "about", info = true, label = t("model_about", entry.moduleName, entry.full) } }
+    if (result.count or 0) > 0 then
+        rows[#rows + 1] = { id = "find", label = t("model_find", tostring(result.count)),
+            run = function() searchFor("kind:vehicle " .. Query.term("id", { entry.idList[1] })) return "searched" end }
+    else
+        rows[#rows + 1] = { id = "none", info = true, label = t("model_none") }
+    end
+    return rows
+end
+
 -- Following the player on the map again after browsing it.
 local followAgain = { id = "follow", icon = "map_arrowsoutheast", label = function() return t("followAgain") end,
     when = function() return Route.plan ~= nil and Route.plan.active and Trip.follow == false, "already following" end,

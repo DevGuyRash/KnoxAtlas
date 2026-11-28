@@ -107,7 +107,7 @@ function SearchBox:close()
     if self.list.joyfocus then setJoypadFocus(0, self.map) end
 end
 
-local KIND_ICON = { recipe = "map_hammer", room = "map_house", stop = "map_target", setting = "map_wrench", search = "map_question", collection = "map_star", place = "map_skyscraper", building = "map_skyscraper", container = "map_lock", fixture = "map_lock", street = "map_arroweast", saved = "map_star", vehicle = "map_steeringwheel", route = "map_target", listed = "map_diamond", source = "map_book" }
+local KIND_ICON = { recipe = "map_hammer", room = "map_house", stop = "map_target", setting = "map_wrench", search = "map_question", collection = "map_star", place = "map_skyscraper", building = "map_skyscraper", container = "map_lock", fixture = "map_lock", street = "map_arroweast", saved = "map_star", vehicle = "map_steeringwheel", model = "map_steeringwheel", route = "map_target", listed = "map_diamond", source = "map_book" }
 
 function SearchBox:pick(result, how)
     local trace = Log.begin("search.pick", { how = how, query = self.lastText, kind = result.kind, title = result.title, score = result.score })
@@ -134,6 +134,11 @@ function SearchBox:pick(result, how)
         -- A recipe is looked at from its own menu, opened where the result was: what it
         -- makes and needs, each as a search.
         Menus.open(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
+        trace:finish(true, "menu")
+        return
+    elseif result.kind == "model" then
+        -- A vehicle model is looked at from its own menu, opened where the result was.
+        Menus.open(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
         return
     elseif result.kind == "container" then
@@ -481,6 +486,11 @@ function SearchBox:show(text, job, began)
                 row.menu = function(_, sx, sy, list)
                     Menus.open(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
                 end
+            elseif result.kind == "model" then
+                row.right = result.count > 0 and t("modelYours", tostring(result.count)) or nil
+                row.menu = function(_, sx, sy, list)
+                    Menus.open(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
+                end
             elseif result.kind == "setting" then
                 local id = result.setting
                 local parts = { t("kind_setting"), t("opt_group_" .. Options.byId[id].group) }
@@ -545,6 +555,7 @@ function SearchBox:show(text, job, began)
     local missing = #Packs.problems()
     if job.packsBusy then rows[#rows + 1] = { title = t("sourcesBusy"), icon = "map_book" } end
     if job.recipesMissing then rows[#rows + 1] = { title = t("recipesMissing") } end
+    if job.modelsMissing then rows[#rows + 1] = { title = t("modelsMissing") } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()

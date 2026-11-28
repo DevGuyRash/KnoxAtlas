@@ -6,6 +6,7 @@ local Work = require "KnoxAtlas/Work"
 local Util = require "KnoxAtlas/Util"
 local Items = require "KnoxAtlas/Items"
 local Recipes = require "KnoxAtlas/Recipes"
+local Models = require "KnoxAtlas/Models"
 local Loot = require "KnoxAtlas/Loot"
 local World = require "KnoxAtlas/World"
 local Roads = require "KnoxAtlas/Roads"
@@ -187,6 +188,8 @@ function Game.buildIndex()
     Work.add("items", lazily(function() return Items.builder(getScriptManager():getAllItems()) end))
     -- After the items: a recipe lists the items it makes and needs by name.
     Work.add("recipes", lazily(function() return Recipes.builder(getScriptManager():getAllCraftRecipes(), getScriptManager():getAllBuildableRecipes()) end))
+    -- The vehicle models (the game's vehicle scripts), a few scripts a step.
+    Work.add("models", lazily(function() return Models.builder(getScriptManager():getAllVehicleScripts()) end))
     Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end))
     -- Which building each basement lies under, so a building's totals can say a basement was not counted.
     -- Until that is done (or if it fails) a building's totals are not complete (Memory.underKnown).
@@ -213,7 +216,7 @@ function Game.buildIndex()
     Work.add("roads", lazily(function() return Roads.builder(raw) end), function()
         raw = nil
         Game.ready = true
-        Log.info("index", { items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes, roadParts = #Roads.parts,
+        Log.info("index", { items = #Items.groups, recipes = #Recipes.list, models = #Models.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes, roadParts = #Roads.parts,
             lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
         if Route.exists() then Route.calculate("index ready") end
     end)

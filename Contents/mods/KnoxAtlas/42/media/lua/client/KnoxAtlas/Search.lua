@@ -11,6 +11,7 @@ local Memory = require "KnoxAtlas/Memory"
 local Loot = require "KnoxAtlas/Loot"
 local Query = require "KnoxAtlas/Query"
 local Recipes = require "KnoxAtlas/Recipes"
+local Models = require "KnoxAtlas/Models"
 local Search = {}
 
 -- How many of a group have been seen, and how long ago the latest look was (nil if never).
@@ -644,6 +645,45 @@ function Search.job(text, x, y, limit, env)
             return false
         end
     end
+    if looks("model") then
+        -- Vehicle models not all read (still being read, or a script that would not read) are
+        -- not "no models".
+        if not Models.ready or Models.failed > 0 then job.modelsMissing = true end
+        -- A definition like a recipe: found whether or not any is known of where. Each says how
+        -- many of the player's remembered vehicles are of it (their script ID is the model's),
+        -- and when the latest was seen; none remembered is a count of 0, and not seen.
+        local m, yours = 1, nil
+        phases[#phases + 1] = function()
+            if not yours then
+                yours = {}
+                for _, v in pairs(Memory.vehicles) do
+                    if v.own and v.script then
+                        local key = string.lower(v.script)
+                        local k = yours[key]
+                        if not k then k = { n = 0 } yours[key] = k end
+                        k.n = k.n + 1
+                        if v.at and (not k.newest or v.at > k.newest) then k.newest = v.at end
+                    end
+                end
+                return false
+            end
+            for _ = 1, batch do
+                local entry = Models.list[m]
+                if not entry then return true end
+                m = m + 1
+                local mine = yours[entry.idList[1]]
+                local newest = mine and mine.newest
+                local record = otherRecord("model", entry.lower, { id = entry.idList, mod = entry.modList, count = mine and mine.n or 0,
+                    evidence = mine and EVIDENCE.seen or EVIDENCE.definition,
+                    age = newest and math.max(ctx.now - newest, 0) or unknownValue, fresh = newest and freshness(math.max(ctx.now - newest, 0)) or unknownValue }, entry.idList, nil, nil)
+                local ok, score, why = Query.eval(tree, record)
+                take("model", ok, (score or 5 + #entry.lower / 100) + 0.5, why, function() return { title = entry.name, model = entry, count = mine and mine.n or 0, newest = newest } end, function()
+                    count(job.facets.mod, entry.moduleName)
+                end, record)
+            end
+            return false
+        end
+    end
     local sources, si, sj = nil, 1, 1
     phases[#phases + 1] = function()
         -- Called with all six arguments (the Kahlua trap in docs/developing.md).
@@ -670,7 +710,8 @@ function Search.job(text, x, y, limit, env)
             end
             local vehicles = {}
             if looks("vehicle") then for _, v in pairs(Memory.vehicles) do if v.own then vehicles[#vehicles + 1] = v end end end
-            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y, newest = v.at }, { evidence = EVIDENCE.seen }, nil) end)
+            add("vehicle", vehicles, function(v) near("vehicle", 0.2, v.name or v.script, { title = v.name or v.script, vehicle = v, x = v.x, y = v.y, newest = v.at },
+                { evidence = EVIDENCE.seen, id = v.script and { string.lower(v.script) } or unknownValue }, nil) end)
             add("saved", Places.list, function(place)
                 local tags = {}
                 for i, tag in ipairs(place.tags or {}) do tags[i] = tag end
