@@ -302,14 +302,16 @@ Index.stale[#Index.stale + 1] = function(names, epoch, interrupted)
     -- What the player asked for and was stopped is said, not dropped: a before and after being
     -- worked out, and picking all that match. A route being worked out is asked again when ready.
     for _, key in ipairs(interrupted or {}) do
-        if key == "routePreview" then Game.tell("previewStopped")
+        if key == "route" then Game.routeInterrupted = true
+        elseif key == "routePreview" then Game.tell("previewStopped")
         elseif key == "pickAll" then Game.tell("pickAllStopped") end
     end
     if Game.onIndexStale then Game.onIndexStale(names) end
 end
 -- A partition that failed is said in searches (Index.failedNames) and tried again by itself
--- (Game.checkIndex); without roads the mod is not ready (routes and the map read them), otherwise
--- what was built is used.
+-- (Game.checkIndex); without roads searches wait and say so (Game.ready false), and routes go on
+-- with the roads read before, kept whole (on a first load there are none: each leg says the
+-- roads are not ready); otherwise what was built is used.
 Index.fresh[#Index.fresh + 1] = function(names, epoch, failed)
     local roadsFailed = false
     for _, n in ipairs(failed or {}) do if n == "roads" then roadsFailed = true end end
@@ -319,10 +321,13 @@ Index.fresh[#Index.fresh + 1] = function(names, epoch, failed)
     for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
     Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, models = #Models.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
         roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
-    -- Route.busy still set: a route was being worked out when the rebuild cancelled it; it is
-    -- asked again as it was asked (only the way in, say). Not on roads that failed to read.
-    if not roadsFailed and (roads or Route.busy) and Route.exists() then
-        Route.calculate("index ready", Route.busy and Route.runningScope or nil)
+    -- A route being worked out that the rebuild cancelled is asked again as it was asked (only
+    -- the way in, say); one the rebuild left running (the loot is not read by it) goes on. Not on
+    -- roads that failed to read.
+    local interrupted = Game.routeInterrupted
+    Game.routeInterrupted = nil
+    if not roadsFailed and (roads or interrupted) and Route.exists() then
+        Route.calculate("index ready", interrupted and Route.runningScope or nil)
     end
     if Game.onIndexFresh then Game.onIndexFresh(names) end
 end

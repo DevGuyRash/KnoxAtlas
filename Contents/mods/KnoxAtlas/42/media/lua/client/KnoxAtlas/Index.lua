@@ -167,11 +167,7 @@ local function settle(epoch)
     end
     Index.rebuilt = {}
     Index.ready = #failed == 0
-    if Index.ready then Index.retries, Index.retryAt = 0, nil
-    elseif Index.clock and (Index.retries or 0) < Index.RETRY_TIMES then
-        -- The wait starts now; it is looked at with the other checks (every 10 s in play).
-        Index.retryAt = Index.clock() + math.min(Index.RETRY_MOST, Index.RETRY_MS * 2 ^ (Index.retries or 0))
-    else Index.retryAt = nil end
+    if Index.ready then Index.retries, Index.retryAt = 0, nil end
     fire(Index.fresh, names, epoch, failed)
 end
 
@@ -204,6 +200,11 @@ end
 function Index.fail(name, epoch)
     if Index.building[name] ~= epoch then return end
     failWith(name, epoch)
+    -- The wait starts at the failure (looked at with the other checks, every 10 s in play; not
+    -- while another partition is being built).
+    if Index.clock and not Index.retryAt and (Index.retries or 0) < Index.RETRY_TIMES then
+        Index.retryAt = Index.clock() + math.min(Index.RETRY_MOST, Index.RETRY_MS * 2 ^ (Index.retries or 0))
+    end
     settle(epoch)
 end
 

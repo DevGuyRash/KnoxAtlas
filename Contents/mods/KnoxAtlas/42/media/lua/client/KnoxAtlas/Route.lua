@@ -264,9 +264,16 @@ function Route.calculate(reason, scope)
     -- The legs on show changed (some only for now): drawings of the old ones are stale.
     Route.legSerial = (Route.legSerial or 0) + 1
     local kept = #Route.legs - #todo
-    local i, step, out = 1, nil, nil
+    local i, step, out, prepare = 1, nil, nil, nil
     local function advance()
         if run ~= Route.version then return true end -- something newer took over
+        -- A leg just worked out gets the boxes a distance from it is found by, in a step of its
+        -- own, so a search does not make them.
+        if prepare then
+            Route.prepareLeg(prepare)
+            prepare = nil
+            return false
+        end
         local item = todo[i]
         if not item then return true end
         if not step then
@@ -295,7 +302,7 @@ function Route.calculate(reason, scope)
             end
             out.leg.missing = item.input.missing
             measure()
-            i, step = i + 1, nil
+            i, step, prepare = i + 1, nil, out.leg
         end
         return false
     end
@@ -1913,6 +1920,9 @@ local function boxesOf(l)
     -- Made once a leg; each point is looked at once, a tenth of a measured segment.
     return boxes, groups, math.ceil(segments / 10)
 end
+
+-- Makes a leg's boxes now (Route.calculate does, as each leg is worked out).
+function Route.prepareLeg(l) if #l.pts >= 4 then boxesOf(l) end end
 
 -- How far a point is from the route still to go, or nil when there is none. Also the work it
 -- took (boxes looked at, segments measured, boxes made), for a caller that budgets it. The

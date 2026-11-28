@@ -1064,6 +1064,16 @@ test("along: one distance looks at a few hundred pieces of the line, on one long
     eq(most < 400, true, "most work for one distance on 100 legs: " .. most)
     Route.plan, Route.legs = nil, {}
 end)
+test("along: a leg worked out has its boxes made by the route's own job, not by the first search", function()
+    town2() px, py = 100, 10
+    Route.clear()
+    Route.goTo({ name = "Goal", x = 300, y = 10 })
+    local l = Route.legs[1]
+    eq(#l.pts >= 4, true) eq(l.boxes ~= nil, true, "made as the leg was worked out")
+    local _, work = Route.along(200, 50)
+    eq(work < 10, true, "the first distance makes nothing: " .. work)
+    Route.clear()
+end)
 test("a point along a street, found by halving, is the one found by walking it", function()
     math.randomseed(11)
     for _ = 1, 50 do
@@ -5843,6 +5853,25 @@ test("partitions: with a partition failed the rest is used and the failure said;
     eq(Index.retryDue(now + 10000), true, "a change of the game's data gives it its tries again")
     print, getTimestampMs, Log.snapshot, Index.clock = realPrint, nil, snapshot, nil
 end)
+test("partitions: the wait before a retry counts from the failure, even while another partition is still built", function()
+    index() resetIndexState()
+    Index.retries, Index.retryAt = 0, nil
+    local now, finishRoads = 0, nil
+    Index.clock = function() return now end
+    Index.starters.loot = function(done, failed) Work.add("loot", function() error("boom") end, done, failed) end
+    Index.starters.roads = function(done) finishRoads = done end
+    local realPrint, clock3, snapshot = print, 0, Log.snapshot
+    print, Log.snapshot = function() end, nil
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    Index.rebuild({ "loot", "roads" }, "one")
+    for _ = 1, 5 do Work.tick(3, 3) end
+    eq(Index.failed.loot, true)
+    now = 60000
+    eq(Index.retryDue(now), false, "not while the roads are still built")
+    finishRoads()
+    eq(Index.retryDue(now), true, "due since 10 s after the loot failed at 0")
+    print, getTimestampMs, Log.snapshot, Index.clock = realPrint, nil, snapshot, nil
+end)
 test("partitions: a roads read that fails part way does not put the half read in place", function()
     index() resetIndexState()
     local installed = "old roads"
@@ -5922,7 +5951,9 @@ test("partitions: a route being worked out when what it reads goes stale is work
     local said = table.concat(told, ",")
     eq(string.find(said, "UI_KnoxAtlas_pickAllStopped", 1, true) ~= nil, true)
     eq(string.find(said, "UI_KnoxAtlas_previewStopped", 1, true), nil)
+    local version = Route.version
     finish()
+    eq(Route.version, version, "the route left running is not started over when the loot is ready")
     -- The buildings are read by both: stopped, the preview said, and the route asked again when ready.
     Index.starters.buildings = function(done) finish = done end
     Index.starters.basements = function(done) done() end
