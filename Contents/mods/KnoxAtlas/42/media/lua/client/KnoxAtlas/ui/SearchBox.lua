@@ -339,6 +339,7 @@ function SearchBox:showChips(job, text)
     offer("region", job.facets.region, Util.capital, 3)
     offer("floor", job.facets.floor, function(v) return Theme.floor(v, true) end, 3)
     offer("source", job.facets.source, function(v) return v end, 3)
+    offer("detour", job.facets.detour, function(v) return t("facet_detour_" .. v) end, 3)
     self.chips:setChips(chips)
 end
 

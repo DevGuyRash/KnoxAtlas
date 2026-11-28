@@ -4937,5 +4937,124 @@ test("final review 2: arriving by a big building's edge does not count a road wi
     Route.clear() Route.resetUndo()
 end)
 
+-- Search gaps: the cost of a step, how far off the route (detour), explanations, vehicle models ----
+-- Expected values are worked out by hand from the requirement; the old street phase made
+-- 20 streets x 101 probes (2,020 calls into the game) in a single step of "a".
+do
+    local function longStreet(n, y)
+        return { name = "Avenue " .. n, lower = "avenue " .. n, width = 6, pts = { 0, y, 3000, y }, cum = { 0, 3000 }, length = 3000 }
+    end
+    local function streetsOf(list) Roads.streets = list end
+    test("a one-letter search: a step asks the game about a bounded number of street points, however many streets there are", function()
+        index()
+        local list = {}
+        for i = 1, 60 do list[i] = longStreet(i, i * 10) end
+        streetsOf(list)
+        local calls = 0
+        local env = { known = function() calls = calls + 1 return false end, knownBuilding = function() return false end }
+        local job = Search.job("kind:street a", 0, 0, 100, env)
+        local most, steps = 0, 0
+        repeat
+            local before = calls
+            local done = job.step()
+            steps = steps + 1
+            if calls - before > most then most = calls - before end
+        until done
+        -- Every probe costs at least one unit and a step stops once STEP_UNITS are spent.
+        assert(most <= Search.STEP_UNITS, "a step made " .. most .. " calls")
+        assert(most >= 1, "something was asked")
+        eq(#job.results, 0, "nothing discovered, nothing shown") eq(job.total, 0)
+        -- 60 streets x (middle + 101 points): done in steps, not in one.
+        assert(steps > 100, "took " .. steps .. " steps")
+        town2()
+    end)
+    test("a one-letter search: regions are looked up a bounded number at a step and every street is still found", function()
+        index()
+        local list = {}
+        for i = 1, 60 do list[i] = longStreet(i, i * 10) end
+        streetsOf(list)
+        local lookups = 0
+        World.zonesAt = function() lookups = lookups + 1 return nil end
+        local env = { known = function() return true end, knownBuilding = function() return true end }
+        local job = Search.job("kind:street avenue", 0, 0, 100, env)
+        local most = 0
+        repeat
+            local before = lookups
+            local done = job.step()
+            if lookups - before > most then most = lookups - before end
+        until done
+        -- A lookup costs COST.region (6) units: at most ceil(40 / 6) = 7 before a step is spent.
+        assert(most <= 7, "a step made " .. most .. " lookups")
+        eq(job.total, 60) eq(#job.results, 60) eq(job.facets.kind.street, 60)
+        eq(lookups, 60, "one lookup for each street, however often it is asked")
+        eq(job.none.region, 60, "the game gave no region: not known, counted apart")
+        World.zonesAt = nil
+        town2()
+    end)
+    test("how far off the route is a facet in four bands, composing like the others", function()
+        index()
+        -- The distance from the route is |y| here: a route along y = 0.
+        local function along(_, y) return math.abs(y) end
+        Places.list = { { name = "A", x = 5, y = 50, id = 1 }, { name = "B", x = 5, y = 200, id = 2 }, { name = "C", x = 5, y = 500, id = 3 },
+            { name = "D", x = 5, y = 2000, id = 4 }, { name = "E", x = 5, y = 100, id = 5 }, { name = "F", x = 5, y = 99, id = 6 }, { name = "G", x = 5, y = 300, id = 7 } }
+        local function names(text, env)
+            local out = {}
+            for _, r in ipairs((Search.run(text, 0, 0, 20, env or { along = along }))) do out[#out + 1] = r.title end
+            table.sort(out)
+            return table.concat(out, ",")
+        end
+        -- Under 100 is near, under 300 short, under 1000 long, the rest far.
+        eq(names("kind:saved detour:near"), "A,F") eq(names("kind:saved detour:short"), "B,E") eq(names("kind:saved detour:long"), "C,G") eq(names("kind:saved detour:far"), "D")
+        eq(names("kind:saved detour:near,far"), "A,D,F", "two values of one facet: either")
+        eq(names("kind:saved detour:near name:a"), "A", "composes with other conditions")
+        eq(names("kind:saved -detour:near"), "B,C,D,E,G")
+        local _, _, _, job = Search.run("kind:saved", 0, 0, 20, { along = along })
+        eq(job.facets.detour.near, 2) eq(job.facets.detour.short, 2) eq(job.facets.detour.long, 2) eq(job.facets.detour.far, 1) eq(job.none.detour, nil)
+        -- Narrowed by the facet, the counts are those of what is left.
+        _, _, _, job = Search.run("kind:saved detour:far", 0, 0, 20, { along = along })
+        eq(job.facets.detour.far, 1) eq(job.facets.detour.near, nil)
+        -- No route: it does not apply (neither a band nor unknown), and nothing is left out as unknown.
+        eq(names("kind:saved detour:near", {}), "") eq(names("kind:saved detour:near", { along = function() return nil end }), "")
+        _, _, _, job = Search.run("kind:saved detour:near", 0, 0, 20, { along = function() return nil end })
+        eq(job.unknown, 0) eq(job.facets.detour.near, nil)
+        _, _, _, job = Search.run("kind:saved", 0, 0, 20, { along = function() return nil end })
+        eq(job.none.detour, nil, "no route is not 'no distance known'")
+        eq(job.facets.detour.near, nil) eq(job.facets.detour.far, nil)
+        -- The same text through the parser and printer, and ticked from the facet list.
+        for _, text in ipairs({ "detour:near", "detour:near,far", "kind:saved detour:long" }) do
+            local tree = assert(Query.parse(text), text)
+            eq(Query.print(tree), text) assert(same(Query.parse(Query.print(tree)), tree), text)
+        end
+        eq(Query.print(Query.toggle(Query.parse("kind:saved"), "detour", "near")), "kind:saved detour:near")
+        eq(Query.print(Query.toggle(Query.parse("detour:near"), "detour", "far")), "detour:near,far", "clicked as typed")
+        eq(select(2, Query.parse("detour:nearby")), "value") eq(select(2, Query.parse("detour:sh")), "unfinished")
+        Places.list = {}
+    end)
+    test("how far off the route covers listed places, vehicles and streets at the point they are shown", function()
+        index()
+        local function along(_, y) return math.abs(y) end
+        Memory.vehicles = { k1 = { key = "k1", script = "Base.Van", name = "Van", x = 3, y = 40, own = true, at = 1 }, k2 = { key = "k2", script = "Base.Van", name = "Van 2", x = 3, y = 4000, own = true, at = 1 } }
+        local rows = Search.run("kind:vehicle detour:near", 0, 0, 20, { along = along })
+        eq(#rows, 1) eq(rows[1].title, "Van")
+        Memory.vehicles = {}
+        -- A street is judged where it is shown: its middle (x 1500) is not discovered, but its
+        -- west end is, 2000 off the line: far, not near.
+        streetsOf({ { name = "Far Street", lower = "far street", width = 6, pts = { 0, 2000, 3000, 2000 }, cum = { 0, 3000 }, length = 3000 },
+            { name = "Near Street", lower = "near street", width = 6, pts = { 0, 50, 3000, 50 }, cum = { 0, 3000 }, length = 3000 } })
+        local env = { along = along, known = function(x) return x < 100 end }
+        local got = {}
+        for _, r in ipairs((Search.run("kind:street detour:far", 0, 0, 20, env))) do got[#got + 1] = r.title .. "@" .. r.x .. "," .. r.y end
+        eq(table.concat(got, ";"), "Far Street@0,2000")
+        eq(#Search.run("kind:street along<100", 0, 0, 20, env), 1, "along works for streets too")
+        local _, _, _, job = Search.run("kind:street", 0, 0, 20, env)
+        eq(job.facets.detour.far, 1) eq(job.facets.detour.near, 1)
+        -- A condition on a name only never asks where a street is until the name fits.
+        local asked = 0
+        Search.run("kind:street zzz", 0, 0, 20, { along = along, known = function() asked = asked + 1 return true end })
+        eq(asked, 0)
+        town2()
+    end)
+end
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
