@@ -1049,6 +1049,18 @@ function Actions.revisitText(record)
     return text
 end
 
+-- In multiplayer: another player was seen in or near this container's building since it was last
+-- looked into, so what is there now may be their doing, not the game's (RSP-05). A line of its own,
+-- so it is not cut off behind the revisit text. None seen says nothing either way, so nothing is shown.
+function Actions.othersSince(record)
+    -- Your own storage too: that is where another player's doing matters most. Not vehicles: where a
+    -- vehicle stood is not where it is.
+    if not isClient() or record.vehicle then return nil end
+    local seen = require("KnoxAtlas/Others").near(record.x, record.y, record.building, record.at, getGameTime():getWorldAgeHours())
+    if seen == "seen" then return t("revisitOthers") end
+    return nil
+end
+
 -- A length of time: hours under two days, else days.
 function Actions.span(hours)
     if hours < 48 then return t("spanHours", tostring(math.floor(hours))) end
@@ -1066,9 +1078,21 @@ local function changeText(record)
     local turned = 0
     for _, n in pairs(record.change.became or {}) do turned = turned + n end
     if turned > 0 then parts[#parts + 1] = t("changeBecame", tostring(turned)) end
+    -- Another player was near between the two visits: possibly theirs; or what was seen of other
+    -- players then was let go (multiplayer only). Short: this is one line among others.
+    if record.change.others == "seen" then parts[#parts + 1] = t("changeOthers") end
+    if record.change.others == "lost" then parts[#parts + 1] = t("changeOthersLost") end
     return table.concat(parts, ", ")
 end
 Actions.changeText = changeText
+
+-- What a multiplayer entry says of other players between its two visits; nil in single player.
+local function othersText(state)
+    if state == "seen" then return t("journalOthersSeen") end
+    if state == "unseen" then return t("journalOthersUnseen") end
+    if state == "lost" then return t("journalOthersLost") end
+    return nil
+end
 
 -- What a journal entry says happened, by its kind.
 function Actions.journalWhat(e)
@@ -1080,6 +1104,13 @@ function Actions.journalWhat(e)
     end
     if e.kind == "transform" then return t("journalBecame", tostring(e.turned)) end
     return t("journalCounts", tostring(e.gained), tostring(e.lost))
+end
+
+-- What a multiplayer entry says of other players, short, for beside its name (the line under it
+-- already holds the counts and the interval); nil in single player and for a gap.
+function Actions.journalOthers(e)
+    if e.kind == "gap" then return nil end
+    return othersText(e.others)
 end
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
@@ -1109,6 +1140,8 @@ local function containerChildren(ctx)
                 local change, restock = changeText(record), Actions.restockText(record)
                 if change then lines[#lines + 1] = " " lines[#lines + 1] = change end
                 if restock then lines[#lines + 1] = restock end
+                local others = Actions.othersSince(record)
+                if others then lines[#lines + 1] = others end
                 return table.concat(lines, " <LINE> ")
             end },
         { id = "mine", label = t("containerMine"), checked = function() return record.mine == true end, run = function() return flag("mine") end },

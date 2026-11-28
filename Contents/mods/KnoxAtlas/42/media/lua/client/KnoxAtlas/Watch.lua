@@ -11,6 +11,7 @@ local Util = require "KnoxAtlas/Util"
 local Work = require "KnoxAtlas/Work"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Revisit = require "KnoxAtlas/Revisit"
+local Others = require "KnoxAtlas/Others"
 local Watch = { visit = nil }
 
 function Watch.reset() Watch.visit, Watch.inside, Watch.recheck = nil, nil, nil end
@@ -210,6 +211,15 @@ local function see(container, why, fresh)
     local key, skip, sq, parent = Watch.key(container)
     if not key then return nil, skip end
     local record, change, old, rebased = Memory.observe(describe(container, key, sq, parent), fresh)
+    -- In multiplayer, was another player seen in or near this building between the two visits (RSP-05)?
+    -- "seen": the change may be theirs; "lost": what was seen then was let go; "unseen": not known (a
+    -- player beyond this client's loaded area, or while it was away, cannot be ruled out). Not asked in
+    -- single player, where nothing changes.
+    local others, otherAt = nil, nil
+    if fresh and old and not rebased and isClient() then
+        others, otherAt = Others.near(record.x, record.y, record.building, old.at, record.at)
+        if change then change.others = others end
+    end
     if change then
         local Options = require "KnoxAtlas/Options"
         require("KnoxAtlas/Journal").add(record, change, getGameTime():getWorldAgeHours(), Options.get("journal"))
@@ -225,16 +235,24 @@ local function see(container, why, fresh)
         local cat = record.room and Names.category(record.room)
         local found = change ~= nil and not Util.isEmpty(change.added)
         local key = Revisit.groupKey(Revisit.generation(Restock.rules()), isClient(), cat and cat.id, record.at - old.at)
-        local outcome = Revisit.observe(key, record.building, record.at, found)
-        -- Only where the rules cannot be read is the interval guessed at.
-        local rules = Restock.rules()
-        if outcome == "counted" and (not rules or rules.interval == nil) then Revisit.weigh(record.at - old.at, found) end
-        Log.debug("revisit", { key = key, found = found, outcome = outcome, hours = Util.round(record.at - old.at), container = record.key })
+        if others == "seen" or others == "lost" then
+            -- Another player may have put things there or taken new loot first: not evidence of what a
+            -- revisit finds, so neither counted nor pooled, nor weighed against the respawn interval.
+            Log.debug("revisit", { key = key, found = found, outcome = others == "seen" and "another player near" or "records let go", hours = Util.round(record.at - old.at),
+                container = record.key, building = record.building, otherAt = otherAt })
+        else
+            local outcome = Revisit.observe(key, record.building, record.at, found)
+            -- Only where the rules cannot be read is the interval guessed at.
+            local rules = Restock.rules()
+            if outcome == "counted" and (not rules or rules.interval == nil) then Revisit.weigh(record.at - old.at, found) end
+            Log.debug("revisit", { key = key, found = found, outcome = outcome, hours = Util.round(record.at - old.at), container = record.key, others = others })
+        end
     end
     local sameAsBefore = old and old.count == record.count and not change and Util.isEmpty((Memory.diff(old.items, record.items)))
     if fresh or not sameAsBefore then
         Log.write(change and "I" or "D", "seen", { why = why, key = key, fresh = fresh, container = Snap.container(container), room = record.room, building = record.building,
-            hoursSince = old and (record.at - old.at), change = change and { added = change.added, removed = change.removed, became = change.became } or nil, rebased = rebased or nil })
+            hoursSince = old and (record.at - old.at), change = change and { added = change.added, removed = change.removed, became = change.became } or nil, rebased = rebased or nil,
+            others = others, otherAt = otherAt })
     end
     return record, change
 end

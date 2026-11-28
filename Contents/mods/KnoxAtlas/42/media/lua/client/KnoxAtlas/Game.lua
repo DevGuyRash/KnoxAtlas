@@ -23,6 +23,7 @@ local Options = require "KnoxAtlas/Options"
 local Restock = require "KnoxAtlas/Restock"
 local Revisit = require "KnoxAtlas/Revisit"
 local Journal = require "KnoxAtlas/Journal"
+local Others = require "KnoxAtlas/Others"
 local Game = { ready = false }
 
 function Game.player() return getSpecificPlayer(0) end
@@ -463,6 +464,35 @@ function Game.lookAtWays(player, now)
     Work.add("access", Watch.waysJob(player), nil, function() Log.warn("access", { what = "look at ways in failed", x = math.floor(x), y = math.floor(y) }) end)
 end
 
+-- Other players this client has loaded (RSP-05), noted as where and when someone else was
+-- (Others): a container that changed while one was in or near its building is not taken for the
+-- game's doing. getOnlinePlayers() on a client is GameClient.getPlayers(), the IDToPlayerMap the
+-- server fills: every player at connect, but a remote one that has sent nothing for 5 s is taken out
+-- (GameClient.timeoutRemotePlayers), and the server sends a player's moves only to the clients it is
+-- relevant to (UdpConnection.isRelevantTo: their loaded area), so what is left is the players near
+-- enough to be loaded. Local players (this client's, split screen included) are not others. A player
+-- in a vehicle is not noted: the loot window then offers only that vehicle's containers
+-- (ISInventoryPage.refreshBackpacks). Called once a second; nothing in single player.
+function Game.others(player)
+    if not isClient() or isGamePaused() or not Options.get("remember") then return end
+    local list = getOnlinePlayers()
+    local n = list and list:size() or 0
+    if n == 0 then return end
+    local now = getGameTime():getWorldAgeHours()
+    local seen, started = 0, 0
+    for i = 0, n - 1 do
+        local p = list:get(i)
+        if p and p ~= player and not p:isLocalPlayer() and not p:isDead() and not p:getVehicle() then
+            local sq = p:getSquare()
+            local building = sq and sq:getBuilding()
+            local b = building and World.fromDef(building:getDef()) or nil
+            started = started + Others.saw(p:getX(), p:getY(), b and b.id or nil, now)
+            seen = seen + 1
+        end
+    end
+    if started > 0 then Log.debug("others", { what = "another player seen", players = seen, started = started, places = Others.size(), x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
+end
+
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
 -- Data kept with the world by modules of their own, each read and written the same way:
@@ -484,6 +514,8 @@ Game.KEPT = {
     { name = "sightings", module = Sightings,
         after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end },
     { name = "access", module = require "KnoxAtlas/Access" },
+    -- Where other players were seen; a file only a multiplayer world has.
+    { name = "others", module = Others },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -606,6 +638,16 @@ local function stopDrafts()
     draftsSaving = nil
     Route.Drafts.dirty = true
 end
+-- The same for where other players were seen, saved with the container memory so that a crash does
+-- not keep baselines whose sightings were lost (a pair over them would be taken as none seen).
+local othersSaving = nil
+local function stopOthers()
+    if not othersSaving then return end
+    Work.cancel("othersSave")
+    othersSaving.stop()
+    othersSaving = nil
+    Others.dirty = true
+end
 local function saveSoon()
     if not Store.world or not Game.loaded or Work.busy("save") then return end
     local step, result = Memory.saveJob()
@@ -630,6 +672,32 @@ local function saveSoon()
                 Route.Drafts.dirty = true
             end)
         end
+        if Others.dirty and not Work.busy("othersSave") then
+            -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
+            local rstep, rout = Others.rowsJob()
+            local ostep = nil
+            local oout = { ok = false, stop = function() end }
+            Others.dirty, othersSaving = false, oout
+            Work.add("othersSave", function()
+                if not ostep then
+                    if not rstep() then return false end
+                    local s, o = Store.saveJob("others", rout.rows)
+                    ostep, oout.stop = s, o.stop
+                    oout.result = o
+                    return false
+                end
+                local finished = ostep()
+                if finished then oout.ok = oout.result.ok end
+                return finished
+            end, function()
+                othersSaving = nil
+                if not oout.ok then Others.dirty = true end
+            end, function()
+                othersSaving = nil
+                oout.stop()
+                Others.dirty = true
+            end)
+        end
         Log.debug("save", { why = "periodic", cells = result.written })
     end, function()
         saving = nil
@@ -651,6 +719,7 @@ function Game.save(why)
     local began = getTimestampMs()
     stopSaving()
     stopDrafts()
+    stopOthers()
     local cells = Memory.save()
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
@@ -852,6 +921,7 @@ function Game.startOver()
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
     -- Nothing begun in the old history may end in the new one.
     stopDrafts()
+    stopOthers()
     for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave", "access" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
@@ -939,6 +1009,7 @@ function Game.tick()
             Log.guard("position", Watch.position, player)
             Log.guard("access", Game.lookAtWays, player, now)
             Log.guard("vehicles", Vehicles.tick, player, now)
+            Log.guard("others", Game.others, player)
         end
         if Trip.view then
             local v = Trip.view

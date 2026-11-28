@@ -281,6 +281,8 @@ local function targetView(sel)
         local change, restock = Actions.changeText(record), Actions.restockText(record)
         if change then rows[#rows + 1] = { title = change, color = Theme.accent } end
         if restock then rows[#rows + 1] = { title = restock } end
+        local others = Actions.othersSince(record)
+        if others then rows[#rows + 1] = { title = others, color = Theme.accent } end
         local revisit = Actions.revisitText(record)
         if revisit then rows[#rows + 1] = { title = revisit, color = Theme.dim } end
         local _, list = Actions.contentLines(record.items, 1)
@@ -408,8 +410,13 @@ local function memoryView(sel)
             local when = t("journalBetween", Actions.ago(now - e.since), Actions.ago(now - e.at))
             -- Net changes, what the game turned into something else, and spans nobody saw are said apart.
             local what = Actions.journalWhat(e)
-            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. t("journalHoldsGap") end
-            rows[#rows + 1] = { title = e.name or t("journalWorld"), sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
+            -- In multiplayer that time cannot rule other players out either, and it is said so.
+            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. (isClient() and t("journalHoldsGapPlayers") or t("journalHoldsGap")) end
+            -- What was seen of other players goes beside the name (multiplayer): the line under it is full.
+            local title = e.name or t("journalWorld")
+            local others = Actions.journalOthers(e)
+            if others then title = title .. "  -  " .. others end
+            rows[#rows + 1] = { title = title, sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
                 run = e.x and function() Actions.centerOn(e.x, e.y) end or nil }
         end
     end
@@ -550,7 +557,7 @@ local function stamp(dock)
     local sel = Select.current
     -- Text size, the journal (reminders), and the hour, for "due in" to move on.
     local look = tostring(Theme.version) .. ":" .. tostring(require("KnoxAtlas/Journal").version) .. ":" .. tostring(math.floor(getGameTime():getWorldAgeHours()))
-    if sel then return look .. "c" .. tostring(sel) .. tostring(sel.version) .. tostring(Picked.version) .. tostring(Route.exists()) .. tostring(Memory.version) .. tostring(Options.get("unexplored")) end
+    if sel then return look .. "c" .. tostring(sel) .. tostring(sel.version) .. tostring(Picked.version) .. tostring(Route.exists()) .. tostring(Memory.version) .. tostring(Options.get("unexplored")) .. tostring(require("KnoxAtlas/Others").version) end
     local v = Trip.view
     local nav = ""
     -- The maneuver, the street and being off the route change what Navigate says.
