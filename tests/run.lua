@@ -2236,6 +2236,28 @@ test("files from a newer version are read and left alone", function()
     eq(Store.save("places", {}), false) eq(files[base .. "places.txt"], before) eq(Store.load("places")[1].name, "kept")
     Store.readOnly = false
 end)
+-- Found by tools/downgrade.py. The rule: a version that finds a newer format writes nothing.
+test("downgrade find: files of a newer format are not written at all, not even to set rows aside or the id copy", function()
+    files = {} modData = {} Store.open(1) Store.save("places", { { name = "kept", x = 1, y = 1 } })
+    local base = "KnoxAtlas/" .. Store.world .. "/"
+    for _, f in ipairs({ "world.txt", "world.new.txt" }) do if files[base .. f] then files[base .. f] = files[base .. f]:gsub('"format":%d+', '"format":99') end end
+    -- A kind of row this version cannot read, as a later version may add.
+    files[base .. "places.txt"] = files[base .. "places.txt"]:gsub("#end", '{"t":"later"}\n#end')
+    files[base .. "places.new.txt"] = nil
+    local before = {}
+    for k, v in pairs(files) do before[k] = v end
+    local opened, realWriter = {}, getFileWriter
+    getFileWriter = function(path, ...) opened[#opened + 1] = path return realWriter(path, ...) end
+    local realPrint = print print = function() end
+    Store.open(2)
+    local rows = Store.load("places", function(row) return row.name and row or nil end)
+    print = realPrint getFileWriter = realWriter
+    eq(Store.readOnly, true) eq(rows[1].name, "kept")
+    eq(#opened, 0, "files opened for writing: " .. table.concat(opened, ", "))
+    for k, v in pairs(files) do eq(v, before[k], k) end
+    for k in pairs(before) do assert(files[k], k .. " is gone") end
+    Store.readOnly = false
+end)
 test("memory is the same after saving and loading", function()
     files = {} Store.open(1) Memory.reset()
     Memory.observe(seen({ Axe = 2 }, 1), true) Memory.observe(seen({ Saw = 1 }, 2, { key = "far", x = 5000, y = 10 }), true)

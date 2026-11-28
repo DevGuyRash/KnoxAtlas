@@ -103,11 +103,13 @@ function Store.worldKey()
     local data = ModData.getOrCreate("KnoxAtlas")
     local name = safe("sp-" .. tostring(getWorld():getWorld()))
     local copy = Store.root .. "ids/" .. name .. ".txt"
+    local known = readLines(copy)
     if not data.world then
-        local known = not Store.newGame and readLines(copy)
-        data.world = known and known[1] or string.format("%d%04d", getTimestamp(), ZombRand(10000))
+        data.world = not Store.newGame and known and known[1] or string.format("%d%04d", getTimestamp(), ZombRand(10000))
     end
-    writeChecked(copy, { data.world })
+    -- Written only when it does not already say so: this runs before the world's format is
+    -- known, and opening a file for writing empties it (an older version must write nothing).
+    if not (known and known[1] == data.world) then writeChecked(copy, { data.world }) end
     return name .. "-" .. data.world
 end
 
@@ -173,6 +175,13 @@ function Store.loadJob(name, accept)
     local lines, used, i, bad, rows = nil, "main", 1, {}, {}
     local function keep(text)
         out.damaged = true
+        -- Written by a newer version: rows this one cannot read are its, and stay where they
+        -- are, since nothing is written over them.
+        if Store.readOnly then
+            Store.blocked[name] = true
+            Log.warn("store", { what = "rows not read, left where they are (newer version)", file = name, lines = #text })
+            return
+        end
         if not setAside(name, text) then Store.blocked[name] = true end
     end
     return function()

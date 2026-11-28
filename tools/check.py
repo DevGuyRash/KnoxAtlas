@@ -249,6 +249,13 @@ def main():
         for marker in ("AtlasLab", "explore.lua", "KAPack", "EXPLORE_SEED", "lab/"):
             if marker in text:
                 problem(f"{path.relative_to(ROOT)}: refers to test-only {marker}")
+    # An older KnoxAtlas over this one's files writes nothing (SYS-07); needs the git history.
+    result = subprocess.run([sys.executable, str(ROOT / "tools/downgrade.py")], cwd=ROOT, capture_output=True, text=True)
+    for line in result.stdout.strip().splitlines():
+        if line.startswith("downgrade"):
+            print(line)
+    if result.returncode:
+        problem("downgrade\n" + result.stdout + result.stderr)
     # The Workshop package's checks catch what they are for (REL-07; tools/package.py builds it).
     result = subprocess.run([sys.executable, str(ROOT / "tools/package.py"), "--selftest"], cwd=ROOT, capture_output=True, text=True)
     print((result.stdout.strip().splitlines() or [result.stderr.strip()])[-1])
