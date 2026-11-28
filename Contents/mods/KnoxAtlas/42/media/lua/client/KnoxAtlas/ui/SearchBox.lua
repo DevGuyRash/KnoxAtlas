@@ -107,7 +107,7 @@ function SearchBox:close()
     if self.list.joyfocus then setJoypadFocus(0, self.map) end
 end
 
-local KIND_ICON = { recipe = "map_hammer", room = "map_house", stop = "map_target", setting = "map_wrench", search = "map_question", collection = "map_star", place = "map_skyscraper", building = "map_skyscraper", container = "map_lock", fixture = "map_lock", street = "map_arroweast", saved = "map_star", vehicle = "map_steeringwheel", route = "map_target", listed = "map_flag", source = "map_book" }
+local KIND_ICON = { recipe = "map_hammer", room = "map_house", stop = "map_target", setting = "map_wrench", search = "map_question", collection = "map_star", place = "map_skyscraper", building = "map_skyscraper", container = "map_lock", fixture = "map_lock", street = "map_arroweast", saved = "map_star", vehicle = "map_steeringwheel", route = "map_target", listed = "map_diamond", source = "map_book" }
 
 function SearchBox:pick(result, how)
     local trace = Log.begin("search.pick", { how = how, query = self.lastText, kind = result.kind, title = result.title, score = result.score })
