@@ -284,7 +284,7 @@ Index.fresh[#Index.fresh + 1] = function(names)
     local roads = false
     for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
     Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
-        roadParts = #Roads.parts, lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
+        roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
     if roads and Route.exists() then Route.calculate("index ready") end
     if Game.onIndexFresh then Game.onIndexFresh(names) end
 end
