@@ -33,9 +33,11 @@ end
 -- and a Steam account's folder (userdata/<id>) become ~; the rest of the path is kept,
 -- so a file and line still say where. Works on JSON text, where \ is written \\.
 local HOMES = { "([%a]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+)[^\\/\"]+", "(/home/)[^\\/\"]+", "(/Users/)[^\\/\"]+",
-    "([Dd]ocuments and [Ss]ettings[\\/]+)[^\\/\"]+", "([Uu]serdata[\\/]+)%d+" }
+    "([Dd][Oo][Cc][Uu][Mm][Ee][Nn][Tt][Ss] [Aa][Nn][Dd] [Ss][Ee][Tt][Tt][Ii][Nn][Gg][Ss][\\/]+)[^\\/\"]+", "([Uu][Ss][Ee][Rr][Dd][Aa][Tt][Aa][\\/]+)%d+" }
 function Log.redact(text)
-    if not (string.find(text, "sers", 1, true) or string.find(text, "home/", 1, true) or string.find(text, "ettings", 1, true) or string.find(text, "serdata", 1, true)) then return text end
+    -- Windows paths may come in any case: the quick test is on the lower-cased text.
+    local low = string.lower(text)
+    if not (string.find(low, "sers", 1, true) or string.find(text, "home/", 1, true) or string.find(low, "ettings", 1, true) or string.find(low, "serdata", 1, true)) then return text end
     for i = 1, #HOMES do text = string.gsub(text, HOMES[i], "%1~") end
     return text
 end

@@ -400,8 +400,9 @@ function World.containing(x, y)
     local best, bestArea, bestBase = nil, nil, true
     for _, index in ipairs((World.cells or {})[math.floor(x / World.CELL) .. "," .. math.floor(y / World.CELL)] or {}) do
         local b = World.buildings[index]
-        if b and x >= b.x and x <= b.x2 and y >= b.y and y <= b.y2 then
-            local area, base = (b.x2 - b.x + 1) * (b.y2 - b.y + 1), b.basement == true
+        -- BuildingDef's x2 and y2 are x + w and y + h (CalculateBounds): one past the last tile.
+        if b and x >= b.x and x < b.x2 and y >= b.y and y < b.y2 then
+            local area, base = (b.x2 - b.x) * (b.y2 - b.y), b.basement == true
             if not best or (bestBase and not base) or (base == bestBase and area < bestArea) then best, bestArea, bestBase = b, area, base end
         end
     end

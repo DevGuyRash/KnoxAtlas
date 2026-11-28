@@ -500,7 +500,8 @@ end
 -- relevant to (UdpConnection.isRelevantTo: their loaded area), so what is left is the players near
 -- enough to be loaded. Local players (this client's, split screen included) are not others. A player
 -- in a vehicle is not noted: the loot window then offers only that vehicle's containers
--- (ISInventoryPage.refreshBackpacks). Called once a second; nothing in single player.
+-- (ISInventoryPage.refreshBackpacks). Only players in sight are noted (see below). Called once a
+-- second; nothing in single player.
 function Game.others(player)
     if not isClient() or isGamePaused() or not Options.get("remember") then return end
     local list = getOnlinePlayers()
@@ -510,8 +511,13 @@ function Game.others(player)
     local seen, started = 0, 0
     for i = 0, n - 1 do
         local p = list:get(i)
-        if p and p ~= player and not p:isLocalPlayer() and not p:isDead() and not p:getVehicle() then
-            local sq = p:getSquare()
+        -- Only a player this one can see, as the map's fog has it: on a square in sight now
+        -- (IsoGridSquare.isCanSee) and seen by the engine's own test (IsoPlayer.checkCanSeeClient:
+        -- the facing cone and the server's options), never one invisible or in ghost mode. One out
+        -- of sight is not noted, which is "not known", never "no one" (Others.near).
+        local sq = p and p:getSquare()
+        if p and p ~= player and not p:isLocalPlayer() and not p:isDead() and not p:getVehicle() and not p:isInvisible() and not p:isGhostMode()
+            and sq and sq:isCanSee(player:getPlayerNum()) and player:checkCanSeeClient(p) then
             local building = sq and sq:getBuilding()
             local b = building and World.fromDef(building:getDef()) or nil
             started = started + Others.saw(p:getX(), p:getY(), b and b.id or nil, now)
@@ -676,8 +682,46 @@ local function stopOthers()
     othersSaving = nil
     Others.dirty = true
 end
+-- Where other players were seen goes to disk before the container memory does, and the memory
+-- waits for it: a crash then never keeps baselines newer than the sightings that say who else may
+-- have changed them (a pair over such a baseline would be taken as none seen). If the sightings
+-- could not be written, the memory waits for the next round too.
+local saveMemory
 local function saveSoon()
-    if not Store.world or not Game.loaded or Work.busy("save") then return end
+    if not Store.world or not Game.loaded or Work.busy("save") or Work.busy("othersSave") then return end
+    if not Others.dirty then return saveMemory() end
+    -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
+    local rstep, rout = Others.rowsJob()
+    local ostep = nil
+    local oout = { ok = false, stop = function() end }
+    Others.dirty, othersSaving = false, oout
+    Work.add("othersSave", function()
+        if not ostep then
+            if not rstep() then return false end
+            local s, o = Store.saveJob("others", rout.rows)
+            ostep, oout.stop = s, o.stop
+            oout.result = o
+            return false
+        end
+        local finished = ostep()
+        if finished then oout.ok = oout.result.ok end
+        return finished
+    end, function()
+        othersSaving = nil
+        if not oout.ok then
+            Others.dirty = true
+            Log.warn("save", { what = "sightings of other players not written; the container memory waits for the next round" })
+            return
+        end
+        saveMemory()
+    end, function()
+        othersSaving = nil
+        oout.stop()
+        Others.dirty = true
+    end)
+end
+saveMemory = function()
+    if Work.busy("save") then return end
     local step, result = Memory.saveJob()
     saving = result
     Work.add("save", step, function()
@@ -700,32 +744,6 @@ local function saveSoon()
                 Route.Drafts.dirty = true
             end)
         end
-        if Others.dirty and not Work.busy("othersSave") then
-            -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
-            local rstep, rout = Others.rowsJob()
-            local ostep = nil
-            local oout = { ok = false, stop = function() end }
-            Others.dirty, othersSaving = false, oout
-            Work.add("othersSave", function()
-                if not ostep then
-                    if not rstep() then return false end
-                    local s, o = Store.saveJob("others", rout.rows)
-                    ostep, oout.stop = s, o.stop
-                    oout.result = o
-                    return false
-                end
-                local finished = ostep()
-                if finished then oout.ok = oout.result.ok end
-                return finished
-            end, function()
-                othersSaving = nil
-                if not oout.ok then Others.dirty = true end
-            end, function()
-                othersSaving = nil
-                oout.stop()
-                Others.dirty = true
-            end)
-        end
         Log.debug("save", { why = "periodic", cells = result.written })
     end, function()
         saving = nil
@@ -733,6 +751,9 @@ local function saveSoon()
     end)
     if (Memory.total > Memory.LIMIT + 200 or Util.count(Memory.vehicles) > Memory.OTHERS + 50) and not Work.busy("tidy") then Work.add("tidy", Memory.tidyJob()) end
 end
+
+-- For the tests: the periodic save, as the tick calls it.
+Game.saveSoon = function() return saveSoon() end
 
 local function stopSaving()
     if not saving then return end
@@ -748,6 +769,8 @@ function Game.save(why)
     stopSaving()
     stopDrafts()
     stopOthers()
+    -- Sightings of other players before the container memory (see saveSoon).
+    if Others.dirty and Store.save("others", Others.rows()) then Others.dirty = false end
     local cells = Memory.save()
     savePrefs()
     for _, k in ipairs(Game.KEPT) do

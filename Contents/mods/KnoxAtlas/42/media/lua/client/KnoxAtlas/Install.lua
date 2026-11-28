@@ -215,7 +215,8 @@ local function hookMap()
             elseif Rows.held[key] then
                 Rows.held[key] = nil
                 handled = true
-            elseif not menuOpen and not (search and search:isTyping()) and Rows.takes(key) then
+            elseif not menuOpen and not (search and search:isTyping()) and Rows.takes(key)
+                and not (key == Keyboard.KEY_ESCAPE and self.symbolsUI and self.symbolsUI.currentTool) then
                 -- A list clicked has the keyboard (Rows): its keys act when pressed (with the
                 -- modifiers held then); their release is the list's too.
                 handled = true
@@ -242,6 +243,8 @@ local function hookMap()
             local menu = getPlayerContextMenu(0)
             local search = self.atlasSearch
             if (menu and menu:isAnyVisible()) or (search and search:isTyping()) then return end
+            -- Escape goes to the map's symbol tool first, as the map has it.
+            if key == Keyboard.KEY_ESCAPE and self.symbolsUI and self.symbolsUI.currentTool then return end
             handled = Rows.onKey(key)
             -- Its release is the list's too, even once the list has let the keyboard go (Escape).
             if handled then Rows.held[key] = true end
@@ -253,7 +256,8 @@ local function hookMap()
     local consumed = ISWorldMap.isKeyConsumed
     ISWorldMap.isKeyConsumed = function(self, key)
         local ok, takes = pcall(Rows.takes, key)
-        if ok and takes then return true end
+        local tool = key == Keyboard.KEY_ESCAPE and self.symbolsUI and self.symbolsUI.currentTool
+        if ok and takes and not tool then return true end
         return consumed(self, key)
     end
     -- A click on the map itself (not on a list) leaves the keyboard to the map.

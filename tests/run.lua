@@ -1079,6 +1079,16 @@ test("along: a leg worked out has its boxes made by the route's own job, not by 
     eq(Route.legs[1] == l, true, "the same leg kept") eq(l.boxes ~= nil, true, "its boxes made by the run that kept it")
     Route.clear()
 end)
+test("a point is in a building's box from x to x2 - 1: the game's x2 is x + w, one past the last tile", function()
+    local savedB, savedC = World.buildings, World.cells
+    -- A house of 10 by 10 tiles at (10, 10) (BuildingDef: x2 = x + w = 20) and its neighbour from x = 20.
+    World.buildings = { { id = "house", x = 10, y = 10, x2 = 20, y2 = 20 }, { id = "next", x = 20, y = 10, x2 = 26, y2 = 20 } }
+    World.cells = { ["0,0"] = { 1, 2 } }
+    eq(World.containing(19, 19).id, "house", "the last tile of the house")
+    eq(World.containing(20, 15).id, "next", "the first tile of the next one, not the smaller house")
+    eq(World.containing(15, 20), nil, "the row past the house is outside it")
+    World.buildings, World.cells = savedB, savedC
+end)
 test("a point along a street, found by halving, is the one found by walking it", function()
     math.randomseed(11)
     for _ = 1, 50 do
@@ -2978,7 +2988,9 @@ test("the log names no one's folder: home folders and Steam accounts in paths be
     Log.guard("paths", function() error("C:\\Users\\Jane Doe\\Zomboid\\mods\\KnoxAtlas\\42\\media\\lua\\client\\KnoxAtlas\\Items.lua:17: boom", 0) end)
     Log.info("manifest", { layout = "KnoxAtlas:/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0",
         mac = "/Users/jdoe/Zomboid/Logs", old = "C:\\Documents and Settings\\bob\\Zomboid", steam = "D:\\Steam\\userdata\\123456789\\108600\\remote",
-        plain = "Zomboid/Lua/KnoxAtlas/export-1.txt", word = "the users of the map" })
+        plain = "Zomboid/Lua/KnoxAtlas/export-1.txt", word = "the users of the map",
+        -- Windows takes any case: these name the same folders.
+        upper = "C:/USERS/Alice/mod.lua", oldUpper = "C:\\DOCUMENTS AND SETTINGS\\Bob\\x" })
     print = realPrint
     Log.sink = function() end
     local fault, info
@@ -2987,6 +2999,7 @@ test("the log names no one's folder: home folders and Steam accounts in paths be
     eq(info.layout, "KnoxAtlas:/home/~/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0")
     eq(info.mac, "/Users/~/Zomboid/Logs") eq(info.old, "C:\\Documents and Settings\\~\\Zomboid") eq(info.steam, "D:\\Steam\\userdata\\~\\108600\\remote")
     eq(info.plain, "Zomboid/Lua/KnoxAtlas/export-1.txt", "a path in no one's folder is kept") eq(info.word, "the users of the map")
+    eq(info.upper, "C:/USERS/~/mod.lua") eq(info.oldUpper, "C:\\DOCUMENTS AND SETTINGS\\~\\x")
     -- The game's console gets the same line.
     local console = table.concat(printed, "\n")
     eq(string.find(console, "Jane", 1, true), nil) assert(string.find(console, "Users\\\\~", 1, true), console)
@@ -5725,7 +5738,7 @@ do
             local s = { objects = {} }
             s.getX, s.getY, s.getZ = function() return x end, function() return y end, function() return 0 end
             s.getBuilding = function() return inside and house or nil end
-            s.isSeen = function() return seen end
+            s.isCanSee = function() return seen end
             s.getSpecialObjects = function() return list(s.objects) end
             squares[x .. "," .. y .. ",0"] = s
             return s
@@ -5751,7 +5764,7 @@ do
         put(square(8, 0, true, true), door({ north = true, open = true, barricaded = true }))    -- B: a barricade first
         put(square(3, 0, true, true), door({ north = true, exterior = false }))                  -- interior: no way in
         put(square(7, 0, true, false), door({ north = true, open = true }))                      -- open, but seen from neither side...
-        squares["7,-1,0"].isSeen = function() return false end                                    -- ...so not taken
+        squares["7,-1,0"].isCanSee = function() return false end                                    -- ...so not taken
         put(square(0, 5, true, true), window({}))                                                -- c: closed (locked or not: not seen)
         put(square(0, 9, true, true), door({}))                                                  -- C
         put(square(0, 7, true, true), window({ smashed = true, cleared = true }))                -- g: broken, the glass cleared
@@ -6492,6 +6505,45 @@ test("a submenu being filled when the index went stale is filled again when poin
     ISContextMenu, JoypadState, getTimestampMs, getText = saved.ISContextMenu, saved.JoypadState, saved.getTimestampMs, saved.getText
 end)
 
+test("saving: sightings of other players reach the disk before the container memory, which waits when they could not be written", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local Others = require "KnoxAtlas/Others"
+    local saved = { saveJob = Store.saveJob, save = Store.save, memJob = Memory.saveJob, memSave = Memory.save, world = Store.world, loaded = Game.loaded, stamp = Store.stamp }
+    local order, othersOk = {}, true
+    Store.stamp = function() return true end
+    Store.saveJob = function(name, rows)
+        order[#order + 1] = name
+        local out = { ok = false, stop = function() end }
+        return function() out.ok = (name ~= "others") or othersOk return true end, out
+    end
+    Store.save = function(name) order[#order + 1] = name return true end
+    Memory.saveJob = function() order[#order + 1] = "memory" return function() return true end, { written = 0, abandon = function() end } end
+    Memory.save = function() order[#order + 1] = "memory" return 0 end
+    Store.world, Game.loaded = "test", true
+    local realGameTime = getGameTime
+    getGameTime = function() return { getWorldAgeHours = function() return 5 end } end
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local function run() for _ = 1, 20 do Work.tick(5, 5) end end
+    Others.reset() Others.dirty = true
+    Game.saveSoon() run()
+    eq(order[1], "others", "the sightings first") eq(order[2], "memory", "then the memory")
+    -- Sightings that could not be written: the memory waits, and they are kept to write.
+    order, othersOk = {}, false
+    Others.dirty = true
+    Game.saveSoon() run()
+    eq(table.concat(order, ","), "others", "the memory was not written over sightings that were lost") eq(Others.dirty, true)
+    -- The full save too.
+    order, othersOk = {}, true
+    Others.dirty = true
+    Game.save("test")
+    eq(order[1], "others") eq(order[2], "memory")
+    Store.saveJob, Store.save, Memory.saveJob, Memory.save, Store.world, Game.loaded, Store.stamp = saved.saveJob, saved.save, saved.memJob, saved.memSave, saved.world, saved.loaded, saved.stamp
+    getTimestampMs, getGameTime = nil, realGameTime
+    Others.reset()
+end)
+
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
 test("partitions: items, recipes and buildings are built aside and put in place whole", function()
     index()
@@ -6855,10 +6907,19 @@ do
         p.isLocalPlayer = function() return opts.isLocal == true end
         p.isDead = function() return opts.dead == true end
         p.getVehicle = function() return opts.vehicle end
-        p.getSquare = function() return square(math.floor(x), math.floor(y), b) end
+        p.isInvisible = function() return opts.invisible == true end
+        p.isGhostMode = function() return opts.ghost == true end
+        p.hidden = opts.hidden -- behind a wall or outside the facing cone: not seen by this player
+        p.getSquare = function()
+            local sq = square(math.floor(x), math.floor(y), b)
+            sq.isCanSee = function() return opts.dark ~= true end -- the square in sight now
+            return sq
+        end
         return p
     end
     local me = character(100, 100, "b7", { isLocal = true })
+    me.getPlayerNum = function() return 0 end
+    me.checkCanSeeClient = function(_, other) return other.hidden ~= true end
     local function setup()
         isClient = function() return client end
         getGameTime = function() return { getWorldAgeHours = function() return hour end } end
@@ -6978,10 +7039,13 @@ do
         client = true
         hour = 5
         online = { me, character(10, 10, nil, { isLocal = true }), character(200, 200, nil, { dead = true }),
-            character(300, 300, nil, { vehicle = {} }), character(40, 40, "b3"), character(500, 520, nil) }
+            character(300, 300, nil, { vehicle = {} }), character(40, 40, "b3"), character(500, 520, nil),
+            -- Players this one cannot see, as the map's fog has it: none of them is noted.
+            character(600, 600, nil, { dark = true }), character(700, 700, nil, { hidden = true }),
+            character(800, 800, nil, { invisible = true }), character(900, 900, nil, { ghost = true }) }
         Game.others(me)
         -- (40, 40) is cell 2,2 and building b3; (500, 520) is cell 31,32. Nothing else.
-        eq(Others.size(), 3)
+        eq(Others.size(), 3, "not the one on a square out of sight, behind a wall or out of the cone, invisible or in ghost mode")
         assert(Others.fine.places["c2,2"] and Others.fine.places["bb3"] and Others.fine.places["c31,32"], "the cells and the building")
         eq(Others.fine.places["c0,0"], nil, "a second local player (split screen) is not another player")
         eq(Others.fine.places["c12,12"], nil, "dead") eq(Others.fine.places["c18,18"], nil, "in a vehicle")

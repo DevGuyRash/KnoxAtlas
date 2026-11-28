@@ -604,8 +604,9 @@ function Watch.rechecks()
 end
 
 -- Ways in (Access): the doors and windows on the outer walls of buildings, read from squares
--- that are loaded (IsoCell.getGridSquare gives nil for any other) and that the player has seen
--- (IsoGridSquare.isSeen, the square's own "seen" flag for that player). Found with javap -c in
+-- that are loaded (IsoCell.getGridSquare gives nil for any other) and that the player can see
+-- now (IsoGridSquare.isCanSee: the lighting's bCanSee for that player, what the game's foraging
+-- uses; isSeen, "seen once", would let a change behind a wall be read). Found with javap -c in
 -- 42.22.2: doors (IsoDoor, and IsoThumpable with isDoor) and windows (IsoWindow) are in the
 -- square's special objects (the game's own HasDoor and getWindow look there), and isExterior()
 -- is "one side in a building, the other outside". A door the player built has no isExterior:
@@ -648,7 +649,7 @@ function Watch.wayOf(o, sq, cell, pn)
     if not code then return nil, nil end
     local north = o:isNorth()
     local other = across(cell, sq, north)
-    if not (sq:isSeen(pn) or (other and other:isSeen(pn))) then return nil, nil end
+    if not (sq:isCanSee(pn) or (other and other:isCanSee(pn))) then return nil, nil end
     local inside, outside = sq:getBuilding(), other and other:getBuilding()
     if engine then
         if not o:isExterior() then return nil, nil end
@@ -703,12 +704,12 @@ function Watch.waysJob(player)
         return false
     end
     -- Is there still a door or window on that edge of the square? nil when the square cannot be
-    -- looked at (not loaded, not seen), which is not "gone".
+    -- looked at (not loaded, not in sight), which is not "gone".
     local function still(w)
         local sq = cell:getGridSquare(w.x, w.y, w.z)
         if not sq then return nil end
         local other = across(cell, sq, w.edge == "N")
-        if not (sq:isSeen(pn) or (other and other:isSeen(pn))) then return nil end
+        if not (sq:isCanSee(pn) or (other and other:isCanSee(pn))) then return nil end
         local list = sq:getSpecialObjects()
         for i = 0, list:size() - 1 do
             local o = list:get(i)
