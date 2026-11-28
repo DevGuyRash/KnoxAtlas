@@ -131,7 +131,7 @@ S = {
     "REL-04": ("partly", "lab/explore.lua runs seeded random journeys (routes, rules, roads, areas, previews, undo, packs, reminders, searches) in the live game, checks invariants after each action and prints a replayable sequence; it found three bugs fixed in 2.2.0 (the way back moved first, a saved order that broke its rule on a new trip, a loop of order rules). No autonomous agent beyond it."),
     "REL-05": ("met", "This report marks blocked, changed and not built apart from met."),
     "REL-06": ("partly", "Atlas owns its code; no provenance audit."),
-    "REL-07": ("partly", "Shipped folder excludes lab and tests; not built from a clean checkout this session."),
+    "REL-07": ("partly", "tools/package.py builds the Workshop folder from git archive of a commit (CI runs it on every push), checks it holds only workshop.txt, preview.png and Contents/mods/KnoxAtlas/{42,common} (no lab, tests, tools or docs), the 42 layout as ZomboidFileSystem reads it (javap), mod.info (id, name, modversion = the CHANGELOG's, versionMin 42.x, poster and icon present) and workshop.txt, that no text names a home folder or a private key, and prints a manifest with sizes and sha256; the same commit gave the same manifest hash twice; a self-test in tools/check.py plants 11 faults and each is caught. The folder built was not loaded in the game this session."),
     "REL-08": ("partly", "No publication without the owner; nothing published."),
 }
 

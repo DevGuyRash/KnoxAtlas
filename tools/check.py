@@ -249,6 +249,11 @@ def main():
         for marker in ("AtlasLab", "explore.lua", "KAPack", "EXPLORE_SEED", "lab/"):
             if marker in text:
                 problem(f"{path.relative_to(ROOT)}: refers to test-only {marker}")
+    # The Workshop package's checks catch what they are for (REL-07; tools/package.py builds it).
+    result = subprocess.run([sys.executable, str(ROOT / "tools/package.py"), "--selftest"], cwd=ROOT, capture_output=True, text=True)
+    print((result.stdout.strip().splitlines() or [result.stderr.strip()])[-1])
+    if result.returncode:
+        problem("package self-test\n" + result.stdout + result.stderr)
     # Every PRD requirement has a status and the report is current.
     trace = subprocess.run([sys.executable, str(ROOT / "tools/trace.py"), "--check"], capture_output=True, text=True)
     if trace.returncode != 0:
