@@ -412,7 +412,11 @@ local function memoryView(sel)
             local what = Actions.journalWhat(e)
             -- In multiplayer that time cannot rule other players out either, and it is said so.
             if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. (isClient() and t("journalHoldsGapPlayers") or t("journalHoldsGap")) end
-            rows[#rows + 1] = { title = e.name or t("journalWorld"), sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
+            -- What was seen of other players goes beside the name (multiplayer): the line under it is full.
+            local title = e.name or t("journalWorld")
+            local others = Actions.journalOthers(e)
+            if others then title = title .. "  -  " .. others end
+            rows[#rows + 1] = { title = title, sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
                 run = e.x and function() Actions.centerOn(e.x, e.y) end or nil }
         end
     end

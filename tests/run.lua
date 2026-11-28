@@ -6449,9 +6449,9 @@ do
         eq(#Journal.entries, 2)
         local eNear, eFar = Journal.entries[1], Journal.entries[2]
         eq(eNear.others, "seen") eq(eFar.others, "unseen")
-        local wNear, wFar = Actions.journalWhat(eNear), Actions.journalWhat(eFar)
-        assert(has(wNear, "journalOthersSeen"), wNear) assert(has(wNear, "journalCounts(1,0)"), wNear)
-        assert(has(wFar, "journalOthersUnseen"), wFar)
+        local wNear, wFar = Actions.journalWhat(eNear) .. Actions.journalOthers(eNear), Actions.journalWhat(eFar) .. Actions.journalOthers(eFar)
+        eq(Actions.journalOthers(eNear), "journalOthersSeen()") assert(has(wNear, "journalCounts(1,0)"), wNear)
+        eq(Actions.journalOthers(eFar), "journalOthersUnseen()")
         assert(not has(wNear, "restock") and not has(wFar, "restock"), "not said as restocking")
         assert(has(Actions.changeText(rNear), "changeOthers"), "the container's own change says possibly another player")
         assert(not has(Actions.changeText(rFar), "changeOthers"))
@@ -6502,7 +6502,8 @@ do
         local r, change = Watch.see(c, "test", true)
         eq(change.others, nil)
         eq(Journal.entries[1].others, nil)
-        eq(Actions.journalWhat(Journal.entries[1]), "journalCounts(1,0)", "as before: no word about other players")
+        eq(Actions.journalWhat(Journal.entries[1]), "journalCounts(1,0)", "as before")
+        eq(Actions.journalOthers(Journal.entries[1]), nil, "no word about other players")
         eq(Actions.changeText(r), "changeAdded(1)")
         eq(Actions.othersSince(r), nil, "and the container says nothing of other players")
         local outcomes = 0
@@ -6573,20 +6574,42 @@ test("other players: what has to go is kept as let go, near where it was, and ne
     eq((Others.near(1000, 0, nil, 1.5, 2.5)), "lost", "where it was")
     eq((Others.near(5000, 5000, nil, 1.5, 2.5)), "unseen", "far from it nothing is affected")
     eq((Others.near(1000, 0, nil, 2.5, 3.5)), "unseen", "nor a later interval")
-    -- Past the most regions, the oldest goes to the whole world's: then not known anywhere for that time.
-    Others.MOST_REGIONS = 1
+    -- Renewed after the other, then again: A at 1, B at 2, B at 3, A at 4, then C at 5. B (last seen at 3)
+    -- is the one seen longest ago, not A (at 4).
     Others.reset()
-    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3) Others.saw(3000, 0, nil, 4)
-    -- Let go: hour 1 (region 0,0), then hour 2 (region 7,0), which pushes region 0,0 out to the world.
-    eq((Others.near(5000, 5000, nil, 0.5, 1.5)), "lost")
-    eq((Others.near(1000, 0, nil, 1.5, 2.5)), "lost")
-    eq((Others.near(5000, 5000, nil, 1.5, 2.5)), "unseen")
-    Others.MOST, Others.MOST_REGIONS = most, regions
+    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2) Others.saw(1000, 0, nil, 3) Others.saw(0, 0, nil, 4) Others.saw(2000, 0, nil, 5)
+    assert(Others.fine.places["c0,0"], "A, seen at 4, kept") eq(Others.fine.places["c62,0"], nil, "B, seen at 3, let go")
+    -- A building place let go is let go for the whole building: a container in it 300 tiles from where the
+    -- player stood. Building "big" at (0, 0), hour 1 (two places: the cell and the building); two more places push both out.
+    Others.reset()
+    Others.saw(0, 0, "big", 1)
+    eq((Others.near(300, 0, "big", 0.5, 1.5)), "seen")
+    Others.saw(5000, 5000, nil, 2) Others.saw(6000, 6000, nil, 3)
+    eq(Others.fine.places["bbig"], nil, "let go")
+    eq((Others.near(300, 0, "big", 0.5, 1.5)), "lost", "still not known, not none seen")
+    eq((Others.near(300, 0, "other", 0.5, 1.5)), "unseen", "another building 300 tiles off is not affected")
+    -- Regions past their most go to wide areas of 1024 tiles, and those past theirs to the whole world. With one
+    -- place, one region and one wide area kept, places at x 0, 1000, 2000, 3000, 4000 at hours 1 to 5:
+    -- hour 1 goes to region 0,0, then to wide 0,0; hour 2 to region 7,0, then wide 0,0; hour 3 to region 15,0,
+    -- then wide 1,0, which pushes wide 0,0 (hours 1 and 2) out to the whole world.
+    Others.MOST, Others.MOST_REGIONS = 1, 1
+    Others.reset()
+    for h = 1, 5 do Others.saw((h - 1) * 1000, 0, nil, h) end
+    eq((Others.near(0, 0, nil, 0.5, 1.5)), "lost", "in its wide area")
+    eq((Others.near(9000, 9000, nil, 0.5, 1.5)), "unseen", "with room for wide areas, far away is not affected")
+    local wide = Others.MOST_WIDE
+    Others.MOST_WIDE = 1
+    Others.reset()
+    for h = 1, 5 do Others.saw((h - 1) * 1000, 0, nil, h) end
+    eq((Others.near(9000, 9000, nil, 0.5, 1.5)), "lost", "past every limit: not known anywhere for that time")
+    eq((Others.near(9000, 9000, nil, 2.5, 3.5)), "unseen", "hour 3 is still in wide area 1,0, far from here")
+    eq((Others.near(2000, 0, nil, 2.5, 3.5)), "lost")
+    Others.MOST, Others.MOST_REGIONS, Others.MOST_WIDE = most, regions, wide
     Others.reset()
 end)
 
 test("other players: kept with the world, in steps as in one go, read back the same; damaged rows are set aside", function()
-    local most = Others.MOST
+    local most, rowsStep = Others.MOST, Others.ROWS_STEP
     Others.MOST = 2
     Others.reset()
     Others.saw(0, 0, "b1", 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3)
@@ -6600,18 +6623,33 @@ test("other players: kept with the world, in steps as in one go, read back the s
     -- The cell and building seen at hour 1 were let go before the save, and are still let go after.
     eq((Others.near(0, 0, nil, 0.5, 1.5)), "lost")
     eq((Others.near(0, 0, "b1", 0.5, 1.5)), "lost")
+    -- Let go while the job runs: two places, a row a step; after the keys and one row, a third place pushes
+    -- the one seen at hour 1 out. Read back, hour 1 is seen or let go there, never none seen.
+    Others.ROWS_STEP = 1
+    Others.reset()
+    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2)
+    step, out = Others.rowsJob()
+    step() step()
+    Others.saw(2000, 0, nil, 3)
+    while not step() do end
+    Others.reset() Others.load(Json.decode(Json.encode(out.rows)))
+    assert(Others.near(0, 0, nil, 0.5, 1.5) ~= "unseen", "what was seen at hour 1 is not lost by the save")
+    Others.ROWS_STEP = rowsStep
     -- The same place twice (a file edited by hand): both are read.
     Others.MOST = most
-    Others.load({ { t = "place", k = "c5,5", s = { 1, 2 }, r = "r0,0" }, { t = "place", k = "c5,5", s = { 7, 8 }, r = "r0,0" } })
+    Others.load({ { t = "place", k = "c5,5", s = { 1, 2 }, l = "r0,0", w = "w0,0" }, { t = "place", k = "c5,5", s = { 7, 8 }, l = "r0,0", w = "w0,0" } })
     eq((Others.near(80, 80, nil, 1, 1.5)), "seen") eq((Others.near(80, 80, nil, 7.5, 9)), "seen")
-    for _, bad in ipairs({ { t = "place", k = "c1,1", s = { 1 }, r = "r0,0" }, { t = "place", k = "c1,1", s = { 3, 2 }, r = "r0,0" },
-        { t = "place", k = "x", s = { 1, 2 }, r = "r0,0" }, { t = "place", k = "c1,1", s = { 1, 2 } }, { t = "place", k = "c1,1", s = { 1, "2" }, r = "r0,0" },
-        { t = "region", k = "c1,1", s = { 1, 2 } }, { t = "gaps", s = {} },
+    local function place(k, s, l, w) return { t = "place", k = k, s = s, l = l, w = w } end
+    for _, bad in ipairs({ place("c1,1", { 1 }, "r0,0", "w0,0"), place("c1,1", { 3, 2 }, "r0,0", "w0,0"), place("x", { 1, 2 }, "r0,0", "w0,0"),
+        place("c1,1", { 1, 2 }, nil, "w0,0"), place("c1,1", { 1, 2 }, "r0,0", nil), place("c1,1", { 1, "2" }, "r0,0", "w0,0"),
+        place("c1,1", { 1, 2 }, "bhouse", "w0,0"), place("bhouse", { 1, 2 }, "r0,0", "w0,0"), place("bhouse", { 1, 2 }, "bshed", "w0,0"),
+        { t = "region", k = "c1,1", s = { 1, 2 }, w = "w0,0" }, { t = "region", k = "r1,1", s = { 1, 2 } }, { t = "wide", k = "r1,1", s = { 1, 2 } }, { t = "gaps", s = {} },
         -- Nine spans, past the eight kept.
-        { t = "place", k = "c1,1", r = "r0,0", s = { 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9 } } }) do
+        place("c1,1", { 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9 }, "r0,0", "w0,0") }) do
         eq(Others.accept(bad), nil, Json.encode(bad))
     end
-    assert(Others.accept({ t = "place", k = "bsome building", s = { 1, 2 }, r = "r-1,3" }), "a building id is any text")
+    assert(Others.accept(place("bsome building", { 1, 2 }, "bsome building", "w-1,3")), "a building id is any text")
+    assert(Others.accept({ t = "region", k = "bsome building", s = { 1, 2 }, w = "w0,0" }), "what was let go of a building")
     Others.reset()
 end)
 

@@ -1053,7 +1053,9 @@ end
 -- looked into, so what is there now may be their doing, not the game's (RSP-05). A line of its own,
 -- so it is not cut off behind the revisit text. None seen says nothing either way, so nothing is shown.
 function Actions.othersSince(record)
-    if not isClient() or record.vehicle or record.mine then return nil end
+    -- Your own storage too: that is where another player's doing matters most. Not vehicles: where a
+    -- vehicle stood is not where it is.
+    if not isClient() or record.vehicle then return nil end
     local seen = require("KnoxAtlas/Others").near(record.x, record.y, record.building, record.at, getGameTime():getWorldAgeHours())
     if seen == "seen" then return t("revisitOthers") end
     return nil
@@ -1100,10 +1102,15 @@ function Actions.journalWhat(e)
         if e.why == "world" then return t("journalGapWorld") end
         return t("journalGapUnrecorded")
     end
-    local what = e.kind == "transform" and t("journalBecame", tostring(e.turned)) or t("journalCounts", tostring(e.gained), tostring(e.lost))
-    local others = othersText(e.others)
-    if others then what = what .. "  -  " .. others end
-    return what
+    if e.kind == "transform" then return t("journalBecame", tostring(e.turned)) end
+    return t("journalCounts", tostring(e.gained), tostring(e.lost))
+end
+
+-- What a multiplayer entry says of other players, short, for beside its name (the line under it
+-- already holds the counts and the interval); nil in single player and for a gap.
+function Actions.journalOthers(e)
+    if e.kind == "gap" then return nil end
+    return othersText(e.others)
 end
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
