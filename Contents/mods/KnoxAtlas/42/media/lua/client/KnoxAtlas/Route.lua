@@ -264,14 +264,16 @@ function Route.calculate(reason, scope)
     -- The legs on show changed (some only for now): drawings of the old ones are stale.
     Route.legSerial = (Route.legSerial or 0) + 1
     local kept = #Route.legs - #todo
-    local i, step, out, prepare = 1, nil, nil, nil
+    -- Legs get the boxes a distance from them is found by (Route.prepareLeg) in steps of their own,
+    -- so a search does not make them: each leg worked out here, and any kept without them (one
+    -- finished by a run that something newer took over before its next step).
+    local prepare = {}
+    for _, l in ipairs(Route.legs) do if not l.waiting and not l.boxes then prepare[#prepare + 1] = l end end
+    local i, step, out = 1, nil, nil
     local function advance()
         if run ~= Route.version then return true end -- something newer took over
-        -- A leg just worked out gets the boxes a distance from it is found by, in a step of its
-        -- own, so a search does not make them.
-        if prepare then
-            Route.prepareLeg(prepare)
-            prepare = nil
+        if #prepare > 0 then
+            Route.prepareLeg(table.remove(prepare))
             return false
         end
         local item = todo[i]
@@ -302,7 +304,8 @@ function Route.calculate(reason, scope)
             end
             out.leg.missing = item.input.missing
             measure()
-            i, step, prepare = i + 1, nil, out.leg
+            i, step = i + 1, nil
+            prepare[#prepare + 1] = out.leg
         end
         return false
     end

@@ -1072,6 +1072,11 @@ test("along: a leg worked out has its boxes made by the route's own job, not by 
     eq(#l.pts >= 4, true) eq(l.boxes ~= nil, true, "made as the leg was worked out")
     local _, work = Route.along(200, 50)
     eq(work < 10, true, "the first distance makes nothing: " .. work)
+    -- A leg kept from a run that something newer took over before it made the boxes: the newer
+    -- run makes them.
+    l.boxes, l.groups = nil, nil
+    Route.calculate("again")
+    eq(Route.legs[1] == l, true, "the same leg kept") eq(l.boxes ~= nil, true, "its boxes made by the run that kept it")
     Route.clear()
 end)
 test("a point along a street, found by halving, is the one found by walking it", function()
