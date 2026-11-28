@@ -48,6 +48,8 @@ All of it is built a millisecond or so per frame after loading, faster while som
 
 **Work is done in steps.** Anything that can take more than a couple of milliseconds is a job: a step function called until it returns true (`Work`). `Work.now(key, step, done)` is for what the player asked for, and a new one replaces an unfinished one with the same key; `Work.add` is for the rest. Aim for steps under 2 ms. Still done in one go, because they are short or the game is busy anyway: places and routes you save yourself, importing and exporting them, and everything when the game saves or closes. `Work.now` runs its first few milliseconds straight away, so quick answers never show "Working...". Every job has a plain version that runs to the end (`Search.run`, `Roads.route`, `Memory.load`) for tests.
 
+**Files from a newer version.** `world.txt` holds the format the files were written in (`Store.FORMAT`); a version that finds a newer one reads and writes nothing (`Store.readOnly`), not even a `.damaged` copy of rows it cannot read or the save's id copy. Raise `Store.FORMAT` when a file gains something an older version would misread. `tools/downgrade.py` (run by `tools/check.py`) plays a session of this version, then the last commit before the current format over its files in a Lua state of its own, then this version over the same files stamped one format newer, and checks that every byte is kept and nothing is opened for writing. The release before format 3 is known to rewrite the id copy (the same id) and to add a `.damaged` file of the rows it does not know; it changes no existing file.
+
 **Lua tables are heavy.** In Kahlua a small table is several hundred bytes, so anything kept in the tens of thousands is kept as text and taken apart when asked for; see `Loot`.
 
 **Engine traps.**
@@ -78,6 +80,8 @@ All of it is built a millisecond or so per frame after loading, faster while som
 | `access` | Ways into buildings: each look round the player (where, how many squares and ways, what changed or was removed), a building whose value changed (before, after, how many ways), a way seen removed, a building let go to make room |
 | `trip`, `search`, `map`, `store`, `work`, `perf` | Guidance once a second, queries, the map opening and closing, files, background jobs, time spent per hook |
 | `fault` | A hook failed: the message, the state, the interaction it was in. A hook that fails eight times in a row rests for a minute |
+
+**What it leaves out.** Nothing that names the person playing is read for it: no account or character name, Steam ID, server address or chat (`tools/check.py` refuses those getters, built from javap, unless `tools/worldcalls.py` allows one with its reason; today only item and script names). On a server the world's folder name holds the address, so it is not logged. Any path in a line (an error's file, a mod's folder from `getVersionDir()`, which is absolute) has the home folder and a Steam account's `userdata/<id>` cut to `~` by `Log.redact` before it is written to the log or the console. What the player types (searches, place names, notes) is kept, since it is what an interaction is reproduced from; it stays on their machine. A plain export holds names and positions only (no notes, tags, folders, hidden places, searches, or the ids of a route's saving and trip, which hold the real time they were made); a full one holds everything, because the player asked for it.
 
 ```sh
 tools/logview.py --problems

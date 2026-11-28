@@ -2339,6 +2339,28 @@ test("files from a newer version are read and left alone", function()
     eq(Store.save("places", {}), false) eq(files[base .. "places.txt"], before) eq(Store.load("places")[1].name, "kept")
     Store.readOnly = false
 end)
+-- Found by tools/downgrade.py. The rule: a version that finds a newer format writes nothing.
+test("downgrade find: files of a newer format are not written at all, not even to set rows aside or the id copy", function()
+    files = {} modData = {} Store.open(1) Store.save("places", { { name = "kept", x = 1, y = 1 } })
+    local base = "KnoxAtlas/" .. Store.world .. "/"
+    for _, f in ipairs({ "world.txt", "world.new.txt" }) do if files[base .. f] then files[base .. f] = files[base .. f]:gsub('"format":%d+', '"format":99') end end
+    -- A kind of row this version cannot read, as a later version may add.
+    files[base .. "places.txt"] = files[base .. "places.txt"]:gsub("#end", '{"t":"later"}\n#end')
+    files[base .. "places.new.txt"] = nil
+    local before = {}
+    for k, v in pairs(files) do before[k] = v end
+    local opened, realWriter = {}, getFileWriter
+    getFileWriter = function(path, ...) opened[#opened + 1] = path return realWriter(path, ...) end
+    local realPrint = print print = function() end
+    Store.open(2)
+    local rows = Store.load("places", function(row) return row.name and row or nil end)
+    print = realPrint getFileWriter = realWriter
+    eq(Store.readOnly, true) eq(rows[1].name, "kept")
+    eq(#opened, 0, "files opened for writing: " .. table.concat(opened, ", "))
+    for k, v in pairs(files) do eq(v, before[k], k) end
+    for k in pairs(before) do assert(files[k], k .. " is gone") end
+    Store.readOnly = false
+end)
 test("memory is the same after saving and loading", function()
     files = {} Store.open(1) Memory.reset()
     Memory.observe(seen({ Axe = 2 }, 1), true) Memory.observe(seen({ Saw = 1 }, 2, { key = "far", x = 5000, y = 10 }), true)
@@ -2579,6 +2601,43 @@ test("a pattern built to explode is still quick", function()
         if r then r:matches(string.rep("a", 60)) end
     end
     assert(os.clock() - began < 2, "took " .. (os.clock() - began))
+end)
+-- Found by tools/fuzz_regex.py; every answer below is Python's re.search with
+-- re.IGNORECASE | re.ASCII on the same pattern and text.
+test("fuzz find: a range keeps the case it was written in", function()
+    local Regex = require "KnoxAtlas/Regex"
+    local function m(p, t) return assert(Regex.compile(p), p):matches(string.lower(t)) end
+    -- It was lower-cased at both ends: [@-Z] became @ to z and took in [ \ ] ^ _ and `.
+    eq(m("[@-Z]", "_"), false) eq(m("[@-Z]", "["), false) eq(m("[@-Z]", "q"), true, "a capital in the range")
+    eq(m("[^@-Z]", "_"), true)
+    -- And [Z-h] was refused as backwards (z to h).
+    eq(m("[Z-h]", "_"), true) eq(m("[Z-h]", "z"), true) eq(m("[Z-h]", "i"), false)
+    -- A capital is a word character: \W in a set does not take it in.
+    eq(m("[\\WN]", "D"), false) eq(m("[\\WN]", "n"), true) eq(m("EB\\[?D?[\\WN]", "WNWNEBD"), false)
+end)
+test("fuzz find: what other engines read differently is refused, not guessed", function()
+    local Regex = require "KnoxAtlas/Regex"
+    -- a*+ is possessive in Java and Python (no match for a*+a on aaa); a** and a??? are errors there.
+    for _, p in ipairs({ "a*+", "a**", "a{2}{3}", "a???" }) do
+        local r, why = Regex.compile(p)
+        eq(r, nil, p) eq(why, "a repeat cannot be repeated (put it in brackets)", p)
+    end
+    eq(Regex.compile("(a*)+a"):matches("aaa"), true) eq(Regex.compile("a*?b"):matches("aab"), true, "a shortest repeat is still one")
+    -- {,3} is a count in Python, text in JavaScript; a brace is written \{.
+    eq(select(2, Regex.compile("x{,3}")), "{ that is not a repeat count (write \\{ for a brace)")
+    eq(Regex.compile("\\{"):matches("{"), true)
+    -- A range from a class: an error in Python and PCRE2, a hyphen in JavaScript.
+    eq(select(2, Regex.compile("[\\s-z]")), "bad range")
+    eq(Regex.compile("[a-z\\s-]"):matches("-"), true, "a hyphen last is a hyphen")
+end)
+test("fuzz find: every character costs, so a long text cannot take longer", function()
+    local Regex = require "KnoxAtlas/Regex"
+    -- No match is possible before the end, and each character costs at least one of the
+    -- BUDGET units: twice as many characters as units is too slow to answer, by either path.
+    local long = string.rep("q", 2 * Regex.BUDGET)
+    eq(Regex.compile("[a-z]+x"):matches(long), nil)
+    eq(Regex.compile("\\bq+x"):matches(long), nil)
+    eq(Regex.compile("[a-z]+x"):matches("qqqx"), true)
 end)
 test("streets and counts follow what has been discovered", function()
     index()
@@ -2840,6 +2899,27 @@ test("a plain export leaves out notes, tags, folders, hidden places and searches
     eq(string.find(text, "secret", 1, true), nil) eq(string.find(text, "Hidden", 1, true), nil, "neither the place nor its pick")
     assert(string.find(require("KnoxAtlas/Json").encode(Places.exportRows(true)), "secret", 1, true), "everything means everything")
 end)
+test("a plain export leaves out a route's tags and the ids that hold when it was made", function()
+    index() files = {} Store.open(1) Places.load()
+    Places.saveRoute("Run", { stops = { { id = 1, name = "Depot", x = 10, y = 20 } }, vias = {}, avoid = {}, trip = "1700000000123-1-42", from = "1700000000000-1-7" })
+    eq(Places.tagRoute("Run", { "private" }), true)
+    local function route(full)
+        for _, r in ipairs(Places.exportRows(full)) do if r.t == "route" then return r end end
+    end
+    local plain = route(false)
+    eq(plain.name, "Run") eq(plain.stops[1].name, "Depot") eq(plain.stops[1].x, 10) eq(plain.stops[1].y, 20)
+    eq(plain.tags, nil) eq(plain.rid, nil) eq(plain.trip, nil) eq(plain.from, nil)
+    local full = route(true)
+    eq(full.tags[1], "private", "everything means everything") eq(full.trip, "1700000000123-1-42") assert(full.rid, "the saving's id")
+    -- A plain export still imports as a route.
+    eq(Store.writeFile("plain.txt", Places.exportRows(false)), true)
+    local written = files["KnoxAtlas/plain.txt"]
+    files = {} Store.open(1) Places.load()
+    files["KnoxAtlas/import.txt"] = written
+    local rows = Store.readFile("import.txt")
+    local plan = Places.importPlan(rows)
+    eq(#plan.routes, 1) eq(plan.routes[1].stops[1].name, "Depot")
+end)
 
 -- Settings ---------------------------------------------------------------------------------
 local Options = require "KnoxAtlas/Options"
@@ -2888,6 +2968,28 @@ test("an interaction is logged from intent to outcome with one id", function()
     Log.sink = function() end
     eq(lines[1].ev, "intent") eq(lines[2].what, "did something") eq(lines[3].ev, "outcome") eq(lines[3].ok, true)
     eq(lines[1].tr, lines[2].tr) eq(lines[2].tr, lines[3].tr) eq(Log.current, nil)
+end)
+test("the log names no one's folder: home folders and Steam accounts in paths become ~", function()
+    local lines, printed = {}, {}
+    Log.sink = function(text) lines[#lines + 1] = Json.decode(text) end
+    local realPrint = print
+    print = function(s) printed[#printed + 1] = s end
+    -- An error from a mod file as the game words it on Windows, through the hook guard.
+    Log.guard("paths", function() error("C:\\Users\\Jane Doe\\Zomboid\\mods\\KnoxAtlas\\42\\media\\lua\\client\\KnoxAtlas\\Items.lua:17: boom", 0) end)
+    Log.info("manifest", { layout = "KnoxAtlas:/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0",
+        mac = "/Users/jdoe/Zomboid/Logs", old = "C:\\Documents and Settings\\bob\\Zomboid", steam = "D:\\Steam\\userdata\\123456789\\108600\\remote",
+        plain = "Zomboid/Lua/KnoxAtlas/export-1.txt", word = "the users of the map" })
+    print = realPrint
+    Log.sink = function() end
+    local fault, info
+    for _, l in ipairs(lines) do if l.ev == "fault" then fault = l elseif l.ev == "manifest" then info = l end end
+    eq(fault.message, "C:\\Users\\~\\Zomboid\\mods\\KnoxAtlas\\42\\media\\lua\\client\\KnoxAtlas\\Items.lua:17: boom")
+    eq(info.layout, "KnoxAtlas:/home/~/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0")
+    eq(info.mac, "/Users/~/Zomboid/Logs") eq(info.old, "C:\\Documents and Settings\\~\\Zomboid") eq(info.steam, "D:\\Steam\\userdata\\~\\108600\\remote")
+    eq(info.plain, "Zomboid/Lua/KnoxAtlas/export-1.txt", "a path in no one's folder is kept") eq(info.word, "the users of the map")
+    -- The game's console gets the same line.
+    local console = table.concat(printed, "\n")
+    eq(string.find(console, "Jane", 1, true), nil) assert(string.find(console, "Users\\\\~", 1, true), console)
 end)
 test("an interaction that ends after its parent does not revive it", function()
     local parent = Log.begin("menu") local child = Log.begin("map.open")

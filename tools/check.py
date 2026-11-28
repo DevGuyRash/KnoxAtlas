@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Everything that can be checked without starting the game.
 
-  python3 tools/check.py [--game /path/to/ProjectZomboid/projectzomboid]
+  python3 tools/check.py [--game /path/to/ProjectZomboid/projectzomboid] [--list-allowed] [--write-mutators]
 """
 import argparse, json, pathlib, re, subprocess, sys
 
@@ -203,19 +203,53 @@ def check_tests(game):
         problem("tests failed\n" + result.stdout)
 
 
+def check_regex_fuzz():
+    """The pattern matcher against Python's re (QRY-05), a modest seeded run; tools/fuzz_regex.py
+    --count 8000 --long --seed N is the long one."""
+    result = subprocess.run([sys.executable, str(ROOT / "tools/fuzz_regex.py"), "--count", "400"], cwd=ROOT, capture_output=True, text=True)
+    print(result.stdout.strip().splitlines()[0] if result.stdout.strip() else result.stderr.strip())
+    if result.returncode:
+        problem("regex fuzz\n" + result.stdout + result.stderr)
+
+
+def check_world_calls(game, listing):
+    """No call that changes the world or sends to the server, but those allowed (DEP-04,
+    tools/worldcalls.py); the check itself must refuse calls planted in a scratch file."""
+    import tempfile
+    import worldcalls
+    if game:
+        fresh = worldcalls.generate(game)
+        if set(fresh) != set(worldcalls.load()):
+            problem("tools/world-mutators.txt is not what this game build gives: run tools/check.py --game DIR --write-mutators")
+    allowed = worldcalls.check(problem, listing=listing)
+    with tempfile.TemporaryDirectory() as scratch:
+        for failure in worldcalls.selftest(pathlib.Path(scratch)):
+            problem("the world-call check misses a planted call: " + failure)
+    print(f"world calls: none refused; {len(allowed)} allowed, each with its reason (--list-allowed)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game", type=pathlib.Path)
+    parser.add_argument("--write-mutators", action="store_true", help="with --game: rebuild tools/world-mutators.txt from javap and the vanilla Lua")
+    parser.add_argument("--list-allowed", action="store_true", help="print every allowed call that changes something outside the mod, and why")
     args = parser.parse_args()
+    if args.write_mutators:
+        import worldcalls
+        if not args.game:
+            sys.exit("--write-mutators needs --game")
+        print(f"{worldcalls.write(args.game.expanduser())} names written to {worldcalls.LIST}")
     check_lua()
     check_globals()
     check_global_reads()
     check_requires()
     check_text()
+    check_world_calls(args.game.expanduser() if args.game else None, args.list_allowed)
     if args.game:
         check_game(args.game.expanduser())
         check_mechanics(args.game.expanduser())
     check_tests(args.game.expanduser() if args.game else None)
+    check_regex_fuzz()
     # Test-only data stays out of what ships: no shipped Lua may reach the lab's REPL,
     # its explorer or its test packs (REL-03).
     for path in (MOD / "42/media/lua").rglob("*.lua"):
@@ -223,6 +257,18 @@ def main():
         for marker in ("AtlasLab", "explore.lua", "KAPack", "EXPLORE_SEED", "lab/"):
             if marker in text:
                 problem(f"{path.relative_to(ROOT)}: refers to test-only {marker}")
+    # An older KnoxAtlas over this one's files writes nothing (SYS-07); needs the git history.
+    result = subprocess.run([sys.executable, str(ROOT / "tools/downgrade.py")], cwd=ROOT, capture_output=True, text=True)
+    for line in result.stdout.strip().splitlines():
+        if line.startswith("downgrade"):
+            print(line)
+    if result.returncode:
+        problem("downgrade\n" + result.stdout + result.stderr)
+    # The Workshop package's checks catch what they are for (REL-07; tools/package.py builds it).
+    result = subprocess.run([sys.executable, str(ROOT / "tools/package.py"), "--selftest"], cwd=ROOT, capture_output=True, text=True)
+    print((result.stdout.strip().splitlines() or [result.stderr.strip()])[-1])
+    if result.returncode:
+        problem("package self-test\n" + result.stdout + result.stderr)
     # Every PRD requirement has a status and the report is current.
     trace = subprocess.run([sys.executable, str(ROOT / "tools/trace.py"), "--check"], capture_output=True, text=True)
     if trace.returncode != 0:
