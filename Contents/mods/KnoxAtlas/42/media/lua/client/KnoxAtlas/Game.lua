@@ -476,7 +476,7 @@ function Game.others(player)
             seen = seen + 1
         end
     end
-    if started > 0 then Log.debug("others", { what = "another player seen", players = seen, started = started, places = Others.count, x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
+    if started > 0 then Log.debug("others", { what = "another player seen", players = seen, started = started, places = Others.size(), x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
 end
 
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
@@ -623,6 +623,16 @@ local function stopDrafts()
     draftsSaving = nil
     Route.Drafts.dirty = true
 end
+-- The same for where other players were seen, saved with the container memory so that a crash does
+-- not keep baselines whose sightings were lost (a pair over them would be taken as none seen).
+local othersSaving = nil
+local function stopOthers()
+    if not othersSaving then return end
+    Work.cancel("othersSave")
+    othersSaving.stop()
+    othersSaving = nil
+    Others.dirty = true
+end
 local function saveSoon()
     if not Store.world or not Game.loaded or Work.busy("save") then return end
     local step, result = Memory.saveJob()
@@ -647,6 +657,32 @@ local function saveSoon()
                 Route.Drafts.dirty = true
             end)
         end
+        if Others.dirty and not Work.busy("othersSave") then
+            -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
+            local rstep, rout = Others.rowsJob()
+            local ostep = nil
+            local oout = { ok = false, stop = function() end }
+            Others.dirty, othersSaving = false, oout
+            Work.add("othersSave", function()
+                if not ostep then
+                    if not rstep() then return false end
+                    local s, o = Store.saveJob("others", rout.rows)
+                    ostep, oout.stop = s, o.stop
+                    oout.result = o
+                    return false
+                end
+                local finished = ostep()
+                if finished then oout.ok = oout.result.ok end
+                return finished
+            end, function()
+                othersSaving = nil
+                if not oout.ok then Others.dirty = true end
+            end, function()
+                othersSaving = nil
+                oout.stop()
+                Others.dirty = true
+            end)
+        end
         Log.debug("save", { why = "periodic", cells = result.written })
     end, function()
         saving = nil
@@ -668,6 +704,7 @@ function Game.save(why)
     local began = getTimestampMs()
     stopSaving()
     stopDrafts()
+    stopOthers()
     local cells = Memory.save()
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
@@ -869,6 +906,7 @@ function Game.startOver()
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
     -- Nothing begun in the old history may end in the new one.
     stopDrafts()
+    stopOthers()
     for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end

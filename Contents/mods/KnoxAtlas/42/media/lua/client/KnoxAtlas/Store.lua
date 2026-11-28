@@ -323,11 +323,18 @@ function Store.startOver(worldAgeHours)
     return true
 end
 
+-- The format a world is marked with: what its files may hold. Format 4 added what was seen of other
+-- players (the "others" file, and the `others` of journal entries and remembered changes), which only
+-- a multiplayer world ever has; a single player world holds nothing format 3 did not, and stays 3, so
+-- an older KnoxAtlas goes on writing it.
+Store.FORMAT_SP = 3
+function Store.formatWritten() return isClient() and Store.FORMAT or Store.FORMAT_SP end
+
 function Store.stamp(worldAgeHours)
     if not Store.base then return false end
     local active = Store.world
     Store.world = Store.base
-    local ok = Store.save("world", { { age = worldAgeHours, generation = Store.generation, reset = Store.reset, format = Store.FORMAT } })
+    local ok = Store.save("world", { { age = worldAgeHours, generation = Store.generation, reset = Store.reset, format = Store.formatWritten() } })
     Store.world = active
     return ok
 end

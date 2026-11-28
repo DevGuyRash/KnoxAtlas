@@ -1046,13 +1046,17 @@ function Actions.revisitText(record)
             end
         end
     end
-    -- In multiplayer: another player was seen in or near this building since it was last looked into,
-    -- so whatever is found may be theirs, not the game's (RSP-05). None seen says nothing either way.
-    if isClient() then
-        local seen = require("KnoxAtlas/Others").near(record.x, record.y, record.building, record.at, getGameTime():getWorldAgeHours())
-        if seen == "seen" then text = text .. "  -  " .. t("revisitOthers") end
-    end
     return text
+end
+
+-- In multiplayer: another player was seen in or near this container's building since it was last
+-- looked into, so what is there now may be their doing, not the game's (RSP-05). A line of its own,
+-- so it is not cut off behind the revisit text. None seen says nothing either way, so nothing is shown.
+function Actions.othersSince(record)
+    if not isClient() or record.vehicle or record.mine then return nil end
+    local seen = require("KnoxAtlas/Others").near(record.x, record.y, record.building, record.at, getGameTime():getWorldAgeHours())
+    if seen == "seen" then return t("revisitOthers") end
+    return nil
 end
 
 -- A length of time: hours under two days, else days.
@@ -1072,8 +1076,10 @@ local function changeText(record)
     local turned = 0
     for _, n in pairs(record.change.became or {}) do turned = turned + n end
     if turned > 0 then parts[#parts + 1] = t("changeBecame", tostring(turned)) end
-    -- Another player was near between the two visits: possibly theirs (multiplayer only).
+    -- Another player was near between the two visits: possibly theirs; or what was seen of other
+    -- players then was let go (multiplayer only). Short: this is one line among others.
     if record.change.others == "seen" then parts[#parts + 1] = t("changeOthers") end
+    if record.change.others == "lost" then parts[#parts + 1] = t("changeOthersLost") end
     return table.concat(parts, ", ")
 end
 Actions.changeText = changeText
@@ -1127,6 +1133,8 @@ local function containerChildren(ctx)
                 local change, restock = changeText(record), Actions.restockText(record)
                 if change then lines[#lines + 1] = " " lines[#lines + 1] = change end
                 if restock then lines[#lines + 1] = restock end
+                local others = Actions.othersSince(record)
+                if others then lines[#lines + 1] = others end
                 return table.concat(lines, " <LINE> ")
             end },
         { id = "mine", label = t("containerMine"), checked = function() return record.mine == true end, run = function() return flag("mine") end },

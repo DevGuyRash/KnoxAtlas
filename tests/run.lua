@@ -6477,16 +6477,16 @@ do
         eq(#Journal.entries, 0)
     end)
 
-    run("multiplayer: the revisit text says when another player was near since the last look", function()
+    run("multiplayer: the container says when another player was near since the last look, and nothing when none was seen", function()
         client = true
         local c = crate(square(100, 100, "b7"), { "Base.Axe" }, false)
         hour = 10 local r = Watch.see(c, "test", true)
         hour = 11
-        local before = Actions.revisitText(r)
-        assert(not has(before, "revisitOthers"), before)
+        local before = Actions.othersSince(r)
+        eq(before, nil, "none seen: nothing said either way")
         online = { character(101, 101, "b7") } Game.others(me)
         hour = 12
-        local after = Actions.revisitText(r)
+        local after = Actions.othersSince(r)
         assert(has(after, "revisitOthers"), after)
     end)
 
@@ -6496,7 +6496,7 @@ do
         local c = crate(square(100, 100, "b7"), { "Base.Axe" }, true)
         hour = 10 Watch.see(c, "test", true)
         hour = 11 online = { me, character(101, 101, "b7") } Game.others(me)
-        eq(Others.count, 0, "nothing read in single player")
+        eq(Others.size(), 0, "nothing read in single player")
         hour = 12
         c.list[#c.list + 1] = item("Base.Nails")
         local r, change = Watch.see(c, "test", true)
@@ -6504,6 +6504,7 @@ do
         eq(Journal.entries[1].others, nil)
         eq(Actions.journalWhat(Journal.entries[1]), "journalCounts(1,0)", "as before: no word about other players")
         eq(Actions.changeText(r), "changeAdded(1)")
+        eq(Actions.othersSince(r), nil, "and the container says nothing of other players")
         local outcomes = 0
         for _, g in pairs(Revisit.groups) do outcomes = outcomes + g.s + g.f end
         eq(outcomes, 1, "counted as before")
@@ -6517,63 +6518,100 @@ do
             character(300, 300, nil, { vehicle = {} }), character(40, 40, "b3"), character(500, 520, nil) }
         Game.others(me)
         -- (40, 40) is cell 2,2 and building b3; (500, 520) is cell 31,32. Nothing else.
-        eq(Others.count, 3)
-        assert(Others.places["c2,2"] and Others.places["bb3"] and Others.places["c31,32"], "the cells and the building")
-        eq(Others.places["c0,0"], nil, "a second local player (split screen) is not another player")
-        eq(Others.places["c12,12"], nil, "dead") eq(Others.places["c18,18"], nil, "in a vehicle")
+        eq(Others.size(), 3)
+        assert(Others.fine.places["c2,2"] and Others.fine.places["bb3"] and Others.fine.places["c31,32"], "the cells and the building")
+        eq(Others.fine.places["c0,0"], nil, "a second local player (split screen) is not another player")
+        eq(Others.fine.places["c12,12"], nil, "dead") eq(Others.fine.places["c18,18"], nil, "in a vehicle")
         -- Paused, or memory switched off: nothing read.
-        Others.reset() isGamePaused = function() return true end Game.others(me) eq(Others.count, 0)
+        Others.reset() isGamePaused = function() return true end Game.others(me) eq(Others.size(), 0)
     end)
 end
 
-test("other players: a place keeps spans of when someone was seen, merged within a quarter hour", function()
+test("other players: a place keeps spans of when someone was seen, merged within a quarter hour; near is within 24 tiles or the same building", function()
     Others.reset()
     eq(Others.saw(100, 100, nil, 10), 1) eq(Others.saw(101, 100, nil, 10.2), 0, "same cell 6,6, 0.2 h later: the same span")
-    eq(Others.places["c6,6"][1], 10) eq(Others.places["c6,6"][2], 10.2)
+    local s = Others.fine.places["c6,6"]
+    eq(s[1], 10) eq(s[2], 10.2)
     eq(Others.saw(100, 100, nil, 10.5), 1, "0.3 h after the last: a span of its own")
-    eq(#Others.places["c6,6"], 4)
-    -- Near: the cell and the eight around it. (120, 100) is cell 7,6, next door; (130, 100) is cell 8,6, two away.
+    eq(#s, 4)
+    -- The player was in cell 6 (x 96 to 111). A container at (120, 100) reaches x 96 to 144, cells 6 to 9:
+    -- near. One at (140, 100) reaches 116 to 164, cells 7 to 10: not (the player was 40 tiles off).
     eq((Others.near(120, 100, nil, 9, 11)), "seen")
-    eq((Others.near(130, 100, nil, 9, 11)), "unseen")
+    eq((Others.near(140, 100, nil, 9, 11)), "unseen")
     -- The interval has to touch a span: seen at 10.2 counts for an interval starting at 10.2, not at 10.21.
     local state, at = Others.near(100, 100, nil, 10.2, 10.4)
     eq(state, "seen") eq(at, 10.2)
     eq((Others.near(100, 100, nil, 10.21, 10.4)), "unseen")
+    -- 17 tiles east of a container at the far edge of its cell is near: (127, 100) reaches 151, cell 9 holds 144.
+    Others.reset() Others.saw(144, 100, nil, 1)
+    eq((Others.near(127, 100, nil, 0, 2)), "seen")
     -- A big building is one place however far its rooms are apart.
     Others.saw(300, 300, "b9", 20)
-    eq((Others.near(100, 100, "b9", 19, 21)), "seen")
-    eq((Others.near(100, 100, "b8", 19, 21)), "unseen")
+    eq((Others.near(1000, 1000, "b9", 19, 21)), "seen")
+    eq((Others.near(1000, 1000, "b8", 19, 21)), "unseen")
     eq((Others.near(100, 100, nil, nil, 21)), "unseen", "an interval that is not known is not cleared")
     Others.reset()
 end)
 
-test("other players: past the most spans the two closest become one, past the most places the oldest goes and is remembered as let go", function()
+test("other players: what has to go is kept as let go, near where it was, and never turns into seen", function()
     Others.reset()
-    local spans, most = Others.SPANS, Others.MOST
-    Others.SPANS = 2
-    Others.saw(0, 0, nil, 1) Others.saw(0, 0, nil, 5) Others.saw(0, 0, nil, 6)
-    -- Gaps between spans: 5 - 1 = 4 and 6 - 5 = 1, so 5 and 6 become one: { 1, 1, 5, 6 }.
-    local s = Others.places["c0,0"]
-    eq(#s, 4) eq(s[1], 1) eq(s[2], 1) eq(s[3], 5) eq(s[4], 6)
-    eq((Others.near(0, 0, nil, 5.5, 5.6)), "seen", "wider, so possibly more often, never less")
+    -- Sightings in one cell at hours 1, 5, 6, 20, 40, 60, 80, 100 and 120: nine spans, one more than kept.
+    for _, h in ipairs({ 1, 5, 6, 20, 40, 60, 80, 100, 120 }) do Others.saw(0, 0, nil, h) end
+    eq(#Others.fine.places["c0,0"], 16, "eight spans kept")
+    eq((Others.near(0, 0, nil, 5.4, 5.6)), "unseen", "nothing was seen between 5.4 and 5.6, and nothing says it was")
+    eq((Others.near(0, 0, nil, 0.5, 1.5)), "lost", "the span at hour 1 was let go: not known")
+    eq((Others.near(0, 0, nil, 4.5, 5.5)), "seen")
+    -- Past the most places, the one seen longest ago goes, to its region of 128 tiles.
+    local most, regions = Others.MOST, Others.MOST_REGIONS
+    Others.MOST = 2
     Others.reset()
-    Others.SPANS, Others.MOST = spans, 2
-    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3)
-    eq(Others.count, 2) eq(Others.places["c0,0"], nil, "the place last seen longest ago went") eq(Others.lost, 1)
-    eq((Others.near(0, 0, nil, 0.5, 4)), "lost", "the interval reaches back to what was let go")
-    eq((Others.near(0, 0, nil, 1.5, 4)), "unseen", "an interval after it is not affected")
-    -- Kept with the world and read back.
+    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2)
+    -- The first seen again (a new span at hour 3): it is no longer the one seen longest ago.
+    Others.saw(0, 0, nil, 3)
+    Others.saw(2000, 0, nil, 4)
+    eq(Others.size(), 2) assert(Others.fine.places["c0,0"], "renewed, kept") eq(Others.fine.places["c62,0"], nil, "seen last at hour 2: let go")
+    eq((Others.near(1000, 0, nil, 1.5, 2.5)), "lost", "where it was")
+    eq((Others.near(5000, 5000, nil, 1.5, 2.5)), "unseen", "far from it nothing is affected")
+    eq((Others.near(1000, 0, nil, 2.5, 3.5)), "unseen", "nor a later interval")
+    -- Past the most regions, the oldest goes to the whole world's: then not known anywhere for that time.
+    Others.MOST_REGIONS = 1
+    Others.reset()
+    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3) Others.saw(3000, 0, nil, 4)
+    -- Let go: hour 1 (region 0,0), then hour 2 (region 7,0), which pushes region 0,0 out to the world.
+    eq((Others.near(5000, 5000, nil, 0.5, 1.5)), "lost")
+    eq((Others.near(1000, 0, nil, 1.5, 2.5)), "lost")
+    eq((Others.near(5000, 5000, nil, 1.5, 2.5)), "unseen")
+    Others.MOST, Others.MOST_REGIONS = most, regions
+    Others.reset()
+end)
+
+test("other players: kept with the world, in steps as in one go, read back the same; damaged rows are set aside", function()
+    local most = Others.MOST
+    Others.MOST = 2
+    Others.reset()
+    Others.saw(0, 0, "b1", 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3)
     local rows = Json.decode(Json.encode(Others.rows()))
+    local step, out = Others.rowsJob()
+    while not step() do end
+    eq(#out.rows, #rows, "the same rows")
     Others.reset() Others.load(rows)
-    eq(Others.count, 2) eq(Others.lost, 1) eq(Others.places["c62,0"][1], 2) eq(Others.dirty, false)
-    for _, bad in ipairs({ { t = "place", k = "c1,1", s = { 1 } }, { t = "place", k = "c1,1", s = { 3, 2 } }, { t = "place", k = "x", s = { 1, 2 } },
-        { t = "place", k = "c1,1", s = { 1, "2" } }, { t = "lost", at = "1" },
-        -- Nine spans, past the eight kept a place.
-        { t = "place", k = "c1,1", s = { 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9 } } }) do
+    eq(Others.dirty, false, "what was just read is not to be written again")
+    eq((Others.near(2000, 0, nil, 2.5, 3.5)), "seen") eq((Others.near(1000, 0, nil, 1.5, 2.5)), "seen")
+    -- The cell and building seen at hour 1 were let go before the save, and are still let go after.
+    eq((Others.near(0, 0, nil, 0.5, 1.5)), "lost")
+    eq((Others.near(0, 0, "b1", 0.5, 1.5)), "lost")
+    -- The same place twice (a file edited by hand): both are read.
+    Others.MOST = most
+    Others.load({ { t = "place", k = "c5,5", s = { 1, 2 }, r = "r0,0" }, { t = "place", k = "c5,5", s = { 7, 8 }, r = "r0,0" } })
+    eq((Others.near(80, 80, nil, 1, 1.5)), "seen") eq((Others.near(80, 80, nil, 7.5, 9)), "seen")
+    for _, bad in ipairs({ { t = "place", k = "c1,1", s = { 1 }, r = "r0,0" }, { t = "place", k = "c1,1", s = { 3, 2 }, r = "r0,0" },
+        { t = "place", k = "x", s = { 1, 2 }, r = "r0,0" }, { t = "place", k = "c1,1", s = { 1, 2 } }, { t = "place", k = "c1,1", s = { 1, "2" }, r = "r0,0" },
+        { t = "region", k = "c1,1", s = { 1, 2 } }, { t = "gaps", s = {} },
+        -- Nine spans, past the eight kept.
+        { t = "place", k = "c1,1", r = "r0,0", s = { 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9 } } }) do
         eq(Others.accept(bad), nil, Json.encode(bad))
     end
-    assert(Others.accept({ t = "place", k = "bsome building", s = { 1, 2 } }), "a building id is any text")
-    Others.SPANS, Others.MOST = spans, most
+    assert(Others.accept({ t = "place", k = "bsome building", s = { 1, 2 }, r = "r-1,3" }), "a building id is any text")
     Others.reset()
 end)
 
@@ -6582,17 +6620,21 @@ test("journal: what an entry says of other players is kept, and one it does not 
     Journal.reset()
     local rec = { key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate" }
     Journal.add(rec, { at = 5, since = 1, added = { ["Base.Axe"] = 1 }, removed = {}, others = "lost" }, 5, nil)
-    Journal.add(rec, { at = 6, since = 5, added = {}, removed = { ["Base.Axe"] = 1 }, others = "everyone" }, 6, nil)
-    eq(Journal.entries[1].others, "lost") eq(Journal.entries[2].others, nil, "not a state the journal knows: says nothing")
+    eq(Journal.entries[1].others, "lost")
     local rows = Journal.rows()
     eq(Journal.accept(rows[1]), rows[1])
-    rows[2].others = "maybe"
-    eq(Journal.accept(rows[2]), nil, "a row from something newer is set aside, not read as saying nothing")
+    rows[1].others = "maybe"
+    eq(Journal.accept(rows[1]), nil, "a row from something newer is set aside, not read as saying nothing")
     Journal.reset()
 end)
 
-test("a world saved in the new format is not written by an older KnoxAtlas: the format went up for the new rows", function()
-    eq(Store.FORMAT, 4)
+test("a multiplayer world is marked so that the KnoxAtlas before this (format 3) writes nothing; a single player world is not", function()
+    local client = isClient
+    isClient = function() return true end
+    assert(Store.formatWritten() > 3, "format 3 reads only up to 3: a higher mark makes it write nothing")
+    isClient = function() return false end
+    eq(Store.formatWritten() <= 3, true, "single player holds nothing new: it stays writable")
+    isClient = client
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))

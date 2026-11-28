@@ -281,6 +281,8 @@ local function targetView(sel)
         local change, restock = Actions.changeText(record), Actions.restockText(record)
         if change then rows[#rows + 1] = { title = change, color = Theme.accent } end
         if restock then rows[#rows + 1] = { title = restock } end
+        local others = Actions.othersSince(record)
+        if others then rows[#rows + 1] = { title = others, color = Theme.accent } end
         local revisit = Actions.revisitText(record)
         if revisit then rows[#rows + 1] = { title = revisit, color = Theme.dim } end
         local _, list = Actions.contentLines(record.items, 1)
@@ -551,7 +553,7 @@ local function stamp(dock)
     local sel = Select.current
     -- Text size, the journal (reminders), and the hour, for "due in" to move on.
     local look = tostring(Theme.version) .. ":" .. tostring(require("KnoxAtlas/Journal").version) .. ":" .. tostring(math.floor(getGameTime():getWorldAgeHours()))
-    if sel then return look .. "c" .. tostring(sel) .. tostring(sel.version) .. tostring(Picked.version) .. tostring(Route.exists()) .. tostring(Memory.version) .. tostring(Options.get("unexplored")) end
+    if sel then return look .. "c" .. tostring(sel) .. tostring(sel.version) .. tostring(Picked.version) .. tostring(Route.exists()) .. tostring(Memory.version) .. tostring(Options.get("unexplored")) .. tostring(require("KnoxAtlas/Others").version) end
     local v = Trip.view
     local nav = ""
     -- The maneuver, the street and being off the route change what Navigate says.
