@@ -78,6 +78,8 @@ All of it is built a millisecond or so per frame after loading, faster while som
 | `trip`, `search`, `map`, `store`, `work`, `perf` | Guidance once a second, queries, the map opening and closing, files, background jobs, time spent per hook |
 | `fault` | A hook failed: the message, the state, the interaction it was in. A hook that fails eight times in a row rests for a minute |
 
+**What it leaves out.** Nothing that names the person playing is read for it: no account or character name, Steam ID, server address or chat (`tools/check.py` refuses those getters, built from javap, unless `tools/worldcalls.py` allows one with its reason; today only item and script names). On a server the world's folder name holds the address, so it is not logged. Any path in a line (an error's file, a mod's folder from `getVersionDir()`, which is absolute) has the home folder and a Steam account's `userdata/<id>` cut to `~` by `Log.redact` before it is written to the log or the console. What the player types (searches, place names, notes) is kept, since it is what an interaction is reproduced from; it stays on their machine. A plain export holds names and positions only (no notes, tags, folders, hidden places, searches, or the ids of a route's saving and trip, which hold the real time they were made); a full one holds everything, because the player asked for it.
+
 ```sh
 tools/logview.py --problems
 tools/logview.py --trace i12

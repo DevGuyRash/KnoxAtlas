@@ -108,6 +108,25 @@ HOOKS = {
     ("ActionLog.lua", "ISTimedActionQueue.resetQueue"): "logs the queue cleared; calls the original",
 }
 
+# SYS-09: what names the person playing, read from javap -p of IsoPlayer, IsoGameCharacter,
+# SurvivorDesc, LuaManager$GlobalObject, Core, ChatManager and SteamFriends: account and
+# character names, Steam IDs and profiles, the server's address and password, friends and
+# chat. None may be read by the shipped Lua except as IDENTITY_ALLOWED says.
+IDENTITY = {"getUsername", "getDisplayName", "getSteamID", "getFullName", "getFullname", "getForename", "getSurname",
+            "getDescriptor", "getClientUsername", "getOnlineUsername", "getCurrentUserSteamID", "getAccountUsed",
+            "getServerIP", "getServerPort", "getServerName", "getServerAddressFromArgs", "getServerPasswordFromArgs",
+            "getSteamIDFromUsername", "getSteamProfileNameFromSteamID", "getSteamProfileNameFromUsername",
+            "getPlayerFromUsername", "getFriendsList", "GetFriendPersonaName", "GetFriendList", "getLastChatMessage",
+            "getChatElement", "getChatManager", "getOnlinePlayers", "getConnectedPlayers"}
+IDENTITY_ALLOWED = {
+    ("Items.lua", "getDisplayName"): "an item script's name (Item:getDisplayName), not a player's",
+    ("Items.lua", "getFullName"): "an item script's module.name, not a player's",
+    ("Recipes.lua", "getDisplayName"): "a recipe input or output item's name, not a player's",
+    ("Recipes.lua", "getFullName"): "a recipe input or output item's module.name, not a player's",
+    ("Snap.lua", "getDisplayName"): "an inventory item's name in a log line, not a player's",
+    ("Models.lua", "getFullName"): "a vehicle script's module.name, not a player's",
+}
+
 NOT_GAME = {"KnoxAtlas", "ipairs", "pairs", "string", "math", "table", "require", "tostring", "tonumber", "type", "pcall",
             "error", "select", "setmetatable", "getmetatable", "unpack", "next", "rawget", "rawset", "print", "os", "assert",
             "loadstring", "debug", "io", "coroutine", "_G"}
@@ -238,7 +257,22 @@ def check(problem, paths=None, listing=False):
                 allowed.append((where, name, why))
             else:
                 problem(f"{where}: calls {name} ({hit}), which changes the world or sends to the server (DEP-04): add it to ALLOWED in tools/worldcalls.py with the reason, or do not")
+    used_identity = set()
+    for path in paths or sorted(CLIENT.rglob("*.lua")):
+        rel = path.relative_to(CLIENT / "KnoxAtlas").as_posix() if (CLIENT / "KnoxAtlas") in path.parents else path.name
+        for line, kind, name in uses(path):
+            short = name.rsplit(".", 1)[-1]
+            if kind == "hook" or short not in IDENTITY:
+                continue
+            why = IDENTITY_ALLOWED.get((rel, short))
+            if why:
+                used_identity.add((rel, short))
+                allowed.append((f"{rel}:{line}", name, why))
+            else:
+                problem(f"{rel}:{line}: reads {name}, which can name the person playing (SYS-09): add it to IDENTITY_ALLOWED in tools/worldcalls.py with the reason, or do not")
     if paths is None:
+        for key in sorted(set(IDENTITY_ALLOWED) - used_identity):
+            problem(f"tools/worldcalls.py IDENTITY_ALLOWED has {key}, which the shipped Lua no longer calls")
         for key in sorted(set(ALLOWED) - used_allowed):
             problem(f"tools/worldcalls.py ALLOWED has {key}, which the shipped Lua no longer calls")
         for key in sorted(set(HOOKS) - used_hooks):
@@ -266,6 +300,11 @@ PLANTED = [
     ("local q = ISTimedActionQueue local function f() q.add(action) end", "a global kept in an upvalue is not followed: not refused"),
     ("ISWorldMap.render = function() end", "a hook not on HOOKS"),
     ("getSandboxOptions():set('LootRespawn', 1)", "SandboxOptions.set"),
+    ("local n = player:getUsername()", "SYS-09: IsoPlayer.getUsername"),
+    ("local n = player:getDescriptor():getForename()", "SYS-09: SurvivorDesc.getForename"),
+    ("local id = getCurrentUserSteamID()", "SYS-09: GlobalObject.getCurrentUserSteamID"),
+    ("local ip = getServerIP()", "SYS-09: GlobalObject.getServerIP"),
+    ("local n = player:getDisplayName()", "SYS-09: IsoPlayer.getDisplayName outside the files allowed it"),
 ]
 
 

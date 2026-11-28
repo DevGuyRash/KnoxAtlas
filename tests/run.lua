@@ -2774,6 +2774,27 @@ test("a plain export leaves out notes, tags, folders, hidden places and searches
     eq(string.find(text, "secret", 1, true), nil) eq(string.find(text, "Hidden", 1, true), nil, "neither the place nor its pick")
     assert(string.find(require("KnoxAtlas/Json").encode(Places.exportRows(true)), "secret", 1, true), "everything means everything")
 end)
+test("a plain export leaves out a route's tags and the ids that hold when it was made", function()
+    index() files = {} Store.open(1) Places.load()
+    Places.saveRoute("Run", { stops = { { id = 1, name = "Depot", x = 10, y = 20 } }, vias = {}, avoid = {}, trip = "1700000000123-1-42", from = "1700000000000-1-7" })
+    eq(Places.tagRoute("Run", { "private" }), true)
+    local function route(full)
+        for _, r in ipairs(Places.exportRows(full)) do if r.t == "route" then return r end end
+    end
+    local plain = route(false)
+    eq(plain.name, "Run") eq(plain.stops[1].name, "Depot") eq(plain.stops[1].x, 10) eq(plain.stops[1].y, 20)
+    eq(plain.tags, nil) eq(plain.rid, nil) eq(plain.trip, nil) eq(plain.from, nil)
+    local full = route(true)
+    eq(full.tags[1], "private", "everything means everything") eq(full.trip, "1700000000123-1-42") assert(full.rid, "the saving's id")
+    -- A plain export still imports as a route.
+    eq(Store.writeFile("plain.txt", Places.exportRows(false)), true)
+    local written = files["KnoxAtlas/plain.txt"]
+    files = {} Store.open(1) Places.load()
+    files["KnoxAtlas/import.txt"] = written
+    local rows = Store.readFile("import.txt")
+    local plan = Places.importPlan(rows)
+    eq(#plan.routes, 1) eq(plan.routes[1].stops[1].name, "Depot")
+end)
 
 -- Settings ---------------------------------------------------------------------------------
 local Options = require "KnoxAtlas/Options"
@@ -2822,6 +2843,28 @@ test("an interaction is logged from intent to outcome with one id", function()
     Log.sink = function() end
     eq(lines[1].ev, "intent") eq(lines[2].what, "did something") eq(lines[3].ev, "outcome") eq(lines[3].ok, true)
     eq(lines[1].tr, lines[2].tr) eq(lines[2].tr, lines[3].tr) eq(Log.current, nil)
+end)
+test("the log names no one's folder: home folders and Steam accounts in paths become ~", function()
+    local lines, printed = {}, {}
+    Log.sink = function(text) lines[#lines + 1] = Json.decode(text) end
+    local realPrint = print
+    print = function(s) printed[#printed + 1] = s end
+    -- An error from a mod file as the game words it on Windows, through the hook guard.
+    Log.guard("paths", function() error("C:\\Users\\Jane Doe\\Zomboid\\mods\\KnoxAtlas\\42\\media\\lua\\client\\KnoxAtlas\\Items.lua:17: boom", 0) end)
+    Log.info("manifest", { layout = "KnoxAtlas:/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0",
+        mac = "/Users/jdoe/Zomboid/Logs", old = "C:\\Documents and Settings\\bob\\Zomboid", steam = "D:\\Steam\\userdata\\123456789\\108600\\remote",
+        plain = "Zomboid/Lua/KnoxAtlas/export-1.txt", word = "the users of the map" })
+    print = realPrint
+    Log.sink = function() end
+    local fault, info
+    for _, l in ipairs(lines) do if l.ev == "fault" then fault = l elseif l.ev == "manifest" then info = l end end
+    eq(fault.message, "C:\\Users\\~\\Zomboid\\mods\\KnoxAtlas\\42\\media\\lua\\client\\KnoxAtlas\\Items.lua:17: boom")
+    eq(info.layout, "KnoxAtlas:/home/~/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42:2.2.0")
+    eq(info.mac, "/Users/~/Zomboid/Logs") eq(info.old, "C:\\Documents and Settings\\~\\Zomboid") eq(info.steam, "D:\\Steam\\userdata\\~\\108600\\remote")
+    eq(info.plain, "Zomboid/Lua/KnoxAtlas/export-1.txt", "a path in no one's folder is kept") eq(info.word, "the users of the map")
+    -- The game's console gets the same line.
+    local console = table.concat(printed, "\n")
+    eq(string.find(console, "Jane", 1, true), nil) assert(string.find(console, "Users\\\\~", 1, true), console)
 end)
 test("an interaction that ends after its parent does not revive it", function()
     local parent = Log.begin("menu") local child = Log.begin("map.open")
