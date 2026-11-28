@@ -1196,6 +1196,192 @@ test("approach only keeps the way to the chosen road and the road, works out the
     eq(ok, true) eq(info.whole, true) eq(info.blocked, nil)
     Route.clear() Route.resetUndo()
 end)
+-- The way to a chosen road (NAV-17, "approach to a road entry") --------------------------------------------
+-- town2's ring: A St (x=100) and B St (x=300) run from Back St (y=0) down to Main St (y=100), so the four
+-- junctions are (100,0), (300,0), (100,100) and (300,100). Main St has a stretch west of (100,100) as well; the
+-- 3 tiles of Back St past each of its junctions are not roads of their own, so a point there is on the junction.
+local function pointsOf(leg) local out = {} for i = 1, #leg.pts do out[i] = leg.pts[i] end return out end
+-- Whether a[i] is b[i + shift] for i from `from` to `to`.
+local function sameNumbers(a, b, from, to, shift)
+    for i = from, to do if a[i] ~= b[i + (shift or 0)] then return false end end
+    return true
+end
+-- A turn right round (the way on opposite to the way driven) only ever at a junction of the roads.
+local function turnsRoundOnlyAtJunctions(leg)
+    local p = leg.pts
+    for i = 2, #p / 2 - 1 do
+        local ax, ay, bx, by = p[i * 2 - 1] - p[i * 2 - 3], p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1], p[i * 2 + 2] - p[i * 2]
+        if ax * bx + ay * by < 0 and math.abs(ax * by - ay * bx) < 0.01 then
+            local atJunction = false
+            for _, n in ipairs(Roads.nodes) do if Util.dist(n.x, n.y, p[i * 2 - 1], p[i * 2]) < 0.5 then atJunction = true end end
+            if not atJunction then return false end
+        end
+    end
+    return true
+end
+local function ring(startX, startY)
+    town2() px, py, now, driving = startX, startY, 0, true
+    Route.clear() Route.resetUndo()
+end
+test("the way to a chosen road is worked out again; the road, what follows it and what comes before are not touched", function()
+    -- Main St (the stretch (100,100)-(300,100), driven east), then Back St (the stretch (100,0)-(300,0), west).
+    ring(50, 100)
+    Route.goTo({ name = "Goal", x = 98, y = 0 }) Route.addStop({ name = "Later", x = 300, y = 10 }, "last")
+    local goal = Route.plan.stops[1]
+    local main, back, b = Roads.at(200, 100, 10), Roads.at(200, 0, 10), Roads.at(300, 50, 10)
+    Route.chooseRoad(main, "use", "E", nil, goal) Route.chooseRoad(back, "use", "W", nil, goal)
+    local old, later = Route.legs[1], Route.legs[2]
+    -- By hand: 50 east to the junction (100,100), Main St 200 to (300,100), B St up 100 to (300,0), Back St 200 west
+    -- to (100,0), where the goal (98,0) is, 2 tiles off the road: 50 + 200 + 100 + 200.
+    near(old.length, 550, 1) near(old.viaSpans[1][1], 50, 0.5) near(old.viaSpans[1][2], 250, 0.5)
+    near(old.viaSpans[2][1], 350, 0.5) near(old.viaSpans[2][2], 550, 0.5)
+    local oldPts = pointsOf(old)
+    eq(#oldPts, 10, "five points: the start and four junctions")
+    -- B St is shut. Only the way to Back St is worked out again: from (300,100), where Main St ends, to
+    -- (300,0). B St is out, so it is Main St back west 200, A St up 100, and Back St east 200 to (300,0).
+    Route.plan.avoid[1] = Roads.keyOf(b)
+    eq(Route.roadApproachApplies(back), true)
+    local undone = #Route.undo
+    local told = nil
+    Route.onEntry = function(stop, why) told = { stop = stop.name, why = why } end
+    local ok, info = Route.recalculateRoadApproach(back)
+    Route.onEntry = nil
+    eq(ok, true) eq(info.whole, false) eq(info.street, "Back St") eq(told ~= nil and told.stop, "Goal") eq(told.why, nil)
+    eq(#Route.undo, undone + 1, "one change for undo")
+    local leg = Route.legs[1]
+    eq(leg ~= old, true, "a new leg") eq(Route.legs[2], later, "the next stop's leg is the one it was")
+    -- 250 kept (to (300,100)); 500 new; then Back St west 200 as it was: 250 + 500 + 200.
+    near(leg.length, 950, 1)
+    -- The way to the first road is as it was; the new way follows as worked out by hand ((100,100), (100,0)),
+    -- then the road is entered at (300,0) and the rest is as it was.
+    local want = { 50, 100, 100, 100, 300, 100, 100, 100, 100, 0, 300, 0, 100, 0 }
+    eq(#leg.pts, #want)
+    for i = 1, #want do near(leg.pts[i], want[i], 0.01) end
+    eq(sameNumbers(leg.pts, oldPts, 1, 6), true, "the way to the first road is untouched")
+    eq(sameNumbers(leg.pts, oldPts, 11, 14, -4), true, "the road and what follows are untouched")
+    near(leg.viaSpans[1][1], 50, 0.5) near(leg.viaSpans[1][2], 250, 0.5)
+    near(leg.viaSpans[2][1], 750, 0.5) near(leg.viaSpans[2][2], 950, 0.5)
+    local streets = {}
+    for _, r in ipairs(leg.roads) do streets[#streets + 1] = r.street.name end
+    eq(table.concat(streets, ","), "Main St,A St,Back St", "Main St (to the road and back), A St, Back St")
+    eq(leg.edges[b.id], nil, "the shut stretch is not on it") eq(leg.edges[main.id], true) eq(leg.edges[back.id], true)
+    eq(turnsRoundOnlyAtJunctions(leg), true, "it turns round at junctions only")
+    -- Undo puts the leg back as it was, not one worked out afresh; redo puts the new one back.
+    eq(Route.undoLast(), true) eq(Route.legs[1], old, "the old leg is back")
+    eq(#Route.plan.avoid, 1, "the plan is as it was when it was asked")
+    eq(Route.redoLast(), true) eq(Route.legs[1], leg, "and the new one again") near(Route.legs[1].length, 950, 1)
+    eq(Route.undoLast(), true) eq(Route.legs[1], old)
+    Route.clear() Route.resetUndo()
+end)
+test("a way to a road from the middle of a stretch goes on the way it was going, never turning round there", function()
+    ring(50, 100)
+    Route.goTo({ name = "Goal", x = 98, y = 0 })
+    local goal = Route.plan.stops[1]
+    local main, back = Roads.at(200, 100, 10), Roads.at(200, 0, 10)
+    -- A St is dear (avoid if possible, four times the cost), so that the ways round do not tie.
+    local a = Roads.keyOf(Roads.at(100, 50, 10)) a.soft = true
+    Route.plan.avoid[1] = a
+    Route.calculate("test")
+    -- The first road: the part of Main St from x=250 to x=150, going west. It is entered at (250,100)
+    -- coming from the east, so the leg first goes on to (300,100) and comes back: 250 + 50, then the part, 100.
+    Route.choosePart(main, 250, 100, 150, 100, false, goal)
+    Route.chooseRoad(back, "use", "W", nil, goal)
+    local old = Route.legs[1]
+    -- From (150,100), going west, the way on is to (100,100) (50), then, with A St dear, Main St east 200 and
+    -- B St up 100 to (300,0): 350. Turning round at once it would be 150 east and 100 up: 250. Then Back St 200.
+    near(old.viaSpans[1][2], 400, 1) near(old.viaSpans[2][1], 750, 1)
+    near(old.length, 400 + 350 + 200, 1)
+    -- The way to the first road, then the way to the second, each worked out again on its own.
+    local ok, info = Route.recalculateRoadApproach(main)
+    eq(ok, true) eq(info.whole, false)
+    near(Route.legs[1].length, 400 + 350 + 200, 1)
+    ok, info = Route.recalculateRoadApproach(back)
+    eq(ok, true) eq(info.whole, false)
+    local leg = Route.legs[1]
+    eq(leg ~= old, true, "worked out again")
+    near(leg.length, 400 + 350 + 200, 1, "the way is 350, not the 250 of turning round in the middle of Main St")
+    near(leg.viaSpans[2][1], 750, 1)
+    -- The point where the part ends is (150,100); the next point is (100,100), west, as it was going.
+    local at = nil
+    for i = 1, #leg.pts / 2 do if math.abs(leg.pts[i * 2 - 1] - 150) < 0.01 and leg.pts[i * 2] == 100 then at = i end end
+    eq(at ~= nil, true) near(leg.pts[at * 2 + 1], 100, 0.01) near(leg.pts[at * 2 + 2], 100, 0.01)
+    eq(turnsRoundOnlyAtJunctions(leg), true)
+    Route.clear() Route.resetUndo()
+end)
+test("what comes after the road is kept as it was even where a whole recalculation would now give another way", function()
+    -- Start on A St (100,50); the road is Main St east; the goal is on A St (100,10). Main St east is 200 and
+    -- ends at (300,100). The way on to the goal, back west 200 and 90 up A St (290), beats up B St
+    -- and along Back St (100 + 200 + 10 = 310).
+    ring(100, 50)
+    Route.goTo({ name = "Goal", x = 100, y = 10 })
+    local main = Roads.at(200, 100, 10)
+    Route.chooseRoad(main, "use", "E", nil, Route.plan.stops[1])
+    local old = Route.legs[1]
+    near(old.length, 50 + 200 + 290, 1)
+    local oldPts = pointsOf(old)
+    -- Now A St is dear (four times the cost): a whole recalculation would take the other way (the 90 on A St
+    -- costing 360 against 340 for the 100 + 200 round, ending 10 tiles off the road at (100,0), which is
+    -- 30 against the 40 of the last 10 on A St): 50 + 200 + 300 = 550, not 540. The way to the road has no
+    -- other way than 50 down A St (up and round it is 700 dear), so working out only that way changes nothing.
+    local a = Roads.keyOf(Roads.at(100, 50, 10)) a.soft = true
+    Route.plan.avoid[1] = a
+    local ok, info = Route.recalculateRoadApproach(main)
+    eq(ok, true) eq(info.whole, false)
+    local leg = Route.legs[1]
+    eq(leg ~= old, true, "a new leg")
+    near(leg.length, 540, 1, "the way on from the road is kept")
+    eq(#leg.pts, #oldPts) eq(sameNumbers(leg.pts, oldPts, 1, #oldPts), true, "every point is as it was")
+    -- A whole recalculation of the leg, for the contrast, is the 550 one.
+    Route.recalculate(Route.plan.stops[1], false)
+    near(Route.legs[1].length, 550, 1)
+    Route.clear() Route.resetUndo()
+end)
+test("a part kept that is now never to be driven is not kept, and a way that cannot be found says so", function()
+    ring(50, 100)
+    Route.goTo({ name = "Goal", x = 98, y = 0 })
+    local goal = Route.plan.stops[1]
+    local main, back, b = Roads.at(200, 100, 10), Roads.at(200, 0, 10), Roads.at(300, 50, 10)
+    Route.chooseRoad(main, "use", "E", nil, goal) Route.chooseRoad(back, "use", "W", nil, goal)
+    -- Back St itself, the road, is kept with what follows it, so a rule against it is not kept for: the whole leg, said.
+    Route.plan.avoid[1] = Roads.keyOf(back)
+    local ok, info = Route.recalculateRoadApproach(back)
+    eq(ok, true) eq(info.whole, true) eq(info.blocked, true)
+    Route.plan.avoid = {}
+    Route.calculate("test")
+    -- Nothing but Main St back west is left to reach Back St by (A St and B St are shut and are not kept parts):
+    -- no way, so the whole leg is worked out and says what is wrong with it.
+    Route.plan.avoid = { Roads.keyOf(b), Roads.keyOf(Roads.at(100, 50, 10)) }
+    local message = "none"
+    Route.onEntry = function(_, why) message = why end
+    ok, info = Route.recalculateRoadApproach(back)
+    Route.onEntry = nil
+    eq(ok, true) eq(info.whole, false) eq(message, "no way to the road from where the part before it ends")
+    eq(Route.legs[1].direct, true)
+    eq(type(Route.legs[1].why), "string")
+    Route.clear() Route.resetUndo()
+end)
+test("the way to a road is offered only where there is one, and refused without a trace where there is nothing to work out", function()
+    ring(50, 100)
+    Route.goTo({ name = "Goal", x = 98, y = 0 })
+    local goal = Route.plan.stops[1]
+    local main, back, b = Roads.at(200, 100, 10), Roads.at(200, 0, 10), Roads.at(300, 50, 10)
+    local ok, why = Route.roadApproachApplies(main)
+    eq(ok, false) eq(why, "no road chosen here")
+    Route.chooseRoad(main, "use", "E", nil, goal)
+    eq(Route.roadApproachApplies(main), true) eq(Route.roadApproachApplies(back), false)
+    -- A road that begins where the one before it ends has no way to it: B St going north from (300,100),
+    -- where Main St east ends.
+    Route.chooseRoad(b, "use", "N", nil, goal)
+    ok, why = Route.roadApproachApplies(b)
+    eq(ok, false) eq(why, "starts where the part before it ends")
+    local undos, legs = #Route.undo, Route.legs[1]
+    ok, why = Route.recalculateRoadApproach(b)
+    eq(ok, false) eq(Route.legs[1], legs, "nothing was worked out") eq(#Route.undo, undos, "and nothing to undo")
+    -- A road of a stop already reached is not on a leg any more.
+    Route.plan.stops[1].done = true
+    eq(Route.roadApproachApplies(main), false)
+    Route.clear() Route.resetUndo()
+end)
 test("the time and distance to every stop still to go, each time meaning apart and the stays apart from both", function()
     town2() px, py, now, driving = 100, 10, 0, true
     Route.clear() Route.resetUndo()
@@ -3698,6 +3884,47 @@ test("the route says what a quiet route goes by: both layers, the sightings, or 
     getGameTime, getText = sg, st
     Sightings.reset()
     Route.setObjective("fast")
+    Route.clear() Route.resetUndo()
+    if not ok then error(why, 0) end
+end)
+
+test("the road menu offers the way to a chosen road only on that road, and says what was kept", function()
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Game = require "KnoxAtlas/Game"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local st, sd, sg, sk = Game.tell, Game.distance, getText, Game.known
+    local told = {}
+    Game.known = function() return true end
+    Game.tell = function(key, arg) told[#told + 1] = key .. "(" .. tostring(arg) .. ")" end
+    Game.distance = function(d) return tostring(math.floor(d + 0.5)) .. "m" end
+    getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+    local ok, why = pcall(function()
+        ring(50, 100)
+        Route.goTo({ name = "Goal", x = 98, y = 0 })
+        local goal = Route.plan.stops[1]
+        local main, back, b = Roads.at(200, 100, 10), Roads.at(200, 0, 10), Roads.at(300, 50, 10)
+        Route.chooseRoad(main, "use", "E", nil, goal) Route.chooseRoad(back, "use", "W", nil, goal)
+        local road
+        for _, a in ipairs(Actions.map) do if a.id == "road" then road = a end end
+        local function row(edge)
+            for _, r in ipairs(road.children({ road = edge, x = 200, y = 50 })) do if r.id == "wayIn" then return r end end
+        end
+        eq(row(main).when(), true, "a chosen road") eq(row(back).when(), true)
+        local offered, reason = row(b).when()
+        eq(offered, false, "a road with no choice on it") eq(reason, "no road chosen here")
+        -- Run on the second road: the way to it is worked out, and what was kept is said once it is.
+        Route.plan.avoid[1] = Roads.keyOf(b)
+        eq(row(back).run(), "way to the road")
+        eq(told[#told], "entryKept(Back St)")
+        -- Nothing to work out on a road that starts where the one before it ends: false, nothing said or remembered.
+        Route.plan.avoid = {}
+        Route.dropRoad(Roads.keyOf(back))
+        Route.chooseRoad(b, "use", "N", nil, goal)
+        local undos, said = #Route.undo, #told
+        eq(row(b).when(), false) eq(row(b).run(), false) eq(#told, said) eq(#Route.undo, undos)
+    end)
+    Game.tell, Game.distance, getText, Game.known = st, sd, sg, sk
     Route.clear() Route.resetUndo()
     if not ok then error(why, 0) end
 end)

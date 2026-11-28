@@ -284,6 +284,20 @@ local function roadChildren(ctx)
         return { { id = "bestKeep", label = t("road_bestKeep"), run = function() return Actions.bestVia(edge, false) end },
             { id = "bestOrder", label = t("road_bestOrder"), when = function() return #Route.pending() >= 3, "fewer than three stops" end, run = function() return Actions.bestVia(edge, true) end } }
     end }
+    -- Only the way to a road chosen for a leg: the road and all after it are kept.
+    rows[#rows + 1] = { id = "wayIn", label = t("road_wayIn"), when = function() return Route.roadApproachApplies(edge) end, run = function()
+        -- What the way kept is said when it is worked out (Route.onEntry), which may be at once
+        -- or later, and says the way failed instead if it did.
+        Actions.entryStreet = Actions.roadName(Roads.keyOf(edge))
+        local ok, info = Route.recalculateRoadApproach(edge)
+        if not ok then Actions.entryStreet = nil return false, info end
+        if info.whole then
+            -- The whole leg is worked out, not a way: nothing is kept to say.
+            Actions.entryStreet = nil
+            if info.blocked then Game.tell("approachBlocked") else Game.tell("entryWhole") end
+        end
+        return info.whole and "whole leg" or "way to the road"
+    end }
     return rows
 end
 local road = { id = "road", icon = "map_steeringwheel", label = function(ctx) return ctx.road.street.name end,
@@ -453,6 +467,13 @@ Route.onApproach = function(stop, failed)
     if failed then Game.tell("approachFailed")
     elseif Actions.approachStreet then Game.tell("approachKept", Actions.approachStreet) end
     Actions.approachStreet = nil
+end
+
+-- The same for the way to a chosen road (Route.recalculateRoadApproach).
+Route.onEntry = function(_, failed)
+    if failed then Game.tell("entryFailed")
+    elseif Actions.entryStreet then Game.tell("entryKept", Actions.entryStreet) end
+    Actions.entryStreet = nil
 end
 
 -- Moves a stop, saying why when the order rules refuse it.
