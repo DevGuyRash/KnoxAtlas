@@ -5874,5 +5874,18 @@ do
     end)
 end
 
+test("lab find: a burnt model is always said burnt, as the game names it", function()
+    local Models = require "KnoxAtlas/Models"
+    local sOr, sT = getTextOrNull, getText
+    -- As read in the lab: the burnt pickup has a name of its own, the car's; no "Pickup" key.
+    local texts = { IGUI_VehicleNamePickupBurnt = "Chevalier D6", IGUI_VehicleNameBurntCar = "Burnt %1" }
+    getTextOrNull = function(k) return texts[k] end
+    getText = function(k, a) local t = texts[k] or k return (string.gsub(t, "%%1", a or "")) end
+    eq(Models.displayName("PickupBurnt", nil), "Burnt Chevalier D6", "not the same name as the car that is not burnt")
+    texts.IGUI_VehicleNamePickup = "Chevalier D5"
+    eq(Models.displayName("PickupBurnt", nil), "Burnt Chevalier D5", "the unburnt car's name where there is one")
+    getTextOrNull, getText = sOr, sT
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

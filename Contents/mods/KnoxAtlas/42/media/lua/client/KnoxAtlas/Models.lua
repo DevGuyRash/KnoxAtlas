@@ -33,14 +33,16 @@ end
 
 -- What a model is called to a player (see the head of this file).
 function Models.displayName(name, carName)
+    -- As ISVehicleMenu.getVehicleDisplayName (vanilla): the car model's name, and a burnt one is
+    -- always "Burnt" + the unburnt car's name where there is one, else + that name.
+    local shown = translated("IGUI_VehicleName" .. ((carName and carName ~= "") and carName or name)) or name
     if string.find(name, "Burnt", 1, true) then
         local unburnt = translated("IGUI_VehicleName" .. string.gsub(name, "Burnt", ""))
-        if unburnt then
-            local burnt = getText and getText("IGUI_VehicleNameBurntCar", unburnt)
-            return burnt and burnt ~= "" and burnt or unburnt
-        end
+        if unburnt then shown = unburnt end
+        local burnt = getText and getText("IGUI_VehicleNameBurntCar", shown)
+        if burnt and burnt ~= "" and burnt ~= "IGUI_VehicleNameBurntCar" then shown = burnt end
     end
-    return (carName and carName ~= "" and translated("IGUI_VehicleName" .. carName)) or translated("IGUI_VehicleName" .. name) or name
+    return shown
 end
 
 -- The entry of one VehicleScript.
