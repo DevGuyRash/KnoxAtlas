@@ -49,6 +49,11 @@ Query.FIELDS = {
         ok = true, off = true, stale = true, older = true, quarantined = true, absent = true, error = true } },
     -- The map's own named region (the game's "Region" zones), where the game gives one.
     region = { text = true },
+    -- The ways into a building as this client has seen them (Access): open, a door or window
+    -- seen that can be used without force; locked, every one seen needed force (ways not seen
+    -- may be open). Nothing seen is not known (access:?). For buildings, kinds of room (any of
+    -- their buildings), and places whose point is in a building.
+    access = { text = true, values = { open = true, locked = true } },
     -- What a recipe makes and what it needs, by item name or ID.
     makes = { text = true }, needs = { text = true },
 }
@@ -754,9 +759,25 @@ end
 
 -- Only the conditions on `field` that must hold (as Query.withoutField takes them out), as a
 -- query of their own; an empty query when there are none.
-function Query.onlyField(tree, field)
+function Query.onlyField(tree, field) return Query.onlyFields(tree, { [field] = true }) end
+
+-- The same for several fields at once (fields[name] = true): the conditions on any of them that
+-- must hold, an either kept only when every branch of it is on one of them.
+function Query.onlyFields(tree, fields)
+    -- Everything under a node is on these fields.
+    local function only(node)
+        if node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known" then return fields[node.field] == true end
+        if node.op == "not" then return only(node.node) end
+        if node.op == "and" or node.op == "or" then
+            for _, child in ipairs(node.list) do if not only(child) then return false end end
+            return true
+        end
+        return false
+    end
     local function walk(node)
-        if (node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known") and node.field == field then return node end
+        if (node.op == "has" or node.op == "cmp" or node.op == "unknown" or node.op == "known") and fields[node.field] then return node end
+        -- Leaving something out is kept only whole: NOT (a and b) is not NOT a.
+        if node.op == "not" then return only(node.node) and node or nil end
         if node.op == "or" then
             for _, child in ipairs(node.list) do if walk(child) == nil then return nil end end
             return node

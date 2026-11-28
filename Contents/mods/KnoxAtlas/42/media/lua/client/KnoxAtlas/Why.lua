@@ -6,6 +6,7 @@
 -- A reason is what Query.eval gives for one condition: "code" or "code=detail", where the
 -- detail is the word asked for (name, ID, alias, close spelling, pattern, note), what the
 -- record holds (a field: "cat=tool", "age=8"), or the condition left out ("not=claw").
+local Access = require "KnoxAtlas/Access"
 local Why = {}
 
 function Why.split(reason)
@@ -90,6 +91,7 @@ function Why.lines(result, env)
         end
         if v.z == nil then out[#out + 1] = say("why_listedNote", say("listedNoFloor")) end
     end
+    for _, line in ipairs(Why.access(result, say, env.ago)) do out[#out + 1] = line end
     local seen = false
     for _, e in ipairs(type(result.evidence) == "table" and result.evidence or {}) do
         if e == "seen" then seen = true end
@@ -97,6 +99,41 @@ function Why.lines(result, env)
     end
     if result.newest and not seen then out[#out + 1] = say("why_lastSeen", env.ago(result.newest))
     elseif not result.newest and SEEABLE[result.kind] then out[#out + 1] = say("why_neverSeen") end
+    return out
+end
+
+-- The words of each state of a way in (Access.CODES), each "...: %1" with how many.
+Why.WAYS = { O = "doorOpen", U = "doorUnlocked", L = "doorLocked", K = "doorKey", P = "doorPadlock", B = "doorBarricaded", X = "doorRemoved",
+    o = "windowOpen", u = "windowUnlocked", l = "windowLocked", m = "windowStuck", s = "windowBroken", g = "windowCleared", b = "windowBarricaded", x = "windowRemoved" }
+
+-- What was seen of the ways in, for Why this result. A building, or a place in one
+-- (result.access = { title, summary }): every state seen with how many, what the facet value
+-- rests on and how long ago that was seen, or that none was seen (not known). A kind of room
+-- (result.accessCount): how many of its buildings counted were seen open, every way seen
+-- locked, or none seen. Nothing for a result that has no building.
+function Why.access(result, say, ago)
+    local out = {}
+    local c = result.accessCount
+    if c then
+        if c.open + c.locked + c.none > 0 then out[1] = say("why_accessKinds", tostring(c.open), tostring(c.locked), tostring(c.none)) end
+        return out
+    end
+    local a = result.access
+    if type(a) ~= "table" or not a.title then return out end
+    local s = a.summary
+    if not s then
+        out[1] = say("why_accessNone", a.title)
+        return out
+    end
+    local parts = {}
+    for i = 1, #Access.CODES do
+        local code = string.sub(Access.CODES, i, i)
+        if s.codes[code] then parts[#parts + 1] = say("way_" .. Why.WAYS[code], tostring(s.codes[code])) end
+    end
+    local what = table.concat(parts, ", ")
+    if s.value == "open" then out[1] = say("why_accessOpen", a.title, what, ago(s.since))
+    else out[1] = say("why_accessLocked", a.title, tostring(s.n), what, ago(s.since)) end
+    if s.more then out[#out + 1] = say("why_accessMore", tostring(Access.WAYS)) end
     return out
 end
 

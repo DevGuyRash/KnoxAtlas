@@ -69,7 +69,7 @@ GAME_GLOBALS = {"getTimestampMs", "getGameTime", "getText", "isClient", "getCore
     "ISWorldObjectContextMenu", "ISToolTip", "ISTextEntryBox", "ISTextBox", "isServer", "IsoObjectPicker",
     "isMouseButtonDown", "isCtrlKeyDown", "getSoundManager", "getPlayerVehicleDashboard", "getPlayerLoot",
     "getPlayerHotbar", "getMouseYScaled", "getMouseXScaled", "getModFileReader", "getLotDirectories", "getFileWriter",
-    "getFileReader", "getAverageFPS", "getActivatedMods", "fileExists", "ISMoveableSpriteProps", "ISInventoryPane"}
+    "getFileReader", "getAverageFPS", "getActivatedMods", "fileExists", "ISMoveableSpriteProps", "ISInventoryPane", "getCell"}
 
 
 def check_global_reads():
@@ -93,7 +93,7 @@ def check_requires():
 DYNAMIC = {
     "cat_": r'id = "(\w+)", icon = "map_\w+", rooms',
     "chance": None, "color_": None, "icon_": None, "kind_": None, "layer_": None, "obj_": None, "opt_": None,
-    "progress_": None, "restock_never_": None, "restock_": None, "road_": None, "stop_": None, "turn_": None, "why": None, "found_": None, "floor": None, "opt_group_": None, "settingNotHere_": None, "source_": None, "source_first_": None, "revisit_": None, "flt_allOfChip_": None, "flt_allOf_": None, "flt_known_": None, "flt_unknown_": None, "recipe_": None, "facet_": None, "facet_evidence_": None, "facet_detour_": None, "facet_fresh_": None, "facet_state_": None, "ev_": None,
+    "progress_": None, "restock_never_": None, "restock_": None, "road_": None, "stop_": None, "turn_": None, "why": None, "found_": None, "floor": None, "opt_group_": None, "settingNotHere_": None, "source_": None, "source_first_": None, "revisit_": None, "flt_allOfChip_": None, "flt_allOf_": None, "flt_known_": None, "flt_unknown_": None, "recipe_": None, "facet_": None, "facet_evidence_": None, "facet_detour_": None, "facet_access_": None, "way_": None, "facet_fresh_": None, "facet_state_": None, "ev_": None,
 }
 
 
@@ -113,6 +113,14 @@ def check_text():
     for value in re.findall(DYNAMIC["cat_"], text):
         if "UI_KnoxAtlas_cat_" + value not in table:
             problem(f"text cat_{value} is missing")
+    # The words of each state of a way in (Why.WAYS) and each access value.
+    ways = re.search(r'Why\.WAYS = \{(.*?)\}', text, re.S)
+    for value in re.findall(r'= "(\w+)"', ways.group(1) if ways else ""):
+        if "UI_KnoxAtlas_way_" + value not in table:
+            problem(f"text way_{value} is missing")
+    for value in ("open", "locked"):
+        if "UI_KnoxAtlas_facet_access_" + value not in table:
+            problem(f"text facet_access_{value} is missing")
     # Every setting needs a name, a tooltip, and a name for each of its choices.
     options = (LUA / "client/KnoxAtlas/Options.lua").read_text()
     for sid, body in re.findall(r'\{ id = "(\w+)", kind = "\w+"(.*?)\},?\n', options):

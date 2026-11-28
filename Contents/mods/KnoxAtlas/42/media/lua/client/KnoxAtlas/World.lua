@@ -247,6 +247,22 @@ function World.near(x, y, reach)
     return out
 end
 
+-- The building whose box holds the point (x, y), the smallest where boxes overlap; a basement
+-- only where no building above ground holds it (its ways in are the house's). nil where none
+-- does. Boxes, not rooms: a point in the yard of an L-shaped building is taken to be in it.
+function World.containing(x, y)
+    if not x or not y then return nil end
+    local best, bestArea, bestBase = nil, nil, true
+    for _, index in ipairs((World.cells or {})[math.floor(x / World.CELL) .. "," .. math.floor(y / World.CELL)] or {}) do
+        local b = World.buildings[index]
+        if b and x >= b.x and x <= b.x2 and y >= b.y and y <= b.y2 then
+            local area, base = (b.x2 - b.x + 1) * (b.y2 - b.y + 1), b.basement == true
+            if not best or (bestBase and not base) or (base == bestBase and area < bestArea) then best, bestArea, bestBase = b, area, base end
+        end
+    end
+    return best
+end
+
 function World.at(x, y)
     if not getWorld then return nil end
     return World.fromDef(getWorld():getMetaGrid():getBuildingAt(math.floor(x), math.floor(y)))

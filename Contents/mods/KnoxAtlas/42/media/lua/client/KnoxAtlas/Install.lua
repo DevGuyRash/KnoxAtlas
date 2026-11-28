@@ -93,10 +93,11 @@ end
 
 function Actions.nearestFuel()
     local Names = require "KnoxAtlas/Names"
-    Select.rooms(Theme.t("cat_fuel"), Names.categories[1].rooms, Names.categories[1].icon, function(sel)
+    -- Every argument passed (the Kahlua trap in docs/developing.md).
+    Select.rooms(Theme.t("cat_fuel"), Names.categories[1].rooms, Names.categories[1].icon, nil, function(sel)
         local first = sel.list[1]
         if first then Actions.centerOn(first.building.cx, first.building.cy) end
-    end)
+    end, nil)
 end
 
 -- The world map --------------------------------------------------------------
