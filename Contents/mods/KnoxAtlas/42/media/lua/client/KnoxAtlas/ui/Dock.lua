@@ -16,6 +16,7 @@ local World = require "KnoxAtlas/World"
 local Names = require "KnoxAtlas/Names"
 local Items = require "KnoxAtlas/Items"
 local Loot = require "KnoxAtlas/Loot"
+local Why = require "KnoxAtlas/Why"
 local Options = require "KnoxAtlas/Options"
 local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
@@ -245,6 +246,11 @@ local function buildingRows(b, rows, sel)
         rows[#rows + 1] = { title = Select.waitText(sel) }
     elseif #contents > 0 then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
+        -- Where the game's loot in this building is not the tables', what it is (Why.loot).
+        local loot = Why.loot(contents.loot, t)
+        if loot then
+            for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
+        end
         local used, n = {}, 0
         for _, row in ipairs(contents) do
             local group = Items.byType[row.item]

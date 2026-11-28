@@ -180,6 +180,9 @@ end
 -- (getWorld():getMetaGrid():getZonesAt) so this stays plain Lua. Returns the name the map
 -- itself shows (its MapLabel text) in lower case, or the zone's own name where it has no
 -- label; nil where the game gives none: no region is unknown, not "outside every region".
+-- As the game reads a square's region (IsoGridSquare.getSquareRegion, 42.22.2, javap -c): the
+-- first zone of type Region at (x, y, 0) is the region, whatever its name; a Region zone with
+-- no name is a region with no name (nil here), not a reason to look at the next one.
 function World.regionAt(x, y)
     if not World.zonesAt or not x or not y then return nil end
     local zones = World.zonesAt(x, y)
@@ -188,13 +191,77 @@ function World.regionAt(x, y)
         local zone = zones:get(i)
         if zone:getType() == "Region" then
             local raw = zone:getName()
-            if raw and raw ~= "" then
-                local label = getTextOrNull and getTextOrNull("MapLabel_" .. raw)
-                return string.lower(label or raw)
-            end
+            if not raw or raw == "" then return nil end
+            local label = getTextOrNull and getTextOrNull("MapLabel_" .. raw)
+            return string.lower(label or raw)
         end
     end
     return nil
+end
+
+-- The zones of type Region on the map, for where the game's diminishing loot takes RuralLooted
+-- in (Loot.namelessPercent): only under a Region zone whose name is null. A square with no
+-- Region zone has the region "General" (IsoGridSquare.getSquareRegion), so there it does not.
+-- Read once from the metagrid's list of every zone (IsoMetaGrid.getZones), a few hundred a
+-- step, into flat lists: World.regions = { n, x, y, w, h (ints, a zone covering x .. x + w - 1
+-- as Zone.contains does), named (false where the name is null), rect (false for a polygon,
+-- whose box is all that is kept), nameless = the indices of those with no name }. A metagrid
+-- with no zones at all is taken as zones not known on this client (a multiplayer client may
+-- have none), and World.regions stays nil.
+World.regions = nil
+World.REGION_ZONES_A_STEP = 200
+function World.regionsBuilder(zones)
+    local R = { n = 0, x = {}, y = {}, w = {}, h = {}, named = {}, rect = {}, nameless = {} }
+    local total = zones and zones:size() or 0
+    local i = 0
+    return function()
+        local stop = math.min(i + World.REGION_ZONES_A_STEP, total)
+        while i < stop do
+            local zone = zones:get(i)
+            i = i + 1
+            if zone and zone:getType() == "Region" then
+                local n = R.n + 1
+                R.n = n
+                R.x[n], R.y[n], R.w[n], R.h[n] = zone:getX(), zone:getY(), zone:getWidth(), zone:getHeight()
+                R.named[n] = zone:getName() ~= nil
+                R.rect[n] = zone:isRectangle() == true
+                if not R.named[n] then R.nameless[#R.nameless + 1] = n end
+            end
+        end
+        if i < total then return false end
+        if total > 0 then World.regions = R else World.regions = nil end
+        return true
+    end
+end
+
+local function touches(R, k, b)
+    return b.x < R.x[k] + R.w[k] and R.x[k] < b.x2 and b.y < R.y[k] + R.h[k] and R.y[k] < b.y2
+end
+
+-- Whether the game takes RuralLooted into diminishing loot in a building (its box, x .. x2 - 1):
+--   "regional"  no square of it is under a Region zone with no name: it does not
+--   "nameless"  all of it lies in a rectangular Region zone with no name and no named Region
+--               zone reaches it: it does, on every square
+--   "partly"    some squares may be and some not, or which Region zone the game takes first
+--               where two overlap is not known
+--   nil         not known: the map's zones are not read (not yet, or not on this client)
+function World.lootZoneOf(b)
+    local R = World.regions
+    if not R then return nil end
+    if #R.nameless == 0 then return "regional" end
+    local reached, covered = false, false
+    for _, k in ipairs(R.nameless) do
+        if touches(R, k, b) then
+            reached = true
+            if R.rect[k] and R.x[k] <= b.x and b.x2 <= R.x[k] + R.w[k] and R.y[k] <= b.y and b.y2 <= R.y[k] + R.h[k] then covered = true end
+        end
+    end
+    if not reached then return "regional" end
+    if not covered then return "partly" end
+    for k = 1, R.n do
+        if R.named[k] and touches(R, k, b) then return "partly" end
+    end
+    return "nameless"
 end
 
 -- The region of a building (its middle), worked out once.
