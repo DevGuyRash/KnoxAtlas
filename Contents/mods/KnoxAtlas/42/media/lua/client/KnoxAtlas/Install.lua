@@ -17,6 +17,7 @@ local World = require "KnoxAtlas/World"
 local Util = require "KnoxAtlas/Util"
 local Store = require "KnoxAtlas/Store"
 local Theme = require "KnoxAtlas/ui/Theme"
+local Rows = require "KnoxAtlas/ui/Rows"
 local Menus = require "KnoxAtlas/ui/Menus"
 local Actions = require "KnoxAtlas/ui/Actions"
 local Select = require "KnoxAtlas/ui/Select"
@@ -206,8 +207,16 @@ local function hookMap()
         Log.guard("map:key", function()
             if not self:isVisible() or not inGame() then return end
             local menu = getPlayerContextMenu(0)
-            if key == Keyboard.KEY_ESCAPE and menu and menu:isAnyVisible() then
+            local menuOpen = menu and menu:isAnyVisible()
+            if key == Keyboard.KEY_ESCAPE and menuOpen then
                 menu:hideAndChildren()
+                handled = true
+            elseif Rows.held[key] then
+                Rows.held[key] = nil
+                handled = true
+            elseif not menuOpen and not (search and search:isTyping()) and Rows.takes(key) then
+                -- A list clicked has the keyboard (Rows): its keys act when pressed (with the
+                -- modifiers held then); their release is the list's too.
                 handled = true
             elseif search and (search:isTyping() or search:isOpen()) then
                 if key == Keyboard.KEY_ESCAPE then search:close() end
@@ -222,6 +231,35 @@ local function hookMap()
         end)
         if handled then return end
         return release(self, key)
+    end
+
+    local press = ISWorldMap.onKeyPress
+    ISWorldMap.onKeyPress = function(self, key)
+        local handled = false
+        Log.guard("map:keyPress", function()
+            if not self:isVisible() or not inGame() then return end
+            local menu = getPlayerContextMenu(0)
+            local search = self.atlasSearch
+            if (menu and menu:isAnyVisible()) or (search and search:isTyping()) then return end
+            handled = Rows.onKey(key)
+            -- Its release is the list's too, even once the list has let the keyboard go (Escape).
+            if handled then Rows.held[key] = true end
+        end)
+        if handled then return end
+        return press(self, key)
+    end
+    -- What the map consumes is not seen by the game: the keys of a list that has the keyboard too.
+    local consumed = ISWorldMap.isKeyConsumed
+    ISWorldMap.isKeyConsumed = function(self, key)
+        local ok, takes = pcall(Rows.takes, key)
+        if ok and takes then return true end
+        return consumed(self, key)
+    end
+    -- A click on the map itself (not on a list) leaves the keyboard to the map.
+    local down = ISWorldMap.onMouseDown
+    ISWorldMap.onMouseDown = function(self, x, y)
+        Rows.focused = nil
+        return down(self, x, y)
     end
 
     local joypad = ISWorldMap.onJoypadDown
