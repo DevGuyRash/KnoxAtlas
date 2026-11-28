@@ -6551,6 +6551,15 @@ do
         end)
         Loot.rule, World.regions = nil, nil
     end)
+    test("diminishing loot: with no loot tables read, the loot in a zone with no name is not known", function()
+        local multiplier = Loot.multiplier
+        Loot.multiplier = nil
+        Loot.rule = { pct = 20, nameless = 40, rural = 2.0 }
+        readZones(ZONES)
+        local factor, zone = Search.lootAt({ x = 50, y = 0, x2 = 60, y2 = 10 })
+        eq(factor, 1) eq(zone, "unknown")
+        Loot.multiplier, Loot.rule, World.regions = multiplier, nil, nil
+    end)
     test("diminishing loot: a change of RuralLooted asks again what is on show", function()
         resetIndexState()
         local value = { pct = 20, MaximumDiminishedLoot = 20, DaysUntilMaximumDiminishedLoot = 100, RuralLooted = 0.5 }
@@ -6625,6 +6634,14 @@ do
         eq(World.lootZoneOf(b), "nameless", "the same read: the answer kept")
         readZones({ ZONES[1], ZONES[3], ZONES[4] })
         eq(World.lootZoneOf(b), "regional", "a new read: asked again")
+        eq(type(b.lootIn), "number", "the read is kept by its number, not the read itself")
+        -- A named zone that meets the zone the building lies in, but not the building: all of it
+        -- is still under the zone with no name.
+        readZones({ zone("Region", nil, 40, -10, 40, 30), zone("Region", "Muldraugh", 70, 15, 100, 100) })
+        eq(World.lootZoneOf(box(50, 0, 60, 10)), "nameless")
+        -- A zone across several cells of 256: found from a building in the far one.
+        readZones({ zone("Region", nil, 0, 0, 1000, 1000) })
+        eq(World.lootZoneOf(box(900, 900, 910, 910)), "nameless") eq(World.lootZoneOf(box(1000, 0, 1010, 10)), "regional", "just past it")
         World.regions = nil
     end)
     test("diminishing loot: the Region zones are read from every zone a few hundred a step, put in place whole", function()
@@ -6633,9 +6650,17 @@ do
         World.regions = "before"
         local step = World.regionsBuilder(list(zones))
         eq(step(), false) eq(World.regions, "before", "the old ones are kept until the last step")
-        eq(step(), false) eq(step(), false, "200 a step: three steps for 450")
-        eq(step(), false, "then a step for the one with no name") eq(World.regions, "before") eq(step(), true)
+        eq(step(), false) eq(step(), false, "200 a step: three steps for 450") eq(World.regions, "before")
+        eq(step(), true, "then the one with no name paired and put in its cell, in one step")
         eq(World.regions.n, 1) eq(World.regions.x[1], 300) eq(#World.regions.nameless, 1)
+        -- The game's list changing while it is read: read again from the start, not half of each.
+        local rows, restarts = { zone("Region", "A", 0, 0, 10, 10) }, World.regionRestarts
+        step = World.regionsBuilder(list(rows))
+        eq(step(), false)
+        rows[2] = zone("Region", nil, 0, 0, 10, 10)
+        while not step() do end
+        eq(World.regionRestarts, restarts + 1) eq(World.regions.n, 2) eq(#World.regions.nameless, 1)
+        eq(#World.regions.near[World.regions.nameless[1]], 1, "the named zone added meanwhile is paired with it")
         World.regions = nil
     end)
     test("diminishing loot: a square's region is the first Region zone at it, as the game reads it", function()

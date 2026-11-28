@@ -65,9 +65,10 @@ function Why.loot(note, say)
 end
 
 -- A few words for a row that has no room for the sentence (Why.loot says the rest).
+local TAGS = { nameless = "lootTag_nameless", partly = "lootTag_partly", unknown = "lootTag_unknown", rule = "lootTag_rule", empty = "lootTag_empty" }
 function Why.lootTag(note, say)
-    if not note or not note.zone or note.zone == "kind" then return nil end
-    return say("lootTag_" .. note.zone)
+    local key = note and TAGS[note.zone]
+    return key and say(key) or nil
 end
 
 -- The whole explanation of a result, one line for each thing worth saying, for the "Why this

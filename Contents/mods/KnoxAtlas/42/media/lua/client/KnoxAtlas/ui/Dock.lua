@@ -120,14 +120,15 @@ function Dock:showTrip()
     self.version = nil
 end
 
-local function placeMenu(target)
+-- `result` (optional): what the row stands for, given "Why this result" in its menu.
+local function placeMenu(target, result)
     return function(_, sx, sy, list)
-        Menus.open(Actions.place, { surface = "card", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
+        Menus.open(result and Actions.withWhy(Actions.place, result) or Actions.place, { surface = "card", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
     end
 end
 
-local function placeRow(target, sub, right)
-    return { title = target.name, sub = sub, right = right, icon = target.icon, menu = placeMenu(target), run = function()
+local function placeRow(target, sub, right, result)
+    return { title = target.name, sub = sub, right = right, icon = target.icon, menu = placeMenu(target, result), run = function()
         Actions.centerOn(target.x, target.y)
         Log.debug("dock", { what = "row shown on map", target = Targets.summary(target) })
     end }
@@ -180,7 +181,9 @@ local function itemView(sel)
             if tag then word = word .. " (" .. tag .. ")" end
             local sub = t("likelyRow", word, Names.room(row.room), containerNames(row.containers))
             if Memory.finished(b) then sub = t("progress_" .. progress) .. "  -  " .. sub end
-            local r = placeRow(Targets.building(b), sub, Game.distance(Util.dist(x, y, b.cx, b.cy)))
+            -- Where the game's loot there differs, "Why this result" in its menu says how.
+            local why = row.loot and { kind = "building", loot = row.loot, evidence = { "likely" } } or nil
+            local r = placeRow(Targets.building(b), sub, Game.distance(Util.dist(x, y, b.cx, b.cy)), why)
             r.faded = Memory.finished(b)
             rows[#rows + 1] = r
         end
@@ -248,14 +251,15 @@ local function buildingRows(b, rows, sel)
     if not contents then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
         rows[#rows + 1] = { title = Select.waitText(sel) }
-    elseif #contents > 0 or contents.loot then
+    elseif #contents > 0 or (contents.loot and (contents.loot.zone == "nameless" or contents.loot.zone == "empty")) then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
-        -- Where the game's loot in this building is not the tables', what it is (Why.loot), also
-        -- when that leaves nothing to list.
+        -- Where the game's loot in this building is not the tables', what it is (Why.loot); with
+        -- nothing left to list, only where that is why (all of it in a region with no name).
         local loot = Why.loot(contents.loot, t)
         if loot then
             for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
         end
+        if #contents == 0 then rows[#rows + 1] = { title = t("couldBeNothing") } end
         local used, n = {}, 0
         for _, row in ipairs(contents) do
             local group = Items.byType[row.item]

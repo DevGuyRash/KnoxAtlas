@@ -93,7 +93,7 @@ def check_requires():
 DYNAMIC = {
     "cat_": r'id = "(\w+)", icon = "map_\w+", rooms',
     "chance": None, "color_": None, "icon_": None, "kind_": None, "layer_": None, "obj_": None, "opt_": None,
-    "progress_": None, "restock_never_": None, "restock_": None, "road_": None, "stop_": None, "turn_": None, "why": None, "found_": None, "floor": None, "opt_group_": None, "settingNotHere_": None, "source_": None, "source_first_": None, "revisit_": None, "flt_allOfChip_": None, "flt_allOf_": None, "flt_known_": None, "flt_unknown_": None, "recipe_": None, "facet_": None, "facet_evidence_": None, "facet_detour_": None, "facet_fresh_": None, "facet_state_": None, "ev_": None, "lootTag_": None,
+    "progress_": None, "restock_never_": None, "restock_": None, "road_": None, "stop_": None, "turn_": None, "why": None, "found_": None, "floor": None, "opt_group_": None, "settingNotHere_": None, "source_": None, "source_first_": None, "revisit_": None, "flt_allOfChip_": None, "flt_allOf_": None, "flt_known_": None, "flt_unknown_": None, "recipe_": None, "facet_": None, "facet_evidence_": None, "facet_detour_": None, "facet_fresh_": None, "facet_state_": None, "ev_": None,
 }
 
 
@@ -101,6 +101,8 @@ def check_text():
     table = json.loads((LUA / "shared/Translate/EN/UI.json").read_text())
     text = "\n".join(p.read_text() for p in sources())
     used = {k for k in re.findall(r'(?<![\w.])t\("(\w+)"', text)} | {k for k in re.findall(r'Theme\.t\("(\w+)"', text)}
+    # Keys a pure module passes to the `say` it is given, and the loot tags Why names one by one.
+    used |= {k for k in re.findall(r'(?<![\w.])say\("(\w+)"\s*[,)]', text)} | {k for k in re.findall(r'"(lootTag_\w+)"', text)}
     used |= {k for k in re.findall(r'"UI_KnoxAtlas_(\w+)"', text)} | {k for k in re.findall(r'Game\.tel{1,2}d?\("(\w+)"', text)} | {k for k in re.findall(r'Game\.told\("(\w+)"', text)}
     used = {k for k in used if k not in DYNAMIC}
     for key in sorted(used):

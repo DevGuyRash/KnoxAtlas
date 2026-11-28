@@ -803,7 +803,9 @@ function Search.lootAt(b)
     if zone == "regional" then return 1, nil end
     if zone == "nameless" then
         if rule.nameless == nil then return 1, "rule" end
-        if not Loot.multiplier or Loot.multiplier <= 0 then return 1, rule.nameless < 100 and "empty" or nil end
+        -- No tables read yet (or they failed): what they would say is not known either.
+        if not Loot.multiplier then return 1, "unknown" end
+        if Loot.multiplier <= 0 then return 1, rule.nameless < 100 and "empty" or nil end
         return (1 - rule.nameless / 100) / Loot.multiplier, "nameless"
     end
     return 1, zone or "unknown"
