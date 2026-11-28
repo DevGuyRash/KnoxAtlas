@@ -7218,7 +7218,7 @@ do
                 "the explanation says what the game does there, with the figures")
             local other = at(rows, 1000, "building")
             near(other.chance, 0.32 * 0.16, 1e-9) eq(other.loot.zone, "partly")
-            eq(whyOf(other), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_partly:60|80|80|why_ruralAs:2|2;why_evidence:ev_likely")
+            eq(whyOf(other), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_partly:60|80|80|why_ruralAs:2|2;why_accessNone:Hardware store;why_evidence:ev_likely")
             -- In one room: the same, the hardware store being the only room that has both.
             local r = at(Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20), 50, "room")
             near(r.chance, 0.0307877644, 1e-9) eq(r.loot.zone, "nameless")
