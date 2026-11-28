@@ -850,6 +850,58 @@ end
 -- A fixture that only some of its kind qualify for is worth a quarter of a sure one.
 local SPECIAL = 0.25
 
+-- The loot tables are read at the game's multiplier for a square in a named region or none
+-- (Loot.multiplier). Where the game uses another one, a building's chances are scaled to it:
+-- returns the factor and, where that is worth saying, what the game does there:
+--   "nameless", "partly" (World.lootZoneOf); "unknown" where the zones are not read; "rule" where
+--   the building is under a Region zone with no name and the game's loot there cannot be read;
+--   "empty" where it is, and the tables were read at no loot at all, so hold nothing to scale.
+-- Loot.rule is { pct, nameless, rural }: the game's diminished-loot percentage, the one under a
+-- Region zone with no name (Loot.namelessPercent, nil if not known) and RuralLooted
+-- (Game.readLootRule). Where the two percentages are the same, nothing differs anywhere, and
+-- nothing is looked up.
+function Search.lootAt(b)
+    local rule = Loot.rule
+    if not rule or (rule.pct ~= nil and rule.nameless == rule.pct) then return 1, nil end
+    local zone = World.lootZoneOf(b)
+    if zone == "regional" then return 1, nil end
+    if zone == "nameless" then
+        if rule.nameless == nil then return 1, "rule" end
+        -- No tables read yet (or they failed): what they would say is not known either.
+        if not Loot.multiplier then return 1, "unknown" end
+        if Loot.multiplier <= 0 then return 1, rule.nameless < 100 and "empty" or nil end
+        return (1 - rule.nameless / 100) / Loot.multiplier, "nameless"
+    end
+    return 1, zone or "unknown"
+end
+
+-- What a result says about it (Why.loot): the state; the game's loot there (under a Region zone
+-- with no name) and elsewhere, and the tables', as percentages of the starting loot; RuralLooted
+-- and the whole number the game takes of it. Taken now, so it explains the figure shown.
+-- `near` marks one about the buildings an area counts, not the building itself.
+function Search.lootNote(zone, near)
+    local rule = Loot.rule
+    if not zone or not rule then return nil end
+    return { zone = zone, near = near, here = rule.nameless and 100 - rule.nameless or nil, elsewhere = rule.pct and 100 - rule.pct or nil,
+        tables = Loot.multiplier and Loot.multiplier * 100 or nil, rural = rule.rural, whole = Loot.whole(rule.rural) }
+end
+local lootAt, lootNote = Search.lootAt, Search.lootNote
+-- Of the states of several buildings, the one that says least is known.
+local LOOT_ORDER = { nameless = 1, empty = 2, partly = 3, rule = 4, unknown = 5 }
+local function lootWorse(a, b)
+    if not a then return b end
+    if not b then return a end
+    return LOOT_ORDER[b] > LOOT_ORDER[a] and b or a
+end
+-- For what is not one building (a kind of fixture): its chance is at the tables' multiplier;
+-- said when somewhere on the map, or somewhere not known, the game uses another.
+local function lootKind()
+    local rule = Loot.rule
+    if not rule or (rule.pct ~= nil and rule.nameless == rule.pct) then return nil end
+    if World.regions and #World.regions.nameless == 0 then return nil end
+    return "kind"
+end
+
 -- ALL_OF(a, b, ...) WITHIN scope: places where every part can be found, or was seen. A part
 -- is every item group it matches ("cat:tool" is any tool); a part that matches too many to
 -- look up is reported rather than narrowed down. The scopes ask different questions:
@@ -937,10 +989,13 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             list[#list + 1] = index
         end
     end
-    local function merge(map, index, chance)
+    -- What the game's loot is in each house, where it differs from the tables' (Search.lootAt).
+    local houseLoot = {}
+    local function merge(map, index, chance, zone)
         index = house(index)
         note(map, index)
         map[index] = 1 - (1 - (map[index] or 0)) * (1 - chance)
+        if zone then houseLoot[index] = lootWorse(houseLoot[index], zone) end
     end
     local mergeKeys, mi = nil, 1
     local function buildings()
@@ -964,7 +1019,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                 local index = mergeKeys[mi]
                 if not index then break end
                 mi = mi + 1
-                merge(wheres[p], index, where.chances[index])
+                merge(wheres[p], index, where.chances[index], where.lootZones and where.lootZones[index] or nil)
             end
             if mergeKeys[mi] then return end
             mergeKeys = nil
@@ -1025,7 +1080,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                     local d = Util.dist(x, y, b.cx, b.cy)
                     add("building", (d + 60) / (chance + 0.01), function()
                         local seen, newest = seenIn(b.index)
-                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, parts = names, seenParts = seen, newest = newest, access = Search.accessOf(b, nil) }
+                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, parts = names, seenParts = seen, newest = newest, access = Search.accessOf(b, nil), loot = lootNote(houseLoot[index]) }
                     end)
                 else job.hidden = (job.hidden or 0) + 1 end
             end
@@ -1107,7 +1162,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             if not key then stage = "done" return end
             local f = fixtures[key]
             add("fixture", 10 - f.chance, function()
-                return { kind = "fixture", title = Names.container(f.container) .. ", " .. Names.room(f.room), room = f.room, container = f.container, chance = f.chance, parts = names }
+                return { kind = "fixture", title = Names.container(f.container) .. ", " .. Names.room(f.room), room = f.room, container = f.container, chance = f.chance, parts = names, loot = lootNote(lootKind()) }
             end)
         end
     end
@@ -1217,12 +1272,12 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         if info.special * SPECIAL > top then top = info.special * SPECIAL end
         return top
     end
-    local function offerRoom(b, room, chance, entry)
+    local function offerRoom(b, room, chance, entry, zone)
         if env.knownBuilding and not env.knownBuilding(b) then job.hidden = (job.hidden or 0) + 1 return end
         local d = Util.dist(x, y, b.cx, b.cy)
         add("room", (d + 60) / (chance + 0.01), function()
             return { kind = "room", title = Names.room(room) .. ", " .. World.title(b), building = b, room = room, chance = chance, d = d, x = b.cx, y = b.cy, parts = names,
-                seenHere = entry ~= nil, newest = entry and entry.newest or nil, access = Search.accessOf(b, nil) }
+                seenHere = entry ~= nil, newest = entry and entry.newest or nil, access = Search.accessOf(b, nil), loot = lootNote(zone) }
         end)
     end
     local rr, rb, rdone, sk = 1, 1, {}, 1
@@ -1237,21 +1292,24 @@ function Search.togetherJob(job, tree, x, y, limit, env)
             local b = World.buildings[index]
             local key = tostring(index) .. "/" .. room
             local entry = seenRooms[key]
-            local chance = 1
+            local chance, zone = 1, nil
             if entry and fullMask(entry) then rdone[key] = true
             else
                 entry = nil
+                -- Each part's chance at the game's multiplier in this building (Search.lootAt).
+                local factor
+                factor, zone = lootAt(b)
                 for k = 1, #parts do
                     local miss = 1
                     for _, rooms in ipairs(roomInfos[k] or {}) do
                         local info = rooms[room]
-                        if info then miss = miss * (1 - roomTop(info, room, b.rooms)) end
+                        if info then miss = miss * (1 - Loot.rescale(roomTop(info, room, b.rooms), factor)) end
                     end
                     if miss >= 1 then chance = nil break end
                     chance = chance * (1 - miss)
                 end
             end
-            if chance then offerRoom(b, room, chance, entry) end
+            if chance then offerRoom(b, room, chance, entry, zone) end
         end
     end
     -- Rooms where what was seen holds every part, though no table says so.
@@ -1320,7 +1378,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                 if not hiddenSet[index] then
                     local a = World.buildings[index]
                     at = { index = index, a = a, cx = math.floor(a.cx / radius), cy = math.floor(a.cy / radius),
-                        k = 1, cell = 1, pos = 1, best = 0, bestD = 0, chance = 1, apart = 0 }
+                        k = 1, cell = 1, pos = 1, best = 0, bestD = 0, chance = 1, apart = 0, bestAt = nil, loot = nil }
                 end
                 budget = budget - 1
             else
@@ -1335,7 +1393,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                     local d = Util.dist(a.cx, a.cy, b.cx, b.cy)
                     if d <= radius then
                         local c = wheres[at.k][other]
-                        if c > at.best or (c == at.best and d < at.bestD) then at.best, at.bestD = c, d end
+                        if c > at.best or (c == at.best and d < at.bestD) then at.best, at.bestD, at.bestAt = c, d, other end
                     end
                 elseif at.cell < 9 then
                     at.cell, at.pos = at.cell + 1, 1
@@ -1346,14 +1404,16 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                     else
                         at.chance = at.chance * at.best
                         if at.bestD > at.apart then at.apart = at.bestD end
+                        -- The building that supplies this part: what the game's loot is there.
+                        at.loot = lootWorse(at.loot, houseLoot[at.bestAt])
                         if at.k < #parts then
                             at.k, at.cell, at.pos, at.best, at.bestD = at.k + 1, 1, 1, 0, 0
                         else
-                            local index, chance, apart = at.index, at.chance, at.apart
+                            local index, chance, apart, zone = at.index, at.chance, at.apart, at.loot
                             local d = Util.dist(x, y, a.cx, a.cy)
                             add("building", (d + 60 + apart) / (chance + 0.01), function()
                                 local seen, newest = seenIn(index)
-                                return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest, access = Search.accessOf(a, nil) }
+                                return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest, access = Search.accessOf(a, nil), loot = lootNote(zone, true) }
                             end)
                             at = nil
                         end
@@ -1447,7 +1507,7 @@ function Search.whereJob(group, x, y, accept, limit)
     limit = limit or 40
     local sourceStep, sources = Loot.sourcesJob(group.types)
     -- Per building: the chance so far, and the room that says most about it.
-    local touched, chances, infos = {}, {}, {}
+    local touched, chances, infos, tops, lootZones = {}, {}, {}, {}, {}
     local rooms, r, list, i, room, info = nil, 1, nil, 1, nil, nil
     local n, total, hidden, likely = 1, 0, 0, {}
     local plain = nil
@@ -1455,12 +1515,20 @@ function Search.whereJob(group, x, y, accept, limit)
     local function visit(index)
         local building = World.buildings[index]
         local present = building.rooms
-        local found, chance = info, nil
+        -- Where the game's multiplier differs from the tables', scaled to it (Search.lootAt).
+        local factor, zone = lootAt(building)
+        local found, chance, top = info, nil, nil
         local count = present[room] or 1
         if count > 6 then count = 6 end
-        if plain then chance = plain[count]
+        if plain then
+            chance, top = plain[count], info.top
+            if factor ~= 1 then
+                chance, top = Loot.rescale(chance, factor), Loot.rescale(top, factor)
+                if chance <= 0 then return end
+            end
         else
-            local top, containers, special = info.chance, info.containers, false
+            local containers, special
+            top, containers, special = info.chance, info.containers, false
             if Loot.forced[room] then
                 top, containers = 0, {}
                 for container, c in pairs(info.containers) do
@@ -1479,17 +1547,22 @@ function Search.whereJob(group, x, y, accept, limit)
             -- until the place is loaded: worth a look, worth less than a sure one.
             if info.special * SPECIAL > top then top, containers, special = info.special * SPECIAL, info.fixtures, true end
             if top <= 0 then return end
+            top = Loot.rescale(top, factor)
+            if top <= 0 then return end
             chance = 1 - (1 - top) ^ count
             found = { room = room, top = top, containers = containers, special = special }
         end
+        -- The room that says most, with its chance at the game's multiplier here (a number, so a
+        -- building scaled costs no table of its own).
         local before = chances[index]
         if not before then
             touched[#touched + 1] = index
-            chances[index], infos[index] = chance, found
+            chances[index], infos[index], tops[index] = chance, found, top
         else
             chances[index] = 1 - (1 - before) * (1 - chance)
-            if found.top > infos[index].top then infos[index] = found end
+            if top > tops[index] then infos[index], tops[index] = found, top end
         end
+        if zone then lootZones[index] = zone end
     end
 
     local function rooming()
@@ -1537,7 +1610,7 @@ function Search.whereJob(group, x, y, accept, limit)
                 local count = #likely
                 if count < limit or rank < likely[count].rank then
                     local f = infos[index]
-                    local row = { building = b, d = d, rank = rank, chance = chances[index], room = f.room, top = f.top, containers = f.containers, special = f.special }
+                    local row = { building = b, d = d, rank = rank, chance = chances[index], room = f.room, top = tops[index], containers = f.containers, special = f.special, loot = lootNote(lootZones[index], nil) }
                     local at = count < limit and count + 1 or count
                     while at > 1 and likely[at - 1].rank > rank do
                         likely[at] = likely[at - 1]
@@ -1560,7 +1633,7 @@ function Search.whereJob(group, x, y, accept, limit)
             if ranking() then stage = 4 end
         else
             local seen, seenTotal = Memory.holding(group.types, x, y)
-            job.chances, job.touched = chances, touched
+            job.chances, job.touched, job.lootZones = chances, touched, lootZones
             job.result = { seen = seen, seenTotal = seenTotal, likely = likely, hidden = hidden, total = total, sources = sources }
             return true
         end

@@ -50,10 +50,33 @@ function Why.evidence(result, say, ago)
     return table.concat(out, ", ")
 end
 
+-- What the game's loot multiplier is where a chance was worked out, where that is not simply the
+-- one the loot tables were read at (Search.lootNote): note = { zone, near, here, elsewhere,
+-- tables, rural, whole }, here (under a Region zone with no name), elsewhere (the game's in a
+-- named region or none) and tables (what the chances were read at) as percentages of the
+-- starting loot, nil where not known; rural is RuralLooted and whole the number the game takes
+-- of it. `near`: about the buildings an area counts, said so.
+function Why.loot(note, say)
+    if not note or not note.zone then return nil end
+    local function pct(v) return v and tostring(math.floor(v + 0.5)) or "?" end
+    local rural = say("why_ruralAs", note.rural ~= nil and tostring(note.rural) or "?", note.whole ~= nil and tostring(note.whole) or "?")
+    local line = say("why_loot_" .. note.zone, pct(note.here), pct(note.elsewhere), pct(note.tables), rural)
+    if note.near then line = say("why_lootNear", line) end
+    return line
+end
+
+-- A few words for a row that has no room for the sentence (Why.loot says the rest).
+local TAGS = { nameless = "lootTag_nameless", partly = "lootTag_partly", unknown = "lootTag_unknown", rule = "lootTag_rule", empty = "lootTag_empty" }
+function Why.lootTag(note, say)
+    local key = note and TAGS[note.zone]
+    return key and say(key) or nil
+end
+
 -- The whole explanation of a result, one line for each thing worth saying, for the "Why this
 -- result" menu (a row on the list is one line cut to fit, and says the same things shorter):
 --   its kind; each condition of the query and what it matched; for a result found by ALL_OF,
---   what was asked of where and how much was seen; for a place a source lists, which sources
+--   what was asked of where and how much was seen; where the game's loot there is not the
+--   tables', what it is (Why.loot); for a place a source lists, which sources
 --   and whether they agree; each class of evidence with its age where it has one; and when
 --   it was last seen, or that it never was (for what can be seen at all).
 -- `env` = { say(key, ...), ago(world age in hours) = how long ago as text, chance(value) = the
@@ -78,6 +101,8 @@ function Why.lines(result, env)
     elseif #reasons == 0 then
         out[#out + 1] = say("why_matchedNone")
     end
+    local loot = Why.loot(result.loot, say)
+    if loot then out[#out + 1] = loot end
     local v = result.listed
     if v then
         local function name(id) return env.source and env.source(id) or id end

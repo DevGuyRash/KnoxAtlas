@@ -102,6 +102,8 @@ def check_text():
     table = json.loads((LUA / "shared/Translate/EN/UI.json").read_text())
     text = "\n".join(p.read_text() for p in sources())
     used = {k for k in re.findall(r'(?<![\w.])t\("(\w+)"', text)} | {k for k in re.findall(r'Theme\.t\("(\w+)"', text)}
+    # Keys a pure module passes to the `say` it is given, and the loot tags Why names one by one.
+    used |= {k for k in re.findall(r'(?<![\w.])say\("(\w+)"\s*[,)]', text)} | {k for k in re.findall(r'"(lootTag_\w+)"', text)}
     used |= {k for k in re.findall(r'"UI_KnoxAtlas_(\w+)"', text)} | {k for k in re.findall(r'Game\.tel{1,2}d?\("(\w+)"', text)} | {k for k in re.findall(r'Game\.told\("(\w+)"', text)}
     used = {k for k in used if k not in DYNAMIC}
     for key in sorted(used):

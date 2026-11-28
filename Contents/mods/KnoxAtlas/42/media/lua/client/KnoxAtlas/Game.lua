@@ -180,12 +180,14 @@ end
 -- option changed. An option this build lacks reads "?": unknown, not zero. Whether the engine
 -- itself takes up a changed option mid-session was not established (InitSandboxLootSettings is
 -- called by IsoWorld when the world starts, and nothing else was found calling it), so a rebuild
--- may find the same modifiers; it never finds fewer than the options say.
+-- may find the same modifiers; it never finds fewer than the options say. RuralLooted is not read
+-- by the tables but by the factor applied building by building (Search.lootAt): a change of it
+-- asks again what is on show.
 local LOOT_OPTIONS = { "FoodLootNew", "LiteratureLootNew", "SkillBookLoot", "RecipeResourceLoot", "MedicalLootNew", "SurvivalGearsLootNew", "CannedFoodLootNew",
     "WeaponLootNew", "RangedWeaponLootNew", "AmmoLootNew", "MechanicsLootNew", "OtherLootNew", "ClothingLootNew", "ContainerLootNew", "KeyLootNew", "MediaLootNew",
     "MementoLootNew", "CookwareLootNew", "MaterialLootNew", "FarmingLootNew", "ToolLootNew", "RollsMultiplier", "LootItemRemovalList", "ZombiePopLootEffect",
     "InsaneLootFactor", "ExtremeLootFactor", "RareLootFactor", "NormalLootFactor", "CommonLootFactor", "AbundantLootFactor",
-    "MaximumDiminishedLoot", "DaysUntilMaximumDiminishedLoot" }
+    "MaximumDiminishedLoot", "DaysUntilMaximumDiminishedLoot", "RuralLooted" }
 function Game.lootFingerprint()
     local options = getSandboxOptions()
     local parts = {}
@@ -201,14 +203,30 @@ end
 -- percentage / 100, the percentage MaximumDiminishedLoot * days / DaysUntil..., in whole numbers,
 -- the days whole, at least 1 and at most DaysUntil...), to the nearest 0.05: diminishing loot
 -- moves it a little most days, and the loot tables are read again only for a step of 0.05, built
--- with this rounded value, so they are at most 0.025 off the game's. Not handled: outside the map's
--- named regions the game multiplies the percentage by RuralLooted, square by square
--- (ItemPickerJava.getActualSpawnChance); the tables use the value with no square.
+-- with this rounded value, so they are at most 0.025 off the game's. The game asks for it per
+-- square (ItemPickerJava.getActualSpawnChance, with the container's square), and the per-square
+-- percentage differs only under a Region zone with no name, where RuralLooted multiplies it
+-- (Loot.namelessPercent); a square with no Region zone has the region "General", not null, and
+-- gets the same value as with no square. So the tables are at this value, and a building under
+-- such a zone is scaled where its chance is worked out (Search.lootAt, Game.readLootRule).
 Game.LOOT_SCALE_STEP = 0.05
 function Game.lootScale()
     local m = getSandboxOptions():getCurrentLootMultiplier()
     if m == nil then return nil end
     return string.format("%.2f", math.floor(m / Game.LOOT_SCALE_STEP + 0.5) * Game.LOOT_SCALE_STEP)
+end
+
+-- What the game's diminishing loot is now, with no square and under a Region zone with no name,
+-- for Search.lootAt: Loot.rule = { pct, nameless, rural } (Loot.namelessPercent). Read on load and
+-- with every check of the index; the percentage moves as whole days pass.
+-- A build without the method leaves the percentage not known (pct nil): not the same everywhere.
+function Game.readLootRule()
+    local options = getSandboxOptions()
+    local read = options.getCurrentDiminishedLootPercentage
+    local pct = read and read(options) or nil
+    local max, untilDays, rural = sandbox("MaximumDiminishedLoot", nil), sandbox("DaysUntilMaximumDiminishedLoot", nil), sandbox("RuralLooted", nil)
+    Loot.rule = { pct = pct, nameless = Loot.namelessPercent(max, untilDays, pct, rural), rural = rural }
+    return Loot.rule
 end
 
 -- What each partition of the index is built from (Index.PARTS says which reads which). The loot
@@ -285,6 +303,14 @@ local function registerPartitions()
                 multiplier = tonumber(Game.lootScale()) or getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
         end), done, failed)
     end
+    -- The zones of type Region, for where the game's diminishing loot differs (World.lootZoneOf).
+    S.regions = function(done, failed)
+        Work.add("regions", lazily(function() return World.regionsBuilder(getWorld():getMetaGrid():getZones()) end), function()
+            local R = World.regions
+            Log.info("regions", { known = R ~= nil, zones = R and R.n or 0, nameless = R and #R.nameless or 0 })
+            done()
+        end, failed)
+    end
     S.roads = function(done, failed)
         local raw = {}
         Work.add("streets", streetReader(raw), nil, failed)
@@ -337,6 +363,7 @@ function Game.buildIndex()
     Game.ready = false
     -- The metagrid zones at a point, for the map's regions (World.regionAt).
     World.zonesAt = function(x, y) return getWorld():getMetaGrid():getZonesAt(math.floor(x), math.floor(y), 0) end
+    Game.readLootRule()
     registerPartitions()
     Index.clock = getTimestampMs
     Memory.underKnown = false
@@ -348,6 +375,7 @@ end
 -- The fingerprints against those the index was built under; what a changed one affects is built
 -- again, in steps, and the player is told. `full` also reads the version, mods and map.
 function Game.checkIndex(why, full)
+    Game.readLootRule()
     local changed, names = Index.check(Game.fingerprints(full), why)
     if #changed > 0 then
         Log.warn("index", { what = "fingerprint changed", changed = changed, partitions = names, why = why })

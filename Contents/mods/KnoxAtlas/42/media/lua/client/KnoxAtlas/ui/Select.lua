@@ -222,7 +222,14 @@ local function contentsJob(b)
     local out = {}
     return function()
         if not rooms[r] then
-            for item, row in pairs(best) do out[#out + 1] = row end
+            -- At the game's multiplier in this building where it differs from the tables'
+            -- (Search.lootAt); the rows are the tables' own, so scaled ones are copies.
+            local factor, zone = Search.lootAt(b)
+            out.loot = Search.lootNote(zone)
+            for item, row in pairs(best) do
+                if factor ~= 1 then row = { item = row.item, chance = Loot.rescale(row.chance, factor), special = row.special } end
+                if row.chance > 0 then out[#out + 1] = row end
+            end
             table.sort(out, function(a, c)
                 if a.chance ~= c.chance then return a.chance > c.chance end
                 return a.item < c.item
