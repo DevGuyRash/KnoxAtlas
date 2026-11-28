@@ -358,12 +358,21 @@ local function stopChildren(ctx)
         { id = "recalcApproach", label = t("stopRecalcApproach"), when = function() return not stop.done, "already reached" end, run = function()
             -- What the way in kept is said when it is worked out (Route.onApproach): said before,
             -- it could claim a kept road that the job then had to give up.
-            Actions.approachStreet = nil
+            -- The job can finish inside the call (Work.now's first milliseconds): then its
+            -- outcome is held (approachDone) and said here, once the street is known.
+            Actions.approachStreet, Actions.approachDone = nil, nil
+            Actions.approachWaiting = true
             local ok, info = Route.recalculateApproach(stop)
-            if not ok then return false, "no leg to work out" end
+            Actions.approachWaiting = nil
+            if not ok then Actions.approachDone = nil return false, "no leg to work out" end
             if info.blocked then Game.tell("approachBlocked")
             elseif info.whole then Game.tell("approachWhole")
-            else Actions.approachStreet = info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad") end
+            else
+                local street = info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad")
+                if Actions.approachDone == "kept" then Game.tell("approachKept", street)
+                elseif Actions.approachDone == nil then Actions.approachStreet = street end
+            end
+            Actions.approachDone = nil
             return info.whole and "whole leg" or "approach only"
         end },
         { id = "dwell", label = t("stopDwell"), children = function()
@@ -464,8 +473,11 @@ end
 -- A way in worked out again that found nothing from the road kept: said, since the leg
 -- then had to be worked out whole (Route.recalculateApproach).
 Route.onApproach = function(stop, failed)
-    if failed then Game.tell("approachFailed")
-    elseif Actions.approachStreet then Game.tell("approachKept", Actions.approachStreet) end
+    if failed then
+        Game.tell("approachFailed")
+        if Actions.approachWaiting then Actions.approachDone = "failed" end
+    elseif Actions.approachStreet then Game.tell("approachKept", Actions.approachStreet)
+    elseif Actions.approachWaiting then Actions.approachDone = "kept" end
     Actions.approachStreet = nil
 end
 
