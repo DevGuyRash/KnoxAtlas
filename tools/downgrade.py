@@ -47,13 +47,21 @@ def fmt(source):
     return int(m.group(1)) if m else None
 
 
+def written(source):
+    """The format a single-player world is written in: Store.FORMAT_SP where there is one
+    (multiplayer worlds may be stamped newer, Store.formatWritten), else Store.FORMAT. The
+    sessions here run as single player (isClient() is false in downgrade.lua)."""
+    m = re.search(r"FORMAT_SP = (\d+)", source)
+    return int(m.group(1)) if m else fmt(source)
+
+
 def older():
-    """The commit just before Store.FORMAT took its current value, and both formats."""
-    now = fmt((ROOT / STORE).read_text())
-    for commit in git("log", "--format=%H", "-G", "FORMAT = ", "--", STORE).split():
-        if fmt(git("show", f"{commit}:{STORE}")) == now:
+    """The commit just before the single-player format took its current value, and both formats."""
+    now = written((ROOT / STORE).read_text())
+    for commit in git("log", "--format=%H", "-G", "FORMAT", "--", STORE).split():
+        if written(git("show", f"{commit}:{STORE}")) == now:
             parent = git("rev-parse", commit + "^").strip()
-            was = fmt(git("show", f"{parent}:{STORE}"))
+            was = written(git("show", f"{parent}:{STORE}"))
             if was is not None and was < now:
                 return parent, was, now
     return None, None, now
@@ -142,17 +150,19 @@ def main():
         code, lines, err = session(scratch / "old" / CLIENT, zomboid, "reread")
         judge(f"to {old[:10]} (format {was}) from format {now}", zomboid, before, code, lines, err, problems, KNOWN_OLD)
 
-        # This version meeting a later one's files: world.txt (both copies) one format newer.
+        # This version meeting a later one's files: world.txt (both copies) one format newer than
+        # any this version writes (Store.FORMAT + 1; FORMAT_SP may be older than FORMAT).
+        newer = fmt((ROOT / STORE).read_text()) + 1
         shutil.rmtree(zomboid)
         shutil.copytree(written, zomboid)
         for path in (zomboid / "Lua/KnoxAtlas").glob("*/world*.txt"):
-            path.write_text(path.read_text().replace(f'"format":{now}', f'"format":{now + 1}'))
+            path.write_text(path.read_text().replace(f'"format":{now}', f'"format":{newer}'))
         # and a kind of row this version does not know, as a later one may add.
         for path in (zomboid / "Lua/KnoxAtlas").glob("*/places*.txt"):
             path.write_text(path.read_text().replace("#end", '{"t":"from a later version","x":1}\n#end'))
         before = snapshot(zomboid)
         code, lines, err = session(ROOT / CLIENT, zomboid, "reread")
-        judge(f"to this version (format {now}) from format {now + 1}", zomboid, before, code, lines, err, problems,
+        judge(f"to this version (format {newer - 1}) from format {newer}", zomboid, before, code, lines, err, problems,
               said=("rows not read, left where they are",))
     return 1 if problems else 0
 
