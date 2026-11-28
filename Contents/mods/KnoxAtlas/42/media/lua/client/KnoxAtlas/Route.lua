@@ -768,7 +768,7 @@ approachJob = function(input, opts, old, j, joinLength)
         leg.pts, leg.roads, leg.edges, leg.length, leg.endGap = pts, roads, edges, length, found.endGap
         -- What was worked out for the whole of it is no longer one cost; the parts kept are
         -- not repriced here.
-        leg.cost, leg.cum, leg.thin, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
+        leg.cost, leg.cum, leg.boxes, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
         leg.undoTo, leg.prev, leg.redoTo, leg.next = nil, nil, nil, nil
         -- The stretches driven: those up to the join as they were, then the new ones.
         if old.driven and found.driven then
@@ -873,7 +873,7 @@ entryJob = function(input, opts, old, span)
         if span.k == 1 then leg.startGap = found.startGap end
         -- Only the parts that are kept are as they were, so what was worked out for the whole of
         -- it is no longer one cost.
-        leg.cost, leg.cum, leg.thin, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
+        leg.cost, leg.cum, leg.boxes, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil
         leg.undoTo, leg.prev, leg.redoTo, leg.next = nil, nil, nil, nil
         leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
         out.leg = leg
@@ -1872,65 +1872,83 @@ end
 
 function Route.export() return copy(Route.plan) end
 
--- The line of the legs still to go, for asking how far a place is from the route; every
--- corner is kept (thinning by distance cuts corners). Rebuilt when the legs change.
-local corridor = { version = nil, pts = {} }
--- One leg's line thinned so no kept line is more than 10 tiles from it (Douglas-Peucker,
--- with a stack rather than recursion). Kept with the leg: a leg is never changed, only
--- replaced, so each is thinned once.
-local function thin(l)
-    if l.thin then return l.thin end
-    local raw = l.pts
-    local n = #raw / 2
-    if n < 3 then l.thin = raw return raw end
-    local keep = { [1] = true, [n] = true }
-    local stack = { 1, n }
-    while #stack > 0 do
-        local b = table.remove(stack)
-        local a = table.remove(stack)
-        local far, at = 0, nil
-        for i = a + 1, b - 1 do
-            local d = Util.project(raw[i * 2 - 1], raw[i * 2], raw[a * 2 - 1], raw[a * 2], raw[b * 2 - 1], raw[b * 2])
-            if d > far then far, at = d, i end
+-- How far a place is from the route: each leg's own line, in chunks of CHUNK segments with the
+-- bounding box of each, made once for a leg (a leg is never changed, only replaced, and the two
+-- that are change it and drop its boxes), so a distance skips the chunks that cannot be nearer
+-- than the best found and the cost does not grow with every point of a long route.
+local CHUNK = 16
+-- Flat, five numbers a chunk: its first segment, min x, min y, max x, max y.
+local function boxesOf(l)
+    if l.boxes then return l.boxes end
+    local pts, boxes = l.pts, {}
+    local segments = #pts / 2 - 1
+    for first = 1, segments, CHUNK do
+        local o = first * 2
+        local x0, y0, x1, y1 = pts[o - 1], pts[o], pts[o - 1], pts[o]
+        for k = first, math.min(first + CHUNK - 1, segments) do
+            local q = (k + 1) * 2
+            local x, y = pts[q - 1], pts[q]
+            if x < x0 then x0 = x elseif x > x1 then x1 = x end
+            if y < y0 then y0 = y elseif y > y1 then y1 = y end
         end
-        if at and far > Route.ALONG_TOLERANCE then
-            keep[at] = true
-            stack[#stack + 1], stack[#stack + 2] = a, at
-            stack[#stack + 1], stack[#stack + 2] = at, b
-        end
+        local n = #boxes
+        boxes[n + 1], boxes[n + 2], boxes[n + 3], boxes[n + 4], boxes[n + 5] = first, x0, y0, x1, y1
     end
-    local pts = {}
-    for i = 1, n do if keep[i] then pts[#pts + 1], pts[#pts + 2] = raw[i * 2 - 1], raw[i * 2] end end
-    l.thin = pts
-    return pts
+    l.boxes = boxes
+    return boxes
 end
 
-local function corridorPts()
-    -- Rebuilt when a leg is replaced; each leg's thinned line is reused.
-    local stamp = tostring(Route.version) .. ":" .. tostring(Route.legSerial) .. ":" .. #Route.legs
-    if corridor.version == stamp then return corridor.pts end
-    local pts = {}
-    for _, l in ipairs(Route.legs) do
-        for _, v in ipairs(thin(l)) do pts[#pts + 1] = v end
-    end
-    corridor.version, corridor.pts = stamp, pts
-    return pts
-end
-
+-- Kept for callers: the distance is to the legs' own line now, not one thinned to this.
 Route.ALONG_TOLERANCE = 10
 
--- How far a point is from the route still to go (to within 10 tiles), or nil when there is none.
+-- How far a point is from the route still to go, or nil when there is none. Also the work it
+-- took (chunks looked at and segments measured), for a caller that budgets it.
 function Route.along(x, y)
-    if not Route.exists() or #Route.legs == 0 then return nil end
-    local pts = corridorPts()
-    if #pts < 4 then return pts[1] and Util.dist(x, y, pts[1], pts[2]) or nil end
-    local best = nil
-    for i = 1, #pts / 2 - 1 do
-        local o = i * 2
-        local d = Util.project(x, y, pts[o - 1], pts[o], pts[o + 1], pts[o + 2])
-        if not best or d < best then best = d end
+    if not Route.exists() or #Route.legs == 0 then return nil, 1 end
+    local best, work = nil, 0
+    local function boxDist(boxes, b)
+        local dx = math.max(boxes[b + 2] - x, 0, x - boxes[b + 4])
+        local dy = math.max(boxes[b + 3] - y, 0, y - boxes[b + 5])
+        return math.sqrt(dx * dx + dy * dy)
     end
-    return best
+    local function measure(pts, first)
+        local last = math.min(first + CHUNK - 1, #pts / 2 - 1)
+        for i = first, last do
+            local o = i * 2
+            local d = Util.project(x, y, pts[o - 1], pts[o], pts[o + 1], pts[o + 2])
+            if not best or d < best then best = d end
+        end
+        work = work + last - first + 1
+    end
+    -- The chunk whose box is nearest first (a leg of one point is that point), then every other
+    -- chunk whose box is nearer than the best found.
+    local nearLeg, nearB, nearD = nil, nil, nil
+    for _, l in ipairs(Route.legs) do
+        local pts = l.pts
+        if #pts >= 4 then
+            local boxes = boxesOf(l)
+            for b = 0, #boxes - 5, 5 do
+                local d = boxDist(boxes, b)
+                if not nearD or d < nearD then nearLeg, nearB, nearD = l, b, d end
+            end
+            work = work + #boxes / 5
+        elseif #pts >= 2 then
+            local d = Util.dist(x, y, pts[1], pts[2])
+            if not best or d < best then best = d end
+        end
+    end
+    if nearLeg then measure(nearLeg.pts, nearLeg.boxes[nearB + 1]) end
+    if best == nil then return nil, work + 1 end
+    for _, l in ipairs(Route.legs) do
+        local boxes = #l.pts >= 4 and l.boxes or nil
+        if boxes then
+            for b = 0, #boxes - 5, 5 do
+                if not (l == nearLeg and b == nearB) and boxDist(boxes, b) < best then measure(l.pts, boxes[b + 1]) end
+            end
+            work = work + #boxes / 5
+        end
+    end
+    return best, work
 end
 
 -- The two estimates of the time left (PRD 8): the expected time, at the pace learned from

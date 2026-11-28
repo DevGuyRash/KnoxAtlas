@@ -228,6 +228,18 @@ function Memory.lift(token, parts)
     return true
 end
 
+-- Two carried pieces trade what they carry: the game put down `placed` where `lifted` was taken
+-- up (a rotation picks a piece up and puts down the first like it in the inventory).
+function Memory.swapCarried(lifted, placed)
+    if lifted == nil or placed == nil or lifted == placed then return end
+    local a, b = Memory.carried[lifted], Memory.carried[placed]
+    Memory.carried[lifted], Memory.carried[placed] = b, a
+    for i, t in ipairs(Memory.carriedOrder) do
+        if t == lifted and b == nil then Memory.carriedOrder[i] = placed
+        elseif t == placed and a == nil then Memory.carriedOrder[i] = lifted end
+    end
+end
+
 -- A piece put down. `seens` is what is now seen in each of its containers, in its order (the table
 -- Memory.observe takes); they are the containers of a player, whatever they held. Where `token` is a
 -- piece lifted before and its containers pair up with the ones lifted (the same number of each type,

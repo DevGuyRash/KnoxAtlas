@@ -114,16 +114,19 @@ fill = function(menu, actions, ctx, report, prefix)
                     sub:addOption(Theme.t("working"), nil, nil)
                     waiting = waiting + 1
                     local key = "menu" .. tostring(waiting)
-                    local started, began = false, nil
+                    local started, filled, began = false, false, nil
                     option.onHighlightParams = {}
                     local function highlighted(_, _, on)
-                        if not on or started then return end
+                        -- Started and no longer under way, unfilled: its job was cancelled (the
+                        -- index being read again), so pointing at it again asks again.
+                        if not on or filled or (started and Work.busy(key)) then return end
                         started = true
                         began = getTimestampMs()
                         local step, out = action.job(ctx)
                         Work.now(key, step, function()
                             -- The menu may be closed by now and its parts in use elsewhere.
                             if option.onHighlight ~= highlighted or not Util.indexOf(menu.options, option) or menu:getSubMenu(option.subOption) ~= sub then return end
+                            filled = true
                             local inner = { offered = {}, hidden = {} }
                             sub:clear()
                             if fill(sub, action.children(ctx, out), ctx, inner, path .. "/") == 0 then sub:addOption(Theme.t("noneKnown"), nil, nil).notAvailable = true end

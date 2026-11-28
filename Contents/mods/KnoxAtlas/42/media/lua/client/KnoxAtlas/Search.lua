@@ -185,10 +185,12 @@ end
 -- What a step of the search may spend on work whose cost differs from one match to the
 -- next, in units, so a step costs the same for any index (a one-letter search matches most of
 -- it). A unit is about a Lua call: one record judged, one point of a street asked about
--- (a call into the game), one distance from the route (a walk along its line), and one region
--- (the game's zones at a point). A step does at least one thing, then stops once it is spent.
+-- (a call into the game), one region (the game's zones at a point), and a distance from the
+-- route: `along` and a unit for every `alongWork` of the work env.along says it took (pieces of
+-- the route's line looked at), so a long route costs what it costs. A step does at least one
+-- thing, then stops once it is spent.
 Search.STEP_UNITS = 40
-Search.COST = { record = 1, probe = 2, region = 6, along = 4 }
+Search.COST = { record = 1, probe = 2, region = 6, along = 1, alongWork = 16 }
 local STEP_UNITS, COST = Search.STEP_UNITS, Search.COST
 
 -- A record's distance from the route (along) and the band of it (detour), where the record
@@ -203,8 +205,9 @@ local function withRoute(record, env, charge, at)
             local px, py = at()
             if not px then return nil end
             asked = true
-            charge(COST.along)
-            value = env.along(px, py) or false
+            local d, work = env.along(px, py)
+            charge(COST.along + math.floor((work or 0) / COST.alongWork))
+            value = d or false
         end
         return value
     end

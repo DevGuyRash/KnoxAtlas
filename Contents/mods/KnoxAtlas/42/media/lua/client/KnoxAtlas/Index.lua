@@ -10,7 +10,9 @@ local Work = require "KnoxAtlas/Work"
 local Log = require "KnoxAtlas/Log"
 local Index = { ready = false, epoch = 0, seen = {}, building = {}, failed = {}, starters = {}, stale = {}, fresh = {}, rebuilt = {} }
 
-Index.KEYS = { "game", "mods", "map", "loot" }
+-- `lootScale` is the game's loot multiplier now, which diminishing loot lowers as the days pass
+-- (SandboxOptions.getCurrentLootMultiplier); `loot` is the options themselves.
+Index.KEYS = { "game", "mods", "map", "loot", "lootScale" }
 
 -- In the order they are built. `needs` are the fingerprints a partition is read from; `after` the
 -- partitions it is made from (rebuilt with them); `jobs` the Work keys it runs under.
@@ -20,7 +22,7 @@ Index.PARTS = {
     { name = "models", needs = { "game", "mods" }, jobs = { "models" } },
     { name = "buildings", needs = { "game", "mods", "map" }, jobs = { "buildings" } },
     { name = "basements", needs = {}, after = { "buildings" }, jobs = { "basements" } },
-    { name = "loot", needs = { "game", "mods", "loot" }, jobs = { "loot" } },
+    { name = "loot", needs = { "game", "mods", "loot", "lootScale" }, jobs = { "loot" } },
     { name = "roads", needs = { "game", "mods", "map" }, jobs = { "streets", "roads" } },
 }
 
@@ -40,6 +42,20 @@ local function partOf(name)
     return nil
 end
 
+-- Adds to `set` (names) every partition made from one in it, and so on.
+local function withDependents(set)
+    local grew = true
+    while grew do
+        grew = false
+        for _, p in ipairs(Index.PARTS) do
+            for _, from in ipairs(p.after or {}) do
+                if set[from] and not set[p.name] then set[p.name], grew = true, true end
+            end
+        end
+    end
+    return set
+end
+
 -- The partitions to build again when these fingerprints changed, in build order: those that read
 -- one, and those made from them, and so on.
 function Index.affected(keys)
@@ -51,15 +67,7 @@ function Index.affected(keys)
             end
         end
     end
-    local grew = true
-    while grew do
-        grew = false
-        for _, p in ipairs(Index.PARTS) do
-            for _, from in ipairs(p.after or {}) do
-                if set[from] and not set[p.name] then set[p.name], grew = true, true end
-            end
-        end
-    end
+    withDependents(set)
     local out = {}
     for _, p in ipairs(Index.PARTS) do if set[p.name] then out[#out + 1] = p.name end end
     return out
@@ -100,12 +108,13 @@ end
 -- registered: starters[name](done, failed) queues the partition's jobs and calls done() after the
 -- last (failed() if one fails). The index is not ready until every partition being built is done.
 function Index.rebuild(names, why)
-    if #names == 0 then return end
+    if #names == 0 and not anyOf(Index.failed) then return end
     Index.epoch = Index.epoch + 1
-    -- A partition that failed earlier is tried again with them.
+    -- A partition that failed earlier is tried again with them, and so is what is made from it.
     local set = {}
     for _, name in ipairs(names) do set[name] = true end
     for name in pairs(Index.failed) do set[name] = true end
+    withDependents(set)
     names = {}
     for _, p in ipairs(Index.PARTS) do
         if set[p.name] then
@@ -114,11 +123,16 @@ function Index.rebuild(names, why)
             Index.building[p.name], Index.failed[p.name], Index.rebuilt[p.name] = Index.epoch, nil, true
         end
     end
-    for _, key in ipairs(Index.CONSUMERS) do Work.cancel(key) end
+    -- Which of them were under way, so those hooked to Index.stale can say what stopped.
+    local interrupted = {}
+    for _, key in ipairs(Index.CONSUMERS) do
+        if Work.busy(key) then interrupted[#interrupted + 1] = key end
+        Work.cancel(key)
+    end
     Work.cancelLike(Index.CONSUMER_PREFIX)
     Index.ready = false
-    Log.info("index", { what = "building", partitions = names, why = why, epoch = Index.epoch })
-    fire(Index.stale, names, Index.epoch)
+    Log.info("index", { what = "building", partitions = names, why = why, epoch = Index.epoch, interrupted = interrupted })
+    fire(Index.stale, names, Index.epoch, interrupted)
     for _, p in ipairs(Index.PARTS) do
         if set[p.name] then
             local epoch, name = Index.epoch, p.name
@@ -127,23 +141,71 @@ function Index.rebuild(names, why)
     end
 end
 
+-- Once nothing is being built: the hooks are told what was built and what failed. The index is
+-- ready only with nothing failed; what the rest of the mod can do meanwhile is the hooks' to say
+-- (a failed partition keeps its old data, whole but out of date, or none on the first load).
+local function settle(epoch)
+    if anyOf(Index.building) then return end
+    local names, failed = {}, {}
+    for _, p in ipairs(Index.PARTS) do
+        if Index.failed[p.name] then failed[#failed + 1] = p.name
+        elseif Index.rebuilt[p.name] then names[#names + 1] = p.name end
+    end
+    Index.rebuilt = {}
+    Index.ready = #failed == 0
+    if Index.ready then Index.retries, Index.retryAt = 0, nil end
+    fire(Index.fresh, names, epoch, failed)
+end
+
 function Index.finished(name, epoch)
     if Index.building[name] ~= epoch then return end
     Index.building[name] = nil
-    if anyOf(Index.building) or anyOf(Index.failed) then return end
-    Index.ready = true
-    local names = {}
-    for _, p in ipairs(Index.PARTS) do if Index.rebuilt[p.name] then names[#names + 1] = p.name end end
-    Index.rebuilt = {}
-    fire(Index.fresh, names, Index.epoch)
+    settle(epoch)
 end
 
 -- A partition's build failed: its old data is whole but out of date and the new is not there, so
 -- the index stays not ready (unknown is not safe) until a change of its fingerprint builds it again.
-function Index.fail(name, epoch)
-    if Index.building[name] ~= epoch then return end
+-- What is made from it is not built from the old data either: it is stopped and fails with it,
+-- to be built again together.
+local function failWith(name, epoch)
     Index.building[name], Index.failed[name] = nil, true
     Log.error("index", { what = "partition not built", partition = name, epoch = epoch })
+    for _, p in ipairs(Index.PARTS) do
+        for _, from in ipairs(p.after or {}) do
+            if from == name and Index.building[p.name] == epoch then
+                for _, job in ipairs(p.jobs) do Work.cancel(job) end
+                failWith(p.name, epoch)
+            end
+        end
+    end
+end
+function Index.fail(name, epoch)
+    if Index.building[name] ~= epoch then return end
+    failWith(name, epoch)
+    settle(epoch)
+end
+
+-- A failed partition is tried again by itself, not only when a fingerprint changes: an error may
+-- pass. First after RETRY_MS, then twice as long each time, at most RETRY_MOST apart. `now` in ms.
+-- Returns true when it started a retry.
+Index.RETRY_MS, Index.RETRY_MOST, Index.retries = 10000, 300000, 0
+function Index.retryDue(now)
+    if not anyOf(Index.failed) or anyOf(Index.building) then return false end
+    if not Index.retryAt then
+        Index.retryAt = now + math.min(Index.RETRY_MOST, Index.RETRY_MS * 2 ^ (Index.retries or 0))
+        return false
+    end
+    if now < Index.retryAt then return false end
+    Index.retries, Index.retryAt = (Index.retries or 0) + 1, nil
+    Index.rebuild({}, "retry")
+    return true
+end
+
+-- The names of the partitions that failed, in build order.
+function Index.failedNames()
+    local out = {}
+    for _, p in ipairs(Index.PARTS) do if Index.failed[p.name] then out[#out + 1] = p.name end end
+    return out
 end
 
 -- Builds again what the fingerprints say changed. Returns the keys that changed and the

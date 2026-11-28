@@ -174,15 +174,17 @@ local function streetReader(raw)
 end
 
 -- The sandbox options the loot index is read under (every loot option 42.22.2's SandboxOptions has
--- that ItemPickerJava.InitSandboxLootSettings or the loot multiplier reads, found with javap), and
--- the multiplier itself. An option this build lacks reads "?": unknown, not zero. Whether the engine
+-- that ItemPickerJava.InitSandboxLootSettings or the loot multiplier reads, found with javap). The
+-- multiplier itself is apart (Game.lootScale): diminishing loot lowers it as whole days pass, with no
+-- option changed. An option this build lacks reads "?": unknown, not zero. Whether the engine
 -- itself takes up a changed option mid-session was not established (InitSandboxLootSettings is
 -- called by IsoWorld when the world starts, and nothing else was found calling it), so a rebuild
 -- may find the same modifiers; it never finds fewer than the options say.
 local LOOT_OPTIONS = { "FoodLootNew", "LiteratureLootNew", "SkillBookLoot", "RecipeResourceLoot", "MedicalLootNew", "SurvivalGearsLootNew", "CannedFoodLootNew",
     "WeaponLootNew", "RangedWeaponLootNew", "AmmoLootNew", "MechanicsLootNew", "OtherLootNew", "ClothingLootNew", "ContainerLootNew", "KeyLootNew", "MediaLootNew",
     "MementoLootNew", "CookwareLootNew", "MaterialLootNew", "FarmingLootNew", "ToolLootNew", "RollsMultiplier", "LootItemRemovalList", "ZombiePopLootEffect",
-    "InsaneLootFactor", "ExtremeLootFactor", "RareLootFactor", "NormalLootFactor", "CommonLootFactor", "AbundantLootFactor" }
+    "InsaneLootFactor", "ExtremeLootFactor", "RareLootFactor", "NormalLootFactor", "CommonLootFactor", "AbundantLootFactor",
+    "MaximumDiminishedLoot", "DaysUntilMaximumDiminishedLoot" }
 function Game.lootFingerprint()
     local options = getSandboxOptions()
     local parts = {}
@@ -191,8 +193,18 @@ function Game.lootFingerprint()
         local v = o and o:getValue()
         parts[#parts + 1] = name .. "=" .. (v == nil and "?" or tostring(v))
     end
-    parts[#parts + 1] = "multiplier=" .. tostring(options:getCurrentLootMultiplier())
     return table.concat(parts, ";")
+end
+
+-- The loot multiplier now (42.22.2: 1 - MaximumDiminishedLoot * min(days, DaysUntil...) / DaysUntil...
+-- / 100, the days counted whole), to the nearest 0.05: diminishing loot moves it a little most
+-- days, and the loot tables are read again only for a step of 0.05, not each day. So the chances
+-- the tables give can be up to 0.025 of a multiplier off the game's.
+Game.LOOT_SCALE_STEP = 0.05
+function Game.lootScale()
+    local m = getSandboxOptions():getCurrentLootMultiplier()
+    if m == nil then return nil end
+    return string.format("%.2f", math.floor(m / Game.LOOT_SCALE_STEP + 0.5) * Game.LOOT_SCALE_STEP)
 end
 
 -- What each partition of the index is built from (Index.PARTS says which reads which). The loot
@@ -200,7 +212,7 @@ end
 -- without a restart as far as is known, so they are read on load and now and then, not every check.
 -- (Game.manifest is defined further down; this runs long after the file is loaded.)
 function Game.fingerprints(full)
-    local f = { loot = Game.lootFingerprint() }
+    local f = { loot = Game.lootFingerprint(), lootScale = Game.lootScale() }
     if full then
         local m = Game.manifest()
         f.game, f.mods, f.map = m.game, m.mods .. "|" .. m.layout, tostring(getWorld():getMap())
@@ -280,17 +292,30 @@ end
 -- What the index being ready means for the rest of the mod. A search, the selection, a route and
 -- a menu being filled are cancelled by Index.rebuild before the data under them is replaced; the
 -- ones that can ask again do so when it is ready.
-Index.stale[#Index.stale + 1] = function(names)
+Index.stale[#Index.stale + 1] = function(names, epoch, interrupted)
     Game.ready = false
+    -- What the player asked for and was stopped is said, not dropped: a before and after being
+    -- worked out, and picking all that match. A route being worked out is asked again when ready.
+    for _, key in ipairs(interrupted or {}) do
+        if key == "routePreview" then Game.tell("previewStopped")
+        elseif key == "pickAll" then Game.tell("pickAllStopped") end
+    end
     if Game.onIndexStale then Game.onIndexStale(names) end
 end
-Index.fresh[#Index.fresh + 1] = function(names)
-    Game.ready = true
+-- A partition that failed is said in searches (Index.failedNames) and tried again by itself
+-- (Game.checkIndex); without roads the mod is not ready (routes and the map read them), otherwise
+-- what was built is used.
+Index.fresh[#Index.fresh + 1] = function(names, epoch, failed)
+    local roadsFailed = false
+    for _, n in ipairs(failed or {}) do if n == "roads" then roadsFailed = true end end
+    Game.ready = not roadsFailed
+    if failed and #failed > 0 then Log.warn("index", { what = "ready without", failed = failed, ready = Game.ready }) end
     local roads = false
     for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
     Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, models = #Models.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
         roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
-    if roads and Route.exists() then Route.calculate("index ready") end
+    -- Route.busy still set: a route was being worked out when the rebuild cancelled it.
+    if (roads or Route.busy) and Route.exists() then Route.calculate("index ready") end
     if Game.onIndexFresh then Game.onIndexFresh(names) end
 end
 
@@ -311,7 +336,10 @@ function Game.checkIndex(why, full)
     local changed, names = Index.check(Game.fingerprints(full), why)
     if #changed > 0 then
         Log.warn("index", { what = "fingerprint changed", changed = changed, partitions = names, why = why })
-        Game.tell("indexRebuilding")
+        -- Only the multiplier moved: the days passed, nothing was changed.
+        if #changed == 1 and changed[1] == "lootScale" then Game.tell("lootThinning") else Game.tell("indexRebuilding") end
+    elseif getTimestampMs and Index.retryDue(getTimestampMs()) then
+        Log.warn("index", { what = "trying again", partitions = Index.failedNames(), retries = Index.retries })
     end
     return changed
 end

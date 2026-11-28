@@ -561,6 +561,9 @@ function SearchBox:show(text, job, began)
     if job.packsBusy then rows[#rows + 1] = { title = t("sourcesBusy"), icon = "map_book" } end
     if job.recipesMissing then rows[#rows + 1] = { title = t("recipesMissing") } end
     if job.modelsMissing then rows[#rows + 1] = { title = t("modelsMissing") } end
+    -- A part of the index that could not be read is not "nothing there".
+    local failedParts = require("KnoxAtlas/Index").failedNames()
+    if #failedParts > 0 then rows[#rows + 1] = { title = t("indexMissing", table.concat(failedParts, ", ")) } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()

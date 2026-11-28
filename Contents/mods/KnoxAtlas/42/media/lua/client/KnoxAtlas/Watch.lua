@@ -307,6 +307,10 @@ end
 -- action completes: in single player on this machine; on a server, not here, and there the old record is set gone
 -- by the removal and the new place starts fresh. Pieces made one item for the whole piece and cut into several
 -- (isForceSingleItem) are not followed either: the item put down is not the one made of each part.
+-- Rotating a one-tile piece picks it up and puts down the first like it in the inventory
+-- (ISMoveableSpriteProps:rotateMoveable, placeMoveable): when that is another piece carried, the two
+-- trade what they carry, so the piece on the square keeps its own history.
+Watch.rotating = {}
 function Watch.installMoves()
     if Watch.moveHooked or not ISMoveableSpriteProps then return end
     local pick, place = ISMoveableSpriteProps.pickUpMoveableInternal, ISMoveableSpriteProps.placeMoveableInternal
@@ -318,12 +322,30 @@ function Watch.installMoves()
         -- A child sprite (a mirror, a poster) leaves its object where it is.
         Log.guard("move:before", function() if mine(character) and sprInstance == nil then parts = partsOf(object) end end)
         local item = pick(self, character, square, object, sprInstance, spriteName, createItem, rotating)
-        if parts and item then Log.guard("move:lift", Watch.lifted, item, parts) end
+        if not rotating then Watch.rotating = {} end
+        if parts and item then
+            Log.guard("move:lift", Watch.lifted, item, parts)
+            if rotating then Watch.rotating[#Watch.rotating + 1] = item end
+        end
         return item
     end
     ISMoveableSpriteProps.placeMoveableInternal = function(self, character, square, item, spriteName)
         local object = place(self, character, square, item, spriteName)
-        if object and mine(character) then Log.guard("move:lower", Watch.lowered, item, object) end
+        if object and mine(character) then
+            Log.guard("move:rotated", function()
+                local lifted, found = Watch.rotating, false
+                for i, it in ipairs(lifted) do
+                    if it == item then table.remove(lifted, i) found = true break end
+                end
+                -- One piece lifted to rotate, and another like it put down: they trade.
+                if not found and #lifted == 1 then
+                    Log.info("move", { what = "rotated onto another piece carried", swapped = true })
+                    Memory.swapCarried(lifted[1], item)
+                    Watch.rotating = {}
+                end
+            end)
+            Log.guard("move:lower", Watch.lowered, item, object)
+        end
         return object
     end
 end
