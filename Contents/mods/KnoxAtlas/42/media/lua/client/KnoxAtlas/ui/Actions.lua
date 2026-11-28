@@ -181,7 +181,7 @@ local function nearestChildren(_, answers)
             label = found and (t("cat_" .. category.id) .. "  -  " .. Game.distance(answer.distance)) or t("cat_" .. category.id),
             when = function() return found ~= nil, "none discovered" end,
             run = function()
-                Select.rooms(t("cat_" .. category.id), category.rooms, category.icon)
+                Select.rooms(t("cat_" .. category.id), category.rooms, category.icon, nil, nil, nil)
                 if Actions.centerOn then Actions.centerOn(found.cx, found.cy) end
                 return World.title(found)
             end }

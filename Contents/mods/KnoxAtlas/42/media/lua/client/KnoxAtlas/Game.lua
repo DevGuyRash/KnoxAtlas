@@ -449,6 +449,20 @@ function Game.sight(player)
     if gained > 0 then Log.debug("sighting", { zombies = #points / 2, areas = Sightings.count, new = Sightings.count - before, x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
 end
 
+-- The ways into buildings near the player (Access), looked at again when the player has moved
+-- AGAIN_TILES since the last look began, or AGAIN_MS have passed (a door opened, a window
+-- broken: no event gives these cheaply, IsoDoor.ToggleDoorActual fires only OnContainerUpdate
+-- with nothing to say which). One look at a time, in steps (Watch.waysJob).
+Game.AGAIN_TILES, Game.AGAIN_MS = 6, 10000
+local lastLook = nil
+function Game.lookAtWays(player, now)
+    if not Options.get("remember") or not World.ready or Work.busy("access") or player:isDead() then return end
+    local x, y = player:getX(), player:getY()
+    if lastLook and Util.dist(x, y, lastLook.x, lastLook.y) < Game.AGAIN_TILES and now - lastLook.at < Game.AGAIN_MS then return end
+    lastLook = { x = x, y = y, at = now }
+    Work.add("access", Watch.waysJob(player), nil, function() Log.warn("access", { what = "look at ways in failed", x = math.floor(x), y = math.floor(y) }) end)
+end
+
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
 -- Data kept with the world by modules of their own, each read and written the same way:
@@ -469,6 +483,7 @@ Game.KEPT = {
     { name = "drafts", module = Route.Drafts },
     { name = "sightings", module = Sightings,
         after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end },
+    { name = "access", module = require "KnoxAtlas/Access" },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -837,7 +852,7 @@ function Game.startOver()
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
     -- Nothing begun in the old history may end in the new one.
     stopDrafts()
-    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave" }) do Work.cancel(key) end
+    for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave", "access" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
     Watch.reset()
@@ -922,6 +937,7 @@ function Game.tick()
         slow = now
         if not isGamePaused() and World.ready then
             Log.guard("position", Watch.position, player)
+            Log.guard("access", Game.lookAtWays, player, now)
             Log.guard("vehicles", Vehicles.tick, player, now)
         end
         if Trip.view then

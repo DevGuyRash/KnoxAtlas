@@ -1634,6 +1634,109 @@ test("a part is chosen from one point to another, in the order they were given, 
     Route.clear() Route.resetUndo()
 end)
 
+-- Ways in (Access) ---------------------------------------------------------------------
+-- Expected values from the request (only what is seen by looking: open, broken, gone, closed,
+-- barricaded; unknown is not "closed"; every way seen, with how many) and the stated encoding
+-- (times kept in tenths of an hour, rounded down).
+local Access = require "KnoxAtlas/Access"
+test("access: what each way in was last seen as, and what the building's value rests on", function()
+    Access.reset()
+    local id = "100,200,110,210"
+    -- A door seen closed on the north edge of (103, 200) and a window barricaded on the west of
+    -- (100, 205), at hour 5.
+    eq((Access.see(id, { { x = 103, y = 200, z = 0, edge = "N", code = "C" }, { x = 100, y = 205, z = 0, edge = "W", code = "b" } }, 5)), 2)
+    local s = Access.summary(id)
+    eq(s.value, "closed") eq(s.n, 2) eq(s.shut, 2) eq(s.open, 0) eq(s.codes.C, 1) eq(s.codes.b, 1) near(s.since, 5)
+    -- The door again at 7.25 (kept as 7.2): the same way, not a third; "closed" still rests on the
+    -- window's look at 5, the earliest of them.
+    eq((Access.see(id, { { x = 103, y = 200, z = 0, edge = "N", code = "C" } }, 7.25)), 0, "no state changed")
+    s = Access.summary(id)
+    eq(s.n, 2) near(s.since, 5) near(s.newest, 7.2) near(s.oldest, 5)
+    -- The window broken at 9 (its barricade gone): open, resting on that look.
+    eq((Access.see(id, { { x = 100, y = 205, z = 0, edge = "W", code = "s" } }, 9)), 1)
+    s = Access.summary(id)
+    eq(s.value, "open") eq(s.open, 1) eq(s.shut, 1) near(s.since, 9)
+    -- A door whose square is across the west wall, outside the box.
+    Access.see(id, { { x = 99, y = 201, z = 0, edge = "W", code = "O" } }, 9)
+    local ways = Access.ways(id)
+    eq(ways[1].x, 103) eq(ways[1].y, 200) eq(ways[1].edge, "N") eq(ways[2].x, 100) eq(ways[2].y, 205) eq(ways[2].code, "s") eq(ways[3].x, 99) eq(ways[3].y, 201)
+    -- Nothing seen: not known, never "closed".
+    eq(Access.summary("1,2,3,4"), nil) eq(Access.value("1,2,3,4"), nil)
+    -- What is not a way in as coded is not taken, lock states included: they are never kept.
+    eq((Access.see(id, { { x = 1, y = 1, z = 0, edge = "N", code = "Q" }, { x = 1, y = 1, z = 0, edge = "E", code = "O" }, { x = 1, y = 1, z = 0, edge = "N", code = "OC" },
+        { x = 2, y = 1, z = 0, edge = "N", code = "L" }, { x = 3, y = 1, z = 0, edge = "N", code = "K" }, { x = 4, y = 1, z = 0, edge = "W", code = "l" } }, 10)), 0)
+    eq(Access.summary(id).n, 3)
+    eq((Access.see("2,2,4,4", { { x = 1, y = 1, z = 0, edge = "N", code = "Q" } }, 10)), 0) eq(Access.summary("2,2,4,4"), nil, "and no empty building is kept")
+    Access.reset()
+end)
+test("access: limits, and what is let go", function()
+    Access.reset()
+    local ways, most = Access.WAYS, Access.MOST
+    Access.WAYS = 3
+    local id = "0,0,10,10"
+    local function way(x, code) return { x = x, y = 0, z = 0, edge = "N", code = code } end
+    Access.see(id, { way(1, "C"), way(2, "C"), way(3, "B") }, 1)
+    Access.see(id, { way(4, "c") }, 2)
+    local s = Access.summary(id)
+    eq(s.n, 3, "a fourth shut one is not kept") eq(s.more, true, "and the building says more were seen")
+    eq(s.value, nil, "so every way seen cannot be said to have been closed") eq(Access.value(id), nil)
+    Access.see(id, { way(5, "o") }, 3)
+    s = Access.summary(id)
+    eq(s.n, 3) eq(s.value, "open", "an open one is never lost to the limit") eq(s.codes.o, 1)
+    local xs = {}
+    for _, w in ipairs(Access.ways(id)) do xs[#xs + 1] = w.x end
+    eq(table.concat(xs, ","), "5,2,3", "in place of the shut one seen first (x 1, the first of those seen at hour 1)")
+    -- Three open ways and a fourth left out; later the three kept seen closed. The one left out
+    -- was last seen open, so this is not "closed" (GPT's review).
+    Access.reset()
+    Access.see(id, { way(1, "O"), way(2, "X"), way(3, "o") }, 1)
+    Access.see(id, { way(4, "g") }, 1)
+    Access.see(id, { way(1, "C"), way(2, "C"), way(3, "c") }, 2)
+    eq(Access.summary(id).shut, 3) eq(Access.value(id), nil)
+    Access.WAYS = ways
+    Access.reset()
+    Access.MOST = 2
+    Access.see("0,0,1,1", { way(0, "C") }, 1) Access.see("10,0,11,1", { way(10, "C") }, 2)
+    local _, let = Access.see("20,0,21,1", { way(20, "C") }, 3)
+    eq(let, "0,0,1,1", "the building seen longest ago") eq(Access.count, 2) eq(Access.value("0,0,1,1"), nil)
+    -- Seen again, a building is the newest: the other one goes next.
+    Access.see("10,0,11,1", { way(10, "O") }, 4)
+    _, let = Access.see("30,0,31,1", { way(30, "C") }, 5)
+    eq(let, "20,0,21,1")
+    Access.MOST = most
+    Access.reset()
+end)
+test("access: kept with the world whole, and a damaged row is not taken", function()
+    Access.reset()
+    Access.see("0,0,10,10", { { x = 5, y = 10, z = 0, edge = "N", code = "O" } }, 4)
+    Access.see("1000,0,1010,10:b-1", { { x = 1005, y = 10, z = -1, edge = "W", code = "b" } }, 6.5)
+    local rows = Access.rows()
+    eq(#rows, 2) eq(rows[1].id, "0,0,10,10", "the one seen first, first")
+    eq(Access.dirty, true)
+    Access.load(rows)
+    eq(Access.dirty, false) eq(Access.count, 2) eq(Access.value("0,0,10,10"), "open") eq(Access.value("1000,0,1010,10:b-1"), "closed")
+    near(Access.summary("1000,0,1010,10:b-1").since, 6.5)
+    eq(Access.ways("1000,0,1010,10:b-1")[1].z, -1)
+    for _, bad in ipairs({ { t = "b", id = "house", w = ";1,1,0NO10" }, { t = "b", id = "0,0,10,10", w = ";1,1,0NQ10" }, { t = "b", id = "0,0,10,10", w = "junk" },
+        { t = "b", id = "0,0,10,10", w = ";1,1,0NO10", more = "yes" }, { t = "c", id = "0,0,10,10", w = ";1,1,0NO10" }, { t = "b", id = "0,0,10,10", w = "" },
+        { t = "b", id = "0,0,10,10", w = ";1,1,0NO10;2,2" }, { t = "b", id = "0,0,10,10", w = ";1,1,0NK10" } }) do
+        eq(Access.accept(bad), nil, tostring(bad.id) .. " " .. tostring(bad.w))
+    end
+    eq(Access.accept({ t = "b", id = "0,0,10,10", w = ";1,1,0NO10;-1,3,1WX0", more = true }) ~= nil, true)
+    eq(Access.accept({ t = "b", id = "0,0,10,10", w = ";1,1,0NO10", at = 1.5 }), nil, "a time is whole tenths")
+    -- A row without its time has it from its ways.
+    Access.load({ { t = "b", id = "5,5,9,9", w = ";1,1,0NO10;2,1,0NC25" } })
+    eq(Access.at["5,5,9,9"], 25)
+    -- More rows than may be kept (a lower limit): those seen longest ago go.
+    local most = Access.MOST
+    Access.MOST = 1
+    Access.load(rows)
+    eq(Access.count, 1) eq(Access.value("0,0,10,10"), nil) eq(Access.value("1000,0,1010,10:b-1"), "closed")
+    Access.MOST = most
+    Access.reset()
+    eq(Access.count, 0) eq(Access.value("1000,0,1010,10:b-1"), nil)
+end)
+
 -- Zombies the player saw (NAV-05) ----------------------------------------------------------------------
 local Sightings = require "KnoxAtlas/Sightings"
 test("frames of one encounter are one observation; a later encounter replaces it; places never seen are not known", function()
@@ -5340,6 +5443,263 @@ do
         find(chip, "scopebuilding").run() eq(got, "ALL_OF(axe, saw) WITHIN building")
         find(chip, "plain").run() eq(got, "axe saw")
         find(FilterMenu.allOf(Query.parse("ALL_OF(axe, saw) WITHIN building"), apply), "scopearea").run() eq(got, "ALL_OF(axe, saw) WITHIN area:100")
+    end)
+
+    -- The access facet (QRY-02): ways into buildings as this client saw them. The buildings of
+    -- scopeIndex: 1 (0,0) kitchen + bedroom, 2 (1000,0) kitchen, 6 (2060,0) kitchen; ids are their
+    -- boxes. Expected values are worked out by hand from what each building was given below.
+    local Access = require "KnoxAtlas/Access"
+    local function seeWays()
+        Access.reset()
+        -- Building 1: its front door (north wall) seen open, at hour 4.
+        Access.see("0,0,10,10", { { x = 5, y = 10, z = 0, edge = "N", code = "O" } }, 4)
+        -- Building 2: a door closed and a window barricaded, at hour 6. Building 6: nothing seen.
+        Access.see("1000,0,1010,10", { { x = 1005, y = 10, z = 0, edge = "N", code = "C" }, { x = 1000, y = 4, z = 0, edge = "W", code = "b" } }, 6)
+    end
+
+    test("access: kinds of room are judged building by building on what was seen of their ways in", function()
+        scopeIndex()
+        seeWays()
+        local function kitchens(q, env)
+            for _, r in ipairs((Search.run(q, 0, 0, 20, env or { now = 10 }))) do if r.room == "kitchen" then return r.count, r.keep, r.accessCount end end
+            return nil
+        end
+        -- What picking the kind shows: the buildings the search's own test keeps.
+        local function picked(keep)
+            local job = World.withRoomsJob({ "kitchen" }, 0, 0, 10, function() return true end, keep)
+            while not job.step() do end
+            local xs = {}
+            for _, f in ipairs(job.list) do xs[#xs + 1] = f.building.x end
+            table.sort(xs)
+            return table.concat(xs, ",")
+        end
+        local n, keep = kitchens("kind:place kitchen access:open")
+        eq(n, 1, "building 1's door was open") eq(picked(keep), "0")
+        eq((kitchens("kind:place kitchen access:closed")), 1, "building 2: both of its ways seen shut")
+        local nn, kk = kitchens("kind:place kitchen access:?")
+        eq(nn, 1, "building 6, none of whose ways in was seen") eq(picked(kk), "2060", "and picking it shows that building")
+        eq((kitchens("kind:place kitchen access:open,closed")), 2)
+        eq((kitchens("kind:place kitchen has:access")), 2)
+        eq((kitchens("kind:place kitchen -access:open")), 1, "only building 2: the one never seen is not taken for not open")
+        -- Leaving out is judged building by building too, for regions as well (it used to drop the
+        -- NOT and then refuse the kind): kitchens at x 0 West Point, 1000 Muldraugh, 2060 none known.
+        local function zone(kind, name) return { getType = function() return kind end, getName = function() return name end } end
+        World.zonesAt = function(x) if x > 1500 then return list({ zone("TownZone", "") }) end return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        eq((kitchens("kind:place kitchen -region:westpoint")), 1, "Muldraugh's; the one in no known region is not taken for not West Point")
+        eq((kitchens("kind:place kitchen region:muldraugh,westpoint access:open")), 1, "both asked of each building: building 1")
+        eq((kitchens("kind:place kitchen region:muldraugh access:open")), nil, "no building is both")
+        -- An either whose branch has a condition on the kind (GPT's review): each building is
+        -- judged on its own part, the kind on the rest. Buildings 1 (open) and 2 (closed).
+        eq((kitchens("kind:place kitchen (access:open count>1) | access:closed")), 2)
+        -- Picking keeps region and ways in together (GPT's and Claude's reviews): building 6 seen
+        -- open and put in Muldraugh is neither West Point and open nor Muldraugh and closed.
+        World.zonesAt = function(x) return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        Access.see("2060,0,2070,10", { { x = 2065, y = 10, z = 0, edge = "N", code = "O" } }, 7)
+        local nl, kl = kitchens("kind:place kitchen (region:westpoint access:open) | (region:muldraugh access:closed)")
+        eq(nl, 2) eq(picked(kl), "0,1000")
+        -- Each building passes on a different unknown (GPT's review): 1 and 2 with no ways in seen
+        -- and a region, 6 seen open in no region known. All three, not none.
+        Access.reset()
+        Access.see("2060,0,2070,10", { { x = 2065, y = 10, z = 0, edge = "N", code = "O" } }, 7)
+        World.zonesAt = function(x) if x > 1500 then return list({ zone("TownZone", "") }) end return list({ zone("TownZone", ""), zone("Region", x < 500 and "WestPoint" or "Muldraugh") }) end
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        eq((kitchens("kind:place kitchen (access:? | region:?)")), 3)
+        seeWays()
+        World.zonesAt = nil
+        for _, b in ipairs(World.buildings) do b.region = nil end
+        -- A basement's ways in are the house's (Claude's review): building 3 (a bedroom at 40,0)
+        -- taken for a basement under building 1 counts building 1's open door.
+        local b3 = World.byId["40,0,50,10"]
+        b3.over = "0,0,10,10"
+        local _, _, bed = (function()
+            for _, r in ipairs((Search.run("kind:place bedroom", 0, 0, 20, { now = 10 }))) do if r.room == "bedroom" then return r.count, r.keep, r.accessCount end end
+        end)()
+        eq(bed.open, 2, "buildings 1 and 3") eq(bed.none, 1, "building 5")
+        b3.over = nil
+        local all, _, tally = kitchens("kind:place kitchen")
+        eq(all, 3, "with no access asked for, all three") eq(tally.open, 1) eq(tally.closed, 1) eq(tally.none, 1)
+        -- Facets over the kinds: the kitchens have both values, the bedrooms (buildings 1, 3, 5) one
+        -- open, the hardware store (building 4) none seen.
+        local _, _, _, job = Search.run("kind:place", 0, 0, 20, { now = 10 })
+        eq(job.facets.access.open, 2) eq(job.facets.access.closed, 1) eq(job.none.access, 1)
+        -- A building not discovered says nothing of its ways in.
+        eq(kitchens("kind:place kitchen access:closed", { now = 10, knownBuilding = function(b) return b.x < 500 end }), nil, "building 2 is not discovered: no kitchen known to be closed")
+        Access.reset()
+    end)
+
+    test("access: a place is judged on the building its point is in; outside every building it does not apply", function()
+        scopeIndex()
+        seeWays()
+        Places.list = { { name = "Front", x = 5, y = 5, id = 1 }, { name = "Shop", x = 1005, y = 5, id = 2 }, { name = "Far", x = 2065, y = 5, id = 3 }, { name = "Field", x = 300, y = 300, id = 4 } }
+        eq(names("kind:saved access:open"), "Front") eq(names("kind:saved access:closed"), "Shop")
+        eq(names("kind:saved access:?"), "Far", "in a building none of whose ways in was seen; the field is in no building")
+        eq(names("kind:saved has:access"), "Front,Shop")
+        eq(names("kind:saved -access:open"), "Shop", "not open: the closed one only, neither the unknown nor the one in no building")
+        local _, _, _, job = Search.run("kind:saved", 0, 0, 20, { now = 10 })
+        eq(job.facets.access.open, 1) eq(job.facets.access.closed, 1) eq(job.none.access, 1, "the one in a building with nothing seen; the field is counted in neither")
+        -- Why this result: what was seen by state, how many, and the age of what the value rests on
+        -- (the earliest of the shut ways, hour 6, at hour 10: 4 hours); locks are said not known.
+        local Why = require "KnoxAtlas/Why"
+        local function say(k, ...)
+            local a = { ... }
+            return k .. (#a > 0 and ("(" .. table.concat(a, "|") .. ")") or "")
+        end
+        local env = { say = say, ago = function(h) return "ago" .. tostring(10 - h) end, chance = function() return "" end }
+        local function linesOf(q)
+            local r = Search.run(q, 0, 0, 20, { now = 10 })[1]
+            return table.concat(Why.lines(r, env), "\n")
+        end
+        local shop = linesOf("kind:saved shop")
+        -- The building's name is World's own (not what is tested here).
+        local function title(id) return World.title(World.byId[id]) end
+        assert(string.find(shop, "why_accessClosed(" .. title("1000,0,1010,10") .. "|2|way_doorClosed(1), way_windowBarricaded(1)|ago4)", 1, true), shop)
+        local far = linesOf("kind:saved far")
+        assert(string.find(far, "why_accessNone(" .. title("2060,0,2070,10") .. ")", 1, true), far)
+        local field = linesOf("kind:saved field")
+        eq(string.find(field, "why_access", 1, true), nil, "a place in no building says nothing of ways in")
+        local kitchen = nil
+        for _, r in ipairs((Search.run("kind:place kitchen", 0, 0, 20, { now = 10 }))) do if r.room == "kitchen" then kitchen = r end end
+        local kinds = table.concat(Why.lines(kitchen, env), "\n")
+        assert(string.find(kinds, "why_accessKinds(1|1|1|ago4)", 1, true), kinds)
+        -- Nothing seen of any of them: no row of ways in.
+        local bed = nil
+        for _, r in ipairs((Search.run("kind:place toolstore", 0, 0, 20, { now = 10 }))) do if r.room == "toolstore" then bed = r end end
+        eq(string.find(table.concat(Why.lines(bed, env), "\n"), "why_access", 1, true), nil)
+        -- A building the player has not discovered is not named, and its ways in are not known (Claude's review).
+        local hidden = { now = 10, knownBuilding = function(b) return b.x < 500 end }
+        eq(names("kind:saved access:?", hidden), "Far,Shop")
+        local shopHidden = Search.run("kind:saved shop", 0, 0, 20, hidden)[1]
+        eq(string.find(table.concat(Why.lines(shopHidden, env), "\n"), "why_access", 1, true), nil)
+        -- A building found by ALL_OF says the same of its ways in.
+        local home = nil
+        for _, r in ipairs((Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 20, {}))) do if r.building.x == 0 then home = r end end
+        eq(home.access.summary.value, "open") eq(home.access.summary.codes.O, 1)
+        Places.list = {}
+        Access.reset()
+    end)
+
+    test("access: + Filter offers both values with their counts and the ones with none seen", function()
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local routeEnv, tripEnv = Route.env, Trip.env
+        local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+        Route.env, Trip.env = routeEnv, tripEnv
+        local job = { facets = { access = { open = 3, closed = 2 }, cat = {}, mod = {} }, none = { access = 7 }, labels = {} }
+        local function find(rows, id) for _, r in ipairs(rows) do if r.id == id then return r end end end
+        local got
+        local function apply(t2) got = Query.print(t2) end
+        local rows = FilterMenu.add(Query.parse("kind:place"), job, apply)
+        local access = find(rows, "access").children()
+        eq(find(access, "accessopen").label, "UI_KnoxAtlas_facet_access_open  3")
+        eq(find(access, "accessclosed").label, "UI_KnoxAtlas_facet_access_closed  2")
+        eq(find(access, "accessunknown").label, "UI_KnoxAtlas_flt_unknown_access  7", "none seen, counted apart")
+        find(access, "accessclosed").run() eq(got, "kind:place access:closed")
+        find(find(FilterMenu.add(Query.parse("kind:place access:closed"), job, apply), "access").children(), "accessopen").run()
+        eq(got, "kind:place access:closed,open", "a second value of one facet is either")
+        eq(select(2, Query.parse("access:locked")), "value", "locks are not seen by looking: no such value")
+        find(access, "accessunknown").run() eq(got, "kind:place access:?")
+        eq(select(2, Query.parse("access:ajar")), "value", "only the two values")
+        assert(Query.parse("access:open"))
+    end)
+
+    test("access: the look round the player reads doors and windows as the game's rules say, only loaded and seen squares", function()
+        scopeIndex()
+        Access.reset()
+        local Watch = require "KnoxAtlas/Watch"
+        local Work = require "KnoxAtlas/Work"
+        local saved = { getCell = getCell, getGameTime = getGameTime, getTimestampMs = getTimestampMs, instanceof = instanceof, getSpecificPlayer = getSpecificPlayer }
+        local hour = 12
+        getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+        getTimestampMs = function() return 0 end
+        instanceof = function(o, cls) return type(o) == "table" and o.classes ~= nil and o.classes[cls] == true end
+        local squares = {}
+        getCell = function() return { getGridSquare = function(_, x, y, z) return squares[x .. "," .. y .. "," .. z] end } end
+        -- Building 1 of scopeIndex, as the game hands it: a square's building has the def.
+        local house = { getDef = function() return building(0, 0, "kitchen", "bedroom") end }
+        local function square(x, y, inside, seen)
+            local s = { objects = {} }
+            s.getX, s.getY, s.getZ = function() return x end, function() return y end, function() return 0 end
+            s.getBuilding = function() return inside and house or nil end
+            s.isSeen = function() return seen end
+            s.getSpecialObjects = function() return list(s.objects) end
+            squares[x .. "," .. y .. ",0"] = s
+            return s
+        end
+        local function put(sq, o) o.getSquare = function() return sq end sq.objects[#sq.objects + 1] = o return o end
+        -- A lock is not seen by looking: asking a stand-in for one fails the test.
+        local function noLock() error("a lock was read", 2) end
+        local function door(t)
+            return { classes = { IsoObject = true, IsoDoor = true }, isNorth = function() return t.north == true end, isOpen = function() return t.open == true end,
+                isLockedByKey = noLock, isLocked = noLock, hasModData = noLock, getModData = noLock, isBarricaded = function() return t.barricaded == true end,
+                isExterior = function() return t.exterior ~= false end }
+        end
+        local function window(t)
+            return { classes = { IsoObject = true, IsoWindow = true }, isNorth = function() return t.north == true end, isOpen = function() return t.open == true end,
+                isLocked = noLock, isPermaLocked = noLock, isSmashed = function() return t.smashed == true end,
+                isGlassRemoved = function() return t.cleared == true end, isBarricaded = function() return t.barricaded == true end, isExterior = function() return t.exterior ~= false end }
+        end
+        -- Inside squares of the house on its north wall (y 0, across is y -1) and west wall (x 0,
+        -- across is x -1), and the outside squares around them.
+        for x = 0, 10 do square(x, -1, false, true) end
+        for y = 0, 10 do square(-1, y, false, true) end
+        put(square(5, 0, true, true), door({ north = true }))                                    -- C: closed
+        put(square(8, 0, true, true), door({ north = true, open = true, barricaded = true }))    -- B: a barricade first
+        put(square(3, 0, true, true), door({ north = true, exterior = false }))                  -- interior: no way in
+        put(square(7, 0, true, false), door({ north = true, open = true }))                      -- open, but seen from neither side...
+        squares["7,-1,0"].isSeen = function() return false end                                    -- ...so not taken
+        put(square(0, 5, true, true), window({}))                                                -- c: closed (locked or not: not seen)
+        put(square(0, 9, true, true), door({}))                                                  -- C
+        put(square(0, 7, true, true), window({ smashed = true, cleared = true }))                -- g: broken, the glass cleared
+        put(square(0, 8, true, true), window({}))                                                -- c
+        put(square(9, 0, true, true), { classes = { IsoObject = true, IsoThumpable = true }, isDoor = function() return true end, isNorth = function() return true end,
+            isBarricaded = function() return false end, isOpen = function() return false end, isLockedByPadlock = noLock,
+            getLockedByCode = noLock, isLockedByKey = noLock, isLocked = noLock }) -- C: built, closed
+        -- A gate the player built in the yard, no building on either side: no way in.
+        put(square(20, 20, false, true), { classes = { IsoThumpable = true }, isDoor = function() return true end, isNorth = function() return true end,
+            isBarricaded = function() return false end, isOpen = function() return true end })
+        square(20, 19, false, true)
+        -- The player upstairs: the ground floor's ways in are still the ones looked at.
+        local player = { getPlayerNum = function() return 0 end, getX = function() return 5 end, getY = function() return 5 end, getZ = function() return 1 end }
+        Work.finish(Watch.waysJob(player))
+        local s = Access.summary("0,0,10,10")
+        eq(s.n, 7, "doors at 5,0 9,0 0,9 closed; 8,0 barricaded; windows 0,5 and 0,8 closed; 0,7 broken")
+        eq(s.codes.C, 3) eq(s.codes.B, 1) eq(s.codes.c, 2) eq(s.codes.g, 1)
+        eq(s.value, "open", "the broken window") eq(s.open, 1) eq(s.shut, 6) near(s.since, 12)
+        eq(Access.count, 1, "the yard's gate belongs to no building")
+        -- An hour on: the front door broken down (gone from its square), the square of the closed
+        -- window at 0,5 no longer loaded. The door's way is a gap now; the window keeps what it was, and when.
+        hour = 13
+        squares["5,0,0"].objects = {}
+        squares["0,5,0"] = nil
+        Work.finish(Watch.waysJob(player))
+        local byKey = {}
+        for _, w in ipairs(Access.ways("0,0,10,10")) do byKey[w.x .. "," .. w.y .. w.edge] = w end
+        eq(byKey["5,0N"].code, "X") near(byKey["5,0N"].at, 13)
+        eq(byKey["0,5W"].code, "c", "not loaded is not gone") near(byKey["0,5W"].at, 12)
+        near(byKey["8,0N"].at, 13, 1e-9, "seen again")
+        -- A window taken off its square while the player looks (OnObjectAboutToBeRemoved): a gap.
+        getSpecificPlayer = function() return player end
+        Watch.wayRemoved(squares["0,8,0"].objects[1])
+        for _, w in ipairs(Access.ways("0,0,10,10")) do byKey[w.x .. "," .. w.y .. w.edge] = w end
+        eq(byKey["0,8W"].code, "x")
+        -- Every way of it gone while the player was away (GPT's review): nothing of the building
+        -- is found, and still each kept way on a loaded, seen square is a gap now.
+        hour = 14
+        for _, key in ipairs({ "8,0,0", "0,7,0", "0,9,0", "9,0,0" }) do squares[key].objects = {} end
+        squares["0,8,0"].objects = {}
+        Work.finish(Watch.waysJob(player))
+        for _, w in ipairs(Access.ways("0,0,10,10")) do byKey[w.x .. "," .. w.y .. w.edge] = w end
+        eq(byKey["8,0N"].code, "X") eq(byKey["0,7W"].code, "x") eq(byKey["0,9W"].code, "X") eq(byKey["9,0N"].code, "X") near(byKey["9,0N"].at, 14)
+        eq(byKey["0,5W"].code, "c", "still not loaded")
+        -- Not a door or a window: nothing asked of the game, nothing kept.
+        local before = Access.version
+        Watch.wayRemoved({ classes = { IsoObject = true } })
+        eq(Access.version, before)
+        getCell, getGameTime, getTimestampMs, instanceof, getSpecificPlayer = saved.getCell, saved.getGameTime, saved.getTimestampMs, saved.instanceof, saved.getSpecificPlayer
+        Access.reset()
     end)
 end
 
