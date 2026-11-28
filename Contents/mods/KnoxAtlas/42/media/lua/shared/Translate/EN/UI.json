@@ -370,6 +370,7 @@
   "UI_KnoxAtlas_restock_possible": "May have restocked since you looked",
   "UI_KnoxAtlas_restock_unverified": "Restock rules not verified on game version %1: no claim about restocking",
   "UI_KnoxAtlas_worldChanged": "The world was generated differently (%1): earlier revisit evidence is kept apart from new",
+  "UI_KnoxAtlas_indexRebuilding": "Game settings changed: KnoxAtlas is reading what depends on them again; searches wait until it is done",
   "UI_KnoxAtlas_rulesChanged": "Loot rules changed: revisit evidence starts again under the new rules",
   "UI_KnoxAtlas_restockUnverified": "Restock rules not verified on this game version",
   "UI_KnoxAtlas_restock_never_playerMade": "Never restocks",
