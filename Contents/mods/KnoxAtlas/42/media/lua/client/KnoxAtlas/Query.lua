@@ -50,10 +50,10 @@ Query.FIELDS = {
     -- The map's own named region (the game's "Region" zones), where the game gives one.
     region = { text = true },
     -- The ways into a building as this client has seen them (Access): open, a door or window
-    -- seen that can be used without force; locked, every one seen needed force (ways not seen
-    -- may be open). Nothing seen is not known (access:?). For buildings, kinds of room (any of
-    -- their buildings), and places whose point is in a building.
-    access = { text = true, values = { open = true, locked = true } },
+    -- seen open, broken or gone; closed, every one seen closed or barricaded (whether locked is
+    -- not seen by looking, and ways not seen may be open). Nothing seen is not known (access:?).
+    -- For buildings, kinds of room (any of their buildings), and places whose point is in a building.
+    access = { text = true, values = { open = true, closed = true } },
     -- What a recipe makes and what it needs, by item name or ID.
     makes = { text = true }, needs = { text = true },
 }

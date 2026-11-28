@@ -600,33 +600,25 @@ local function across(cell, sq, north)
     return cell:getGridSquare(sq:getX() - 1, sq:getY(), sq:getZ())
 end
 
--- The state of a door or window as Access codes it, or nil for anything else.
+-- The state of a door or window as Access codes it, or nil for anything else: only what a
+-- player sees by looking (a barricade, open, broken, closed). Whether a closed one is locked is
+-- not seen, so no lock is ever read (isLocked, isLockedByKey, CustomLock, isPermaLocked...).
 local function wayCode(o)
     if instanceof(o, "IsoDoor") then
         if o:isBarricaded() then return "B", true end
         if o:isOpen() then return "O", true end
-        if o:isLockedByKey() then return "K", true end
-        -- The lock the game's own Lock door action puts on (ISLockDoor: mod data CustomLock),
-        -- which ToggleDoorActual refuses like a key lock. hasModData makes no table.
-        if o:hasModData() and o:getModData().CustomLock == true then return "K", true end
-        if o:isLocked() then return "L", true end
-        return "U", true
+        return "C", true
     end
     if instanceof(o, "IsoWindow") then
         if o:isBarricaded() then return "b", true end
         if o:isSmashed() then return o:isGlassRemoved() and "g" or "s", true end
         if o:isOpen() then return "o", true end
-        if o:isPermaLocked() then return "m", true end
-        if o:isLocked() then return "l", true end
-        return "u", true
+        return "c", true
     end
     if instanceof(o, "IsoThumpable") and o:isDoor() then
         if o:isBarricaded() then return "B", false end
         if o:isOpen() then return "O", false end
-        if o:isLockedByPadlock() or o:getLockedByCode() ~= 0 then return "P", false end
-        if o:isLockedByKey() then return "K", false end
-        if o:isLocked() then return "L", false end
-        return "U", false
+        return "C", false
     end
     return nil, nil
 end
@@ -740,7 +732,7 @@ function Watch.waysJob(player)
             local key = tostring(w.x) .. "," .. tostring(w.y) .. "," .. tostring(w.z) .. w.edge
             if not f.keys[key] and w.z == z and w.x >= x0 and w.x <= x1 and w.y >= y0 and w.y <= y1 and w.code ~= "X" and w.code ~= "x" then
                 if still(w) == false then
-                    local door = string.find("OULKPBX", w.code, 1, true) ~= nil
+                    local door = string.find("OCBX", w.code, 1, true) ~= nil
                     removed[#removed + 1] = { x = w.x, y = w.y, z = w.z, edge = w.edge, code = door and "X" or "x" }
                 end
             end
@@ -752,7 +744,7 @@ function Watch.waysJob(player)
         local after = Access.value(id)
         if before ~= after then
             local s = Access.summary(id)
-            Log.info("access", { what = "ways in changed", id = id, title = World.title(f.b), before = before, after = after, ways = s and s.n, open = s and s.open, forced = s and s.forced,
+            Log.info("access", { what = "ways in changed", id = id, title = World.title(f.b), before = before, after = after, ways = s and s.n, open = s and s.open, shut = s and s.shut,
                 removed = #removed > 0 and #removed or nil })
         end
         return false
@@ -770,7 +762,7 @@ function Watch.wayRemoved(object)
     if not b or way.z ~= 0 then return end
     local Access = require "KnoxAtlas/Access"
     local before = Access.value(b.id)
-    way.code = string.find("OULKPBX", way.code, 1, true) and "X" or "x"
+    way.code = string.find("OCBX", way.code, 1, true) and "X" or "x"
     Access.see(b.id, { way }, getGameTime():getWorldAgeHours())
     Log.info("access", { what = "way in removed", id = b.id, title = World.title(b), x = way.x, y = way.y, z = way.z, edge = way.edge, before = before, after = Access.value(b.id) })
 end

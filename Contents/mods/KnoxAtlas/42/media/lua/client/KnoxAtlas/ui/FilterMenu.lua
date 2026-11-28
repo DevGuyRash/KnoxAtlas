@@ -193,9 +193,9 @@ function FilterMenu.add(tree, job, apply)
         return r
     end }
     rows[#rows + 1] = facet("region", t("flt_region"), nil, function(v) return Util.capital(v) end)
-    -- The ways into a building as seen (doors and windows): one open, or every one seen locked;
+    -- The ways into a building as seen (doors and windows): one open, or every one seen closed;
     -- the last row finds those none of whose ways in was seen.
-    rows[#rows + 1] = facet("access", t("flt_access"), { "open", "locked" }, function(v) return t("facet_access_" .. v) end)
+    rows[#rows + 1] = facet("access", t("flt_access"), { "open", "closed" }, function(v) return t("facet_access_" .. v) end)
     rows[#rows + 1] = { id = "floor", label = t("flt_floor"), children = function()
         local counts, list, r = facets.floor or {}, {}, {}
         for f in pairs(openValues("floor", counts)) do list[#list + 1] = f end

@@ -4,19 +4,14 @@
 -- and that the player has seen, near the player (never a square that is not loaded, never the
 -- whole world), and hands them here.
 --
--- What a state means is the game's own rule (42.22.2, javap -c; docs/developing.md):
---   a door      IsoDoor.ToggleDoorActual: a barricade never opens; locked or locked by key
---               and closed opens only with the key; anything else opens. A door the player
---               built (IsoThumpable) can also be padlocked or locked with a code.
---   a window    OpenWindowState: locked or permanently locked does not open (force it or
---               break it); a broken one is climbed through (glass left in it cuts); IsoWindow
---               .ToggleWindow refuses a barricade on the side of the one opening it.
---   removed     a door or window seen leaving its square (a destroyed door is taken off its
---               square, IsoDoor.destroy) leaves the gap.
--- Only what was seen is said. A building has ways in that were never seen, so "every way in
--- needed force" is about the ones seen, and says how many; nothing seen is not known, never
--- "closed" (AGENTS.md: unknown is a state). What the player cannot see by looking (whether a
--- closed door is locked) is what the game holds for the loaded door.
+-- Only what a player sees by looking is kept, as the rest of the mod follows the map's fog:
+-- a door or window open, a window broken (IsoWindow.isSmashed; climbed through, the glass left
+-- in it cuts), a barricade, a door or window seen leaving its square (a destroyed door is taken
+-- off it, IsoDoor.destroy, leaving the gap), or one closed. Whether a closed one is locked is
+-- not seen by looking, so it is never read: the game holds it for the loaded door, but the
+-- player learns it only by trying (docs/developing.md). A building has ways in that were never
+-- seen, so "every way in seen was closed" is about the ones seen, and says how many; nothing
+-- seen is not known, never "closed" (AGENTS.md: unknown is a state).
 --
 -- Kept compactly (AGENTS.md: memory is a budget): a building is one string of its ways,
 -- ";dx,dy,zEcT" each, where dx, dy are the way's square from the corner of the building's box
@@ -31,15 +26,14 @@ Access.MOST = 2000 -- buildings kept at most
 Access.WAYS = 64   -- ways in kept for one building at most
 
 -- The states: upper case a door, lower case a window.
---   O open, U closed and not locked, L locked, K locked (a key fits), P padlocked or locked
---   with a code (built by a player), B barricaded, X seen removed
---   o open, u closed and not locked, l locked, m locked for good, s broken, g broken with the
---   glass cleared, b barricaded, x seen removed
-Access.CODES = "OULKPBXoulmsgbx"
--- Ways that can be used from outside without forcing anything.
-Access.OPEN = { O = true, U = true, X = true, o = true, u = true, s = true, g = true, x = true }
--- Ways that need force (a key, a crowbar, breaking glass, taking a barricade down).
-Access.FORCED = { L = true, K = true, P = true, B = true, l = true, m = true, b = true }
+--   O open, C closed (its lock not known), B barricaded, X seen removed
+--   o open, c closed (its lock not known), s broken, g broken with the glass cleared,
+--   b barricaded, x seen removed
+Access.CODES = "OCBXocsgbx"
+-- Ways seen to be a way through: open, broken, or gone.
+Access.OPEN = { O = true, X = true, o = true, s = true, g = true, x = true }
+-- Ways seen shut: closed (locked or not, which is not seen) or barricaded.
+Access.SHUT = { C = true, B = true, c = true, b = true }
 
 local floor = math.floor
 
@@ -82,11 +76,11 @@ end
 
 -- One sweep's look at a building: `ways` = { { x, y, z, edge = "N" | "W", code }, ... } (map
 -- coordinates of the way's square) seen at `now` (world hours). A way already kept takes the
--- new state and time; a new one is added while there is room. With WAYS kept, a way that can
--- be used still goes in, in place of the one needing force seen longest ago (so a usable way
--- is not lost to the limit while there is one needing force to give way), and any other is
--- left out and the building marked `more`: some ways seen were not kept, so "every way seen
--- needed force" is never claimed of it again (what was left out may have been usable).
+-- new state and time; a new one is added while there is room. With WAYS kept, an open one
+-- still goes in, in place of the shut one seen longest ago (so an open way is not lost to the
+-- limit while there is a shut one to give way), and any other is left out and the building
+-- marked `more`: some ways seen were not kept, so "every way seen was closed" is never claimed
+-- of it again (what was left out may have been open).
 -- Returns how many ways are new or changed state, and the building let go to make room, if any.
 function Access.see(id, ways, now)
     local ox, oy = origin(id)
@@ -112,7 +106,7 @@ function Access.see(id, ways, now)
                 local replace = nil
                 if Access.OPEN[code] then
                     for k, w in ipairs(list) do
-                        if Access.FORCED[w.code] and (not replace or w.t < list[replace].t) then replace = k end
+                        if Access.SHUT[w.code] and (not replace or w.t < list[replace].t) then replace = k end
                     end
                 end
                 if replace then
@@ -152,19 +146,19 @@ function Access.ways(id)
 end
 
 -- What is known of a building's ways in, or nil when none was seen:
---   value    "open" (a way seen can be used without force), "locked" (every way seen needs
---            force), or nil when some ways seen were not kept and none kept can be used: then
---            whether every one needed force is not known
---   n        ways kept; open, forced: how many of each; codes[code] = how many
+--   value    "open" (a way seen open, broken or gone), "closed" (every way seen closed or
+--            barricaded; whether a closed one is locked is not known), or nil when some ways
+--            seen were not kept and none kept is open: then whether every one was closed is not known
+--   n        ways kept; open, shut: how many of each; codes[code] = how many
 --   newest, oldest  when the latest and the earliest of them were seen (world hours)
---   since    when what the value rests on was seen: the latest way that can be used for
---            "open", the earliest of those needing force for "locked" (all of them must hold)
+--   since    when what the value rests on was seen: the latest open way for "open", the
+--            earliest of the shut ones for "closed" (all of them must hold)
 --   more     more ways were seen than are kept, so not all of them were counted
 -- Worked out when asked (Why this result); the facet asks Access.value, which keeps its answer.
 function Access.summary(id)
     local s = id and Access.byId[id]
     if not s then return nil end
-    local out = { n = 0, open = 0, forced = 0, codes = {}, more = Access.more[id] == true }
+    local out = { n = 0, open = 0, shut = 0, codes = {}, more = Access.more[id] == true }
     local lastOpen, firstForced = nil, nil
     for _, w in ipairs(parse(s)) do
         local t = w.t / 10
@@ -176,18 +170,18 @@ function Access.summary(id)
             out.open = out.open + 1
             if not lastOpen or t > lastOpen then lastOpen = t end
         else
-            out.forced = out.forced + 1
+            out.shut = out.shut + 1
             if not firstForced or t < firstForced then firstForced = t end
         end
     end
     if out.n == 0 then return nil end
     if out.open > 0 then out.value, out.since = "open", lastOpen
-    elseif not out.more then out.value, out.since = "locked", firstForced
+    elseif not out.more then out.value, out.since = "closed", firstForced
     else out.since = firstForced end
     return out
 end
 
--- The facet value of a building: "open", "locked", or nil when no way in was seen (or, past
+-- The facet value of a building: "open", "closed", or nil when no way in was seen (or, past
 -- the limit, when it cannot be said). Worked out once for each change of the building.
 function Access.value(id)
     if not id or not Access.byId[id] then return nil end

@@ -103,20 +103,20 @@ function Why.lines(result, env)
 end
 
 -- The words of each state of a way in (Access.CODES), each "...: %1" with how many.
-Why.WAYS = { O = "doorOpen", U = "doorUnlocked", L = "doorLocked", K = "doorKey", P = "doorPadlock", B = "doorBarricaded", X = "doorRemoved",
-    o = "windowOpen", u = "windowUnlocked", l = "windowLocked", m = "windowStuck", s = "windowBroken", g = "windowCleared", b = "windowBarricaded", x = "windowRemoved" }
+Why.WAYS = { O = "doorOpen", C = "doorClosed", B = "doorBarricaded", X = "doorRemoved",
+    o = "windowOpen", c = "windowClosed", s = "windowBroken", g = "windowCleared", b = "windowBarricaded", x = "windowRemoved" }
 
 -- What was seen of the ways in, for Why this result. A building, or a place in one
 -- (result.access = { title, summary }): every state seen with how many, what the facet value
 -- rests on and how long ago that was seen, or that none was seen (not known). A kind of room
 -- (result.accessCount): how many of its buildings counted were seen open, every way seen
--- locked, or none seen, and the age of the latest look, once any of them was seen. Nothing for
+-- closed, or none seen, and the age of the latest look, once any of them was seen. Nothing for
 -- a result that has no building.
 function Why.access(result, say, ago)
     local out = {}
     local c = result.accessCount
     if c then
-        if c.open + c.locked > 0 and c.newest then out[1] = say("why_accessKinds", tostring(c.open), tostring(c.locked), tostring(c.none), ago(c.newest)) end
+        if c.open + c.closed > 0 and c.newest then out[1] = say("why_accessKinds", tostring(c.open), tostring(c.closed), tostring(c.none), ago(c.newest)) end
         return out
     end
     local a = result.access
@@ -133,7 +133,7 @@ function Why.access(result, say, ago)
     end
     local what = table.concat(parts, ", ")
     if s.value == "open" then out[1] = say("why_accessOpen", a.title, what, ago(s.since))
-    elseif s.value == "locked" then out[1] = say("why_accessLocked", a.title, tostring(s.n), what, ago(s.since))
+    elseif s.value == "closed" then out[1] = say("why_accessClosed", a.title, tostring(s.n), what, ago(s.since))
     else out[1] = say("why_accessPartial", a.title, tostring(s.n), what, ago(s.since)) end
     if s.more then out[#out + 1] = say("why_accessMore", tostring(Access.WAYS)) end
     return out

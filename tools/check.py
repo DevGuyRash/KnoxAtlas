@@ -118,7 +118,7 @@ def check_text():
     for value in re.findall(r'= "(\w+)"', ways.group(1) if ways else ""):
         if "UI_KnoxAtlas_way_" + value not in table:
             problem(f"text way_{value} is missing")
-    for value in ("open", "locked"):
+    for value in ("open", "closed"):
         if "UI_KnoxAtlas_facet_access_" + value not in table:
             problem(f"text facet_access_{value} is missing")
     # Every setting needs a name, a tooltip, and a name for each of its choices.

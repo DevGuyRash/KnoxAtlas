@@ -493,7 +493,7 @@ function Search.job(text, x, y, limit, env)
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
                 list, i, known, regions, inRegion, noRegion, maybeRegion = World.byRoom[room], 1, 0, {}, {}, false, false
-                accessSeen, perWhy = { open = 0, locked = 0, none = 0, newest = nil }, nil
+                accessSeen, perWhy = { open = 0, closed = 0, none = 0, newest = nil }, nil
             end
             for _ = 1, 40 do
                 local index = list[i]
@@ -502,7 +502,7 @@ function Search.job(text, x, y, limit, env)
                     -- The ways in seen among the buildings taken: each value any of them has.
                     local values = {}
                     if accessSeen.open > 0 then values[#values + 1] = "open" end
-                    if accessSeen.locked > 0 then values[#values + 1] = "locked" end
+                    if accessSeen.closed > 0 then values[#values + 1] = "closed" end
                     local record = otherRecord("place", string.lower(Names.room(id)), { id = id, count = n, evidence = EVIDENCE.map, region = #regions > 0 and regions or nil, access = #values > 0 and values or nil }, { id },
                         { region = #regions == 0 or nil, access = #values == 0 or nil }, nil)
                     -- With a region or access asked for, those were judged of each building; the
@@ -524,7 +524,7 @@ function Search.job(text, x, y, limit, env)
                         for k, r2 in ipairs(regions) do inRegions[k] = r2 end
                         if noRegion then inRegions[#inRegions + 1] = "" end
                     end
-                    local tally = { open = accessSeen.open, locked = accessSeen.locked, none = accessSeen.none, newest = accessSeen.newest }
+                    local tally = { open = accessSeen.open, closed = accessSeen.closed, none = accessSeen.none, newest = accessSeen.newest }
                     local name = string.lower(Names.room(id))
                     local keep = wantPer and function(b) return judge(b, name) == true end or nil
                     take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n, regions = inRegions, keep = keep, accessCount = tally } end, nil, record)
