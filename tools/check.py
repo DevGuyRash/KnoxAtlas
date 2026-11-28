@@ -195,6 +195,15 @@ def check_tests(game):
         problem("tests failed\n" + result.stdout)
 
 
+def check_regex_fuzz():
+    """The pattern matcher against Python's re (QRY-05), a modest seeded run; tools/fuzz_regex.py
+    --count 8000 --long --seed N is the long one."""
+    result = subprocess.run([sys.executable, str(ROOT / "tools/fuzz_regex.py"), "--count", "400"], cwd=ROOT, capture_output=True, text=True)
+    print(result.stdout.strip().splitlines()[0] if result.stdout.strip() else result.stderr.strip())
+    if result.returncode:
+        problem("regex fuzz\n" + result.stdout + result.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game", type=pathlib.Path)
@@ -208,6 +217,7 @@ def main():
         check_game(args.game.expanduser())
         check_mechanics(args.game.expanduser())
     check_tests(args.game.expanduser() if args.game else None)
+    check_regex_fuzz()
     # Test-only data stays out of what ships: no shipped Lua may reach the lab's REPL,
     # its explorer or its test packs (REL-03).
     for path in (MOD / "42/media/lua").rglob("*.lua"):

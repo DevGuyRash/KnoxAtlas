@@ -2477,6 +2477,43 @@ test("a pattern built to explode is still quick", function()
     end
     assert(os.clock() - began < 2, "took " .. (os.clock() - began))
 end)
+-- Found by tools/fuzz_regex.py; every answer below is Python's re.search with
+-- re.IGNORECASE | re.ASCII on the same pattern and text.
+test("fuzz find: a range keeps the case it was written in", function()
+    local Regex = require "KnoxAtlas/Regex"
+    local function m(p, t) return assert(Regex.compile(p), p):matches(string.lower(t)) end
+    -- It was lower-cased at both ends: [@-Z] became @ to z and took in [ \ ] ^ _ and `.
+    eq(m("[@-Z]", "_"), false) eq(m("[@-Z]", "["), false) eq(m("[@-Z]", "q"), true, "a capital in the range")
+    eq(m("[^@-Z]", "_"), true)
+    -- And [Z-h] was refused as backwards (z to h).
+    eq(m("[Z-h]", "_"), true) eq(m("[Z-h]", "z"), true) eq(m("[Z-h]", "i"), false)
+    -- A capital is a word character: \W in a set does not take it in.
+    eq(m("[\\WN]", "D"), false) eq(m("[\\WN]", "n"), true) eq(m("EB\\[?D?[\\WN]", "WNWNEBD"), false)
+end)
+test("fuzz find: what other engines read differently is refused, not guessed", function()
+    local Regex = require "KnoxAtlas/Regex"
+    -- a*+ is possessive in Java and Python (no match for a*+a on aaa); a** and a??? are errors there.
+    for _, p in ipairs({ "a*+", "a**", "a{2}{3}", "a???" }) do
+        local r, why = Regex.compile(p)
+        eq(r, nil, p) eq(why, "a repeat cannot be repeated (put it in brackets)", p)
+    end
+    eq(Regex.compile("(a*)+a"):matches("aaa"), true) eq(Regex.compile("a*?b"):matches("aab"), true, "a shortest repeat is still one")
+    -- {,3} is a count in Python, text in JavaScript; a brace is written \{.
+    eq(select(2, Regex.compile("x{,3}")), "{ that is not a repeat count (write \\{ for a brace)")
+    eq(Regex.compile("\\{"):matches("{"), true)
+    -- A range from a class: an error in Python and PCRE2, a hyphen in JavaScript.
+    eq(select(2, Regex.compile("[\\s-z]")), "bad range")
+    eq(Regex.compile("[a-z\\s-]"):matches("-"), true, "a hyphen last is a hyphen")
+end)
+test("fuzz find: every character costs, so a long text cannot take longer", function()
+    local Regex = require "KnoxAtlas/Regex"
+    -- No match is possible before the end, and each character costs at least one of the
+    -- BUDGET units: twice as many characters as units is too slow to answer, by either path.
+    local long = string.rep("q", 2 * Regex.BUDGET)
+    eq(Regex.compile("[a-z]+x"):matches(long), nil)
+    eq(Regex.compile("\\bq+x"):matches(long), nil)
+    eq(Regex.compile("[a-z]+x"):matches("qqqx"), true)
+end)
 test("streets and counts follow what has been discovered", function()
     index()
     local function run(text, known) return (Search.run(text, 0, 0, 20, { known = function(x) return known and x < 150 end, knownBuilding = function(b) return known and b.x < 100 end })) end
