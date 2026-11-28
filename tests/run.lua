@@ -1461,6 +1461,112 @@ test("a container that is gone stops counting and being offered, until it is see
     eq(Memory.buildings.b1.seen, 0, "still gone after a restart") eq(#Memory.holding({ "Axe" }, 0, 0), 0)
     Memory.observe(seen({ Axe = 2 }, 5), true) eq(Memory.buildings.b1.seen, 1) eq(Memory.holding({ "Axe" }, 0, 0)[1].count, 2)
 end)
+test("a different container where a gone one stood does not inherit its history", function()
+    -- Expected by hand from MEM-05: a coordinate and a type are not an identity; what was seen to leave is not what stands there now.
+    Memory.reset() local b = { id = "b1", x = 0, y = 0, x2 = 20, y2 = 20 }
+    local first = Memory.observe(seen({ Axe = 1 }, 1), true)
+    Memory.setFlag(first, "mine", true) Memory.setFlag(first, "note", "good stuff")
+    Memory.setGone(first)
+    local record, change, old = Memory.observe(seen({ Axe = 1 }, 50), true)
+    eq(change, nil, "no change is made up against the one that left") eq(old, nil, "nothing to compare with")
+    eq(record.first, 50) eq(record.mine, nil) eq(record.note, nil)
+    assert(Memory.find("10,10,0:crate:0", 10, 10) == record, "the slot is the new one's")
+    local aside = Memory.find("10,10,0:crate:0~1", 10, 10)
+    assert(aside == first and aside.gone and aside.note == "good stuff" and aside.mine and aside.first == 1, "what the player wrote is kept, set aside")
+    eq(Memory.total, 2) eq(Memory.buildings.b1.seen, 1) eq(#Memory.holding({ "Axe" }, 0, 0), 1)
+    files = {} Store.open(1) Memory.save() Memory.load()
+    eq(Memory.total, 2) eq(Memory.find("10,10,0:crate:0~1", 10, 10).note, "good stuff") eq(Memory.find("10,10,0:crate:0", 10, 10).first, 50)
+    eq(Memory.buildings.b1.seen, 1, "recounted: only the live one")
+    -- Another one at the same place later takes the next free name.
+    Memory.setGone(Memory.find("10,10,0:crate:0", 10, 10))
+    Memory.observe(seen({}, 90), true) assert(Memory.find("10,10,0:crate:0~2", 10, 10))
+end)
+test("a piece of furniture put down again keeps who it is, not what it held", function()
+    -- The game empties a container before it can be picked up and a placed one starts empty (ISMoveableSpriteProps, IsoObject:isObjectNoContainerOrEmpty).
+    Memory.reset() local token = {}
+    local r = Memory.observe(seen({ Axe = 2 }, 1), true)
+    Memory.setFlag(r, "mine", true) Memory.setFlag(r, "note", "good stuff")
+    eq(Memory.lift(token, { { type = "crate", record = r } }), true)
+    eq(r.gone, true) eq(Memory.buildings.b1.seen, 0) eq(#Memory.holding({ "Axe" }, 0, 0), 0)
+    local at = seen({}, 100, { key = "50,50,0:crate:0", x = 50, y = 50 })
+    local out = Memory.lower(token, { at })
+    local n = out[1]
+    eq(n.first, 1) eq(n.mine, true) eq(n.note, "good stuff") eq(n.playerMade, true) eq(n.count, 0) eq(n.change, nil) eq(n.at, 100)
+    eq(Memory.find("10,10,0:crate:0", 10, 10), nil, "its old record went with it")
+    eq(Memory.total, 1) eq(Memory.buildings.b1.seen, 1) eq(Memory.carried[token], nil)
+    -- Put down on its own square (turned round): the same record, in place.
+    local t2 = {}
+    Memory.lift(t2, { { type = "crate", record = n } })
+    out = Memory.lower(t2, { seen({}, 120, { key = "50,50,0:crate:0", x = 50, y = 50 }) })
+    eq(out[1].first, 1) eq(out[1].mine, true) eq(Memory.total, 1) eq(Memory.buildings.b1.seen, 1)
+    assert(Memory.find("50,50,0:crate:0", 50, 50) == out[1])
+end)
+test("a piece that was not lifted here starts fresh, and what held its slot is set aside", function()
+    Memory.reset()
+    local stale = Memory.observe(seen({ Axe = 3 }, 1), true)
+    Memory.setFlag(stale, "note", "old")
+    local out = Memory.lower({}, { seen({}, 60) })
+    local n = out[1]
+    eq(n.first, 60) eq(n.note, nil) eq(n.playerMade, true) eq(n.change, nil)
+    assert(stale.gone and stale.key == "10,10,0:crate:0~1" and stale.note == "old" and stale.first == 1)
+    eq(#Memory.holding({ "Axe" }, 0, 0), 0, "nothing of the old one is offered") eq(Memory.total, 2) eq(Memory.buildings.b1.seen, 1)
+    eq(Memory.lower(nil, { seen({}, 61, { key = "20,20,0:crate:0", x = 20, y = 20 }) })[1].first, 61)
+end)
+test("containers of a piece are paired only where the pairing is certain", function()
+    Memory.reset()
+    local a = Memory.observe(seen({ Axe = 1 }, 1, { key = "1,1,0:fridge:0", type = "fridge", x = 1, y = 1 }), true)
+    local c = Memory.observe(seen({ Axe = 1 }, 2, { key = "1,1,0:freezer:0", type = "freezer", x = 1, y = 1 }), true)
+    local t = {}
+    Memory.lift(t, { { type = "fridge", record = a }, { type = "freezer", record = c } })
+    -- Put down with the containers in the other order: types pair, positions do not matter.
+    local out = Memory.lower(t, { seen({}, 9, { key = "5,5,0:freezer:0", type = "freezer", x = 5, y = 5 }), seen({}, 9, { key = "5,5,0:fridge:0", type = "fridge", x = 5, y = 5 }) })
+    eq(out[1].first, 2) eq(out[2].first, 1)
+    -- Two crates lifted, put down as three or one: not known which is which.
+    Memory.reset()
+    local r1 = Memory.observe(seen({}, 1, { key = "1,1,0:crate:0", x = 1, y = 1 }), true)
+    local r2 = Memory.observe(seen({}, 2, { key = "1,1,0:crate:1", x = 1, y = 1 }), true)
+    t = {} Memory.lift(t, { { type = "crate", record = r1 }, { type = "crate", record = r2 } })
+    out = Memory.lower(t, { seen({}, 9, { key = "7,7,0:crate:0", x = 7, y = 7 }) })
+    eq(out[1].first, 9, "one put down of two lifted") assert(r1.gone and r2.gone)
+    -- Two of the same type pair in order.
+    Memory.reset()
+    r1 = Memory.observe(seen({}, 1, { key = "1,1,0:crate:0", x = 1, y = 1 }), true)
+    r2 = Memory.observe(seen({}, 2, { key = "1,1,0:crate:1", x = 1, y = 1 }), true)
+    t = {} Memory.lift(t, { { type = "crate", record = r1 }, { type = "crate", record = r2 } })
+    out = Memory.lower(t, { seen({}, 9, { key = "7,7,0:crate:0", x = 7, y = 7 }), seen({}, 9, { key = "7,7,0:crate:1", x = 7, y = 7 }) })
+    eq(out[1].first, 1) eq(out[2].first, 2)
+    -- A container never seen has no history to take; the one seen still does.
+    Memory.reset()
+    r2 = Memory.observe(seen({}, 2, { key = "1,1,0:crate:1", x = 1, y = 1 }), true)
+    t = {} Memory.lift(t, { { type = "crate", record = nil }, { type = "crate", record = r2 } })
+    out = Memory.lower(t, { seen({}, 9, { key = "7,7,0:crate:0", x = 7, y = 7 }), seen({}, 9, { key = "7,7,0:crate:1", x = 7, y = 7 }) })
+    eq(out[1].first, 9) eq(out[2].first, 2)
+    Memory.reset() eq(Memory.lift({}, { { type = "crate" } }), false, "nothing remembered, nothing carried") eq(#Memory.carriedOrder, 0)
+end)
+test("only the latest pieces carried are followed", function()
+    Memory.reset() local limit = Memory.CARRIED
+    Memory.CARRIED = 2
+    local tokens = { {}, {}, {} }
+    for i, t in ipairs(tokens) do
+        local r = Memory.observe(seen({}, i, { key = i .. ",1,0:crate:0", x = i, y = 1 }), true)
+        Memory.lift(t, { { type = "crate", record = r } })
+    end
+    Memory.CARRIED = limit
+    eq(#Memory.carriedOrder, 2) eq(Memory.carried[tokens[1]], nil)
+    eq(Memory.lower(tokens[1], { seen({}, 9, { key = "9,9,0:crate:0", x = 9, y = 9 }) })[1].first, 9, "forgotten: new")
+    eq(Memory.lower(tokens[3], { seen({}, 9, { key = "8,8,0:crate:0", x = 8, y = 8 }) })[1].first, 3, "still carried: followed")
+end)
+test("what a saved record says about who made it is checked field by field", function()
+    files = {} Store.open(1) local dir = "KnoxAtlas/" .. Store.world .. "/"
+    files[dir .. "cells.txt"] = '{"cell":"0_0"}\n#end'
+    files[dir .. "seen-0_0.txt"] = '{"at":12,"count":0,"key":"10,10,0:crate:0","items":{},"type":"crate","x":10,"y":10,"z":0,"playerMade":"yes","note":"kept"}\n'
+        .. '{"at":12,"count":0,"key":"11,10,0:crate:0","items":{},"type":"crate","x":11,"y":10,"z":0,"playerMade":true}\n#end'
+    Memory.load()
+    eq(Memory.total, 2) eq(Memory.find("10,10,0:crate:0", 10, 10).playerMade, nil) eq(Memory.find("10,10,0:crate:0", 10, 10).note, "kept", "the rest of the row stays")
+    eq(Memory.find("11,10,0:crate:0", 11, 10).playerMade, true)
+    -- Once known, it stays known on the next look.
+    local r = Memory.observe(seen({}, 20, { key = "11,10,0:crate:0", x = 11, y = 10 }), true) eq(r.playerMade, true)
+end)
 test("making room does not undo a searched building, nor finish one early", function()
     Memory.reset() local limit, b = Memory.LIMIT, { id = "b1", x = 0, y = 0, x2 = 20, y2 = 20 }
     Memory.markBuilding("b1", "known", 4) Memory.markBuilding("b1", "whole", true)
