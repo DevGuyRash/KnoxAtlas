@@ -172,22 +172,28 @@ local function otherRecord(kind, text, extra, ids, pending, more)
     return record
 end
 
+-- Whose ways in a building has: its own, or, for a basement under a building, the building's
+-- (a basement is a building of its own to the game, with no outer wall of its own).
+function Search.accessId(b) return b.over or b.id end
+
 -- The ways in of the building a point is in (Access), for the access field of a place with a
 -- point: a function, so it is worked out only when asked. A point in no building: does not
--- apply (false); in one none of whose ways in was seen: not known (nil).
-function Search.accessAt(px, py)
+-- apply (false); in one none of whose ways in was seen, or one the player has not discovered
+-- (`known(b)` false): not known (nil).
+function Search.accessAt(px, py, known)
     return function()
         local b = World.containing(px, py)
         if not b then return false end
-        return Access.value(b.id)
+        if known and not known(b) then return nil end
+        return Access.value(Search.accessId(b))
     end
 end
 
 -- What Why this result says of the ways in of a building: its name and what was seen (nil
--- summary when nothing was).
-function Search.accessOf(b)
-    if not b then return nil end
-    return { title = World.title(b), summary = Access.summary(b.id) }
+-- summary when nothing was). Nothing for a building the player has not discovered.
+function Search.accessOf(b, known)
+    if not b or (known and not known(b)) then return nil end
+    return { title = World.title(b), summary = Access.summary(Search.accessId(b)) }
 end
 
 -- How far off the route a place is, in the bands the detour facet counts: the distance
@@ -456,10 +462,25 @@ function Search.job(text, x, y, limit, env)
         -- Why this result; judged building by building when an access condition asks.
         local wantAccess = fields.access ~= nil
         local wantPer = wantRegion or wantAccess
-        local accessSeen, accessTaken = {}, {}
+        local accessSeen, perWhy = {}, nil
         -- What a building of the kind is judged on: the region and access conditions alone (the
-        -- rest, such as count>1, is about the kind as a whole).
-        local regionTree = wantPer and Query.onlyFields(tree, { region = true, access = true }) or nil
+        -- rest, such as count>1, is about the kind as a whole, and is all the kind is judged on
+        -- once its buildings were).
+        local PER = { region = true, access = true }
+        local regionTree = wantPer and Query.onlyFields(tree, PER) or nil
+        local restTree = wantPer and Query.withoutFields(tree, PER) or tree
+        -- One building of the kind on its own region and ways in: the query's answer (true, false,
+        -- or nil when not known), its region and ways in, and why it was taken. Picking the kind
+        -- shows the buildings this takes, so either/not mean there what they meant here.
+        local function judge(b, name)
+            local access = Access.value(Search.accessId(b))
+            local region = wantRegion and World.regionOf(b) or nil
+            local one = otherRecord("place", name, { id = name, evidence = EVIDENCE.map, region = region and { region } or nil, access = access },
+                { name }, { region = region == nil or nil, access = access == nil or nil }, nil)
+            if Query.empty(regionTree) then return true, region, access, nil end
+            local take1, _, why1 = Query.eval(regionTree, one)
+            return take1, region, access, why1
+        end
         phases[#phases + 1] = function()
             if not room then
                 room = World.rooms[r]
@@ -472,7 +493,7 @@ function Search.job(text, x, y, limit, env)
                 -- Only worth counting where the answer could still be yes.
                 if ok == false then room = nil return false end
                 list, i, known, regions, inRegion, noRegion, maybeRegion = World.byRoom[room], 1, 0, {}, {}, false, false
-                accessSeen, accessTaken = { open = 0, locked = 0, none = 0 }, {}
+                accessSeen, perWhy = { open = 0, locked = 0, none = 0, newest = nil }, nil
             end
             for _ = 1, 40 do
                 local index = list[i]
@@ -484,7 +505,15 @@ function Search.job(text, x, y, limit, env)
                     if accessSeen.locked > 0 then values[#values + 1] = "locked" end
                     local record = otherRecord("place", string.lower(Names.room(id)), { id = id, count = n, evidence = EVIDENCE.map, region = #regions > 0 and regions or nil, access = #values > 0 and values or nil }, { id },
                         { region = #regions == 0 or nil, access = #values == 0 or nil }, nil)
-                    local ok, score, why = Query.eval(tree, record)
+                    -- With a region or access asked for, those were judged of each building; the
+                    -- kind is judged on the rest, with what its buildings matched as the reasons.
+                    local ok, score, why = Query.eval(restTree, record)
+                    if wantPer and ok == true and perWhy then
+                        local all = {}
+                        for _, w in ipairs(type(why) == "table" and why or { why }) do all[#all + 1] = w end
+                        for _, w in ipairs(type(perWhy) == "table" and perWhy or { perWhy }) do all[#all + 1] = w end
+                        why = all
+                    end
                     -- A region or access asked for and none of this kind has it: not a result, not
                     -- "unknown". Unless some were not known: then it may be, not "no" (unknown is a state).
                     if wantPer and n == 0 then if maybeRegion then ok = nil else ok = false end end
@@ -495,40 +524,33 @@ function Search.job(text, x, y, limit, env)
                         for k, r2 in ipairs(regions) do inRegions[k] = r2 end
                         if noRegion then inRegions[#inRegions + 1] = "" end
                     end
-                    -- And the ways in taken ("" for buildings none of whose ways in was seen).
-                    local inAccess = nil
-                    if wantAccess then
-                        inAccess = {}
-                        for _, v in ipairs({ "open", "locked", "" }) do if accessTaken[v] then inAccess[#inAccess + 1] = v end end
-                    end
-                    local tally = { open = accessSeen.open, locked = accessSeen.locked, none = accessSeen.none }
-                    take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n, regions = inRegions, accessIn = inAccess, accessCount = tally } end, nil, record)
+                    local tally = { open = accessSeen.open, locked = accessSeen.locked, none = accessSeen.none, newest = accessSeen.newest }
+                    local name = string.lower(Names.room(id))
+                    local keep = wantPer and function(b) return judge(b, name) == true end or nil
+                    take("place", ok, (score or 5 + #id / 100) + 0.3, why, function() return { title = Names.room(id), room = id, count = n, regions = inRegions, keep = keep, accessCount = tally } end, nil, record)
                     room = nil
                     return false
                 end
                 local b = World.buildings[index]
                 if not env.knownBuilding or env.knownBuilding(b) then
-                    local access = Access.value(b.id)
+                    local take1, region, access, why1 = true, nil, nil, nil
                     if wantPer then
                         -- With a region or access asked for, only the buildings the query takes
-                        -- on their own region and ways in are counted (and shown when picked):
-                        -- each is judged by the query itself, so either/not still mean what they say.
-                        local region = wantRegion and World.regionOf(b) or nil
-                        local one = otherRecord("place", string.lower(Names.room(room)), { id = room, evidence = EVIDENCE.map, region = region and { region } or nil, access = access },
-                            { room }, { region = region == nil or nil, access = access == nil or nil }, nil)
-                        local take1 = Query.empty(regionTree) or Query.eval(regionTree, one)
+                        -- on their own region and ways in are counted (and shown when picked).
+                        take1, region, access, why1 = judge(b, string.lower(Names.room(room)))
                         if take1 == nil then maybeRegion = true end
-                        if take1 == true then
-                            known = known + 1
-                            if region and not inRegion[region] then inRegion[region] = true regions[#regions + 1] = region end
-                            -- One with no region known, taken (region:?): its building is shown too.
-                            if wantRegion and not region then noRegion = true end
-                            accessTaken[access or ""] = true
-                            accessSeen[access or "none"] = accessSeen[access or "none"] + 1
-                        end
                     else
+                        access = Access.value(Search.accessId(b))
+                    end
+                    if take1 == true then
                         known = known + 1
+                        if region and not inRegion[region] then inRegion[region] = true regions[#regions + 1] = region end
+                        -- One with no region known, taken (region:?): its building is shown too.
+                        if wantRegion and not region then noRegion = true end
                         accessSeen[access or "none"] = accessSeen[access or "none"] + 1
+                        local at = access and Access.at[Search.accessId(b)]
+                        if at and (not accessSeen.newest or at / 10 > accessSeen.newest) then accessSeen.newest = at / 10 end
+                        if why1 and not perWhy then perWhy = why1 end
                     end
                 end
                 i = i + 1
@@ -640,11 +662,11 @@ function Search.job(text, x, y, limit, env)
                             local more = {}
                             for _, name in ipairs(v.names) do if name ~= string.lower(v.name) then more[#more + 1] = { name, "explanation" } end end
                             -- No category or floor given is not known, not "none".
-                            record = otherRecord("listed", string.lower(v.name), { cat = v.cat, source = Search.lowerAll(v.sources), floor = v.z, evidence = EVIDENCE.listed, access = Search.accessAt(v.x, v.y) }, nil, { cat = not v.cat or nil, floor = v.z == nil or nil }, more)
+                            record = otherRecord("listed", string.lower(v.name), { cat = v.cat, source = Search.lowerAll(v.sources), floor = v.z, evidence = EVIDENCE.listed, access = Search.accessAt(v.x, v.y, env.knownBuilding) }, nil, { cat = not v.cat or nil, floor = v.z == nil or nil }, more)
                         else
                             -- No category given is not known, not "none".
                             local z = c.z[at] ~= false and c.z[at] or nil
-                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) }, floor = z, evidence = EVIDENCE.listed, access = Search.accessAt(c.x[at], c.y[at]) }, nil, { cat = not c.cat[at] or nil, floor = z == nil or nil }, nil)
+                            record = otherRecord("listed", c.lower[at], { cat = c.cat[at] or nil, source = { string.lower(id) }, floor = z, evidence = EVIDENCE.listed, access = Search.accessAt(c.x[at], c.y[at], env.knownBuilding) }, nil, { cat = not c.cat[at] or nil, floor = z == nil or nil }, nil)
                         end
                         local px, py = v and v.x or c.x[at], v and v.y or c.y[at]
                         record.px, record.py = px, py
@@ -657,7 +679,7 @@ function Search.job(text, x, y, limit, env)
                             local d = Util.dist(x, y, px, py)
                             take("listed", ok, (score or 5) + 0.3 + d / 100000, why, function()
                                 v = v or Packs.view(id, at)
-                                return { title = v.name, listed = v, x = v.x, y = v.y, z = v.z, d = Util.dist(x, y, v.x, v.y), packs = Packs.version, access = Search.accessOf(World.containing(v.x, v.y)) }
+                                return { title = v.name, listed = v, x = v.x, y = v.y, z = v.z, d = Util.dist(x, y, v.x, v.y), packs = Packs.version, access = Search.accessOf(World.containing(v.x, v.y), env.knownBuilding) }
                             end, nil, record)
                         end
                     end
@@ -759,9 +781,9 @@ function Search.job(text, x, y, limit, env)
             add("saved", Places.list, function(place)
                 local tags = {}
                 for i, tag in ipairs(place.tags or {}) do tags[i] = tag end
-                near("saved", -0.8, place.name, { title = place.name, place = place, x = place.x, y = place.y, access = Search.accessOf(World.containing(place.x, place.y)) },
+                near("saved", -0.8, place.name, { title = place.name, place = place, x = place.x, y = place.y, access = Search.accessOf(World.containing(place.x, place.y), env.knownBuilding) },
                     { tag = place.tags and tags or nil, folder = place.folder and string.lower(place.folder) or nil, floor = place.z == nil and unknownValue or place.z, evidence = EVIDENCE.saved, state = Places.shown(place) and "shown" or "hidden",
-                        access = Search.accessAt(place.x, place.y) },
+                        access = Search.accessAt(place.x, place.y, env.knownBuilding) },
                     place.note and { { string.lower(place.note), "note" } } or nil)
             end)
             add("route", Places.routes, function(route) near("route", -0.4, route.name, { title = route.name, route = route }, { count = #route.stops, tag = route.tags, evidence = EVIDENCE.saved }, nil) end)
@@ -1003,7 +1025,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                     local d = Util.dist(x, y, b.cx, b.cy)
                     add("building", (d + 60) / (chance + 0.01), function()
                         local seen, newest = seenIn(b.index)
-                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, parts = names, seenParts = seen, newest = newest, access = Search.accessOf(b) }
+                        return { kind = "building", title = World.title(b), building = b, chance = chance, d = d, x = b.cx, y = b.cy, parts = names, seenParts = seen, newest = newest, access = Search.accessOf(b, nil) }
                     end)
                 else job.hidden = (job.hidden or 0) + 1 end
             end
@@ -1200,7 +1222,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         local d = Util.dist(x, y, b.cx, b.cy)
         add("room", (d + 60) / (chance + 0.01), function()
             return { kind = "room", title = Names.room(room) .. ", " .. World.title(b), building = b, room = room, chance = chance, d = d, x = b.cx, y = b.cy, parts = names,
-                seenHere = entry ~= nil, newest = entry and entry.newest or nil, access = Search.accessOf(b) }
+                seenHere = entry ~= nil, newest = entry and entry.newest or nil, access = Search.accessOf(b, nil) }
         end)
     end
     local rr, rb, rdone, sk = 1, 1, {}, 1
@@ -1331,7 +1353,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
                             local d = Util.dist(x, y, a.cx, a.cy)
                             add("building", (d + 60 + apart) / (chance + 0.01), function()
                                 local seen, newest = seenIn(index)
-                                return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest, access = Search.accessOf(a) }
+                                return { kind = "building", title = World.title(a), building = a, chance = chance, d = d, x = a.cx, y = a.cy, parts = names, radius = radius, apart = apart, seenParts = seen, newest = newest, access = Search.accessOf(a, nil) }
                             end)
                             at = nil
                         end
@@ -1386,7 +1408,7 @@ function Search.togetherJob(job, tree, x, y, limit, env)
         if #here > 0 then
             local seen, newest = seenIn(index)
             supplies[#supplies + 1] = { kind = "stop", title = stop.name, stop = stop, building = b, x = stop.x, y = stop.y, parts = names, here = here, seenParts = seen, newest = newest,
-                d = Util.dist(x, y, stop.x, stop.y), access = Search.accessOf(b) }
+                d = Util.dist(x, y, stop.x, stop.y), access = Search.accessOf(b, nil) }
         end
     end
     local stages = { rooms = function() if rooms() then stage = "pick" end end, pick = pick, where = buildings, rank = rank, seen = seenTogether, lists = lists, fixtures = offerFixtures,

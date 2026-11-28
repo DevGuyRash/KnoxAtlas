@@ -15,7 +15,6 @@ local Places = require "KnoxAtlas/Places"
 local Memory = require "KnoxAtlas/Memory"
 local Util = require "KnoxAtlas/Util"
 local Options = require "KnoxAtlas/Options"
-local Access = require "KnoxAtlas/Access"
 local Select = { current = nil, pins = {} }
 
 -- The place a picked entry stands for, or nil for things that are not in one place
@@ -260,23 +259,13 @@ local function build(sel, done)
     elseif sel.kind == "rooms" then
         -- Buildings outside the regions asked for are not part of the answer; they are not
         -- "places you haven't discovered" (Claude's review).
-        -- Nor are those whose ways in are not the ones asked for ("" none seen), as counted.
-        local keep = nil
-        if sel.regions or sel.access then
-            local regions, ways = nil, nil
-            if sel.regions then
-                regions = {}
-                for _, r in ipairs(sel.regions) do regions[r] = true end
-            end
-            if sel.access then
-                ways = {}
-                for _, v in ipairs(sel.access) do ways[v] = true end
-            end
-            keep = function(b)
-                if regions and regions[World.regionOf(b) or ""] ~= true then return false end
-                if ways and ways[Access.value(b.id) or ""] ~= true then return false end
-                return true
-            end
+        -- Nor are those the search did not take on their region and ways in: it hands over the
+        -- very test it judged each building by (sel.keep), so either/not keep their meaning.
+        local keep = sel.keep
+        if not keep and sel.regions then
+            local set = {}
+            for _, r in ipairs(sel.regions) do set[r] = true end
+            keep = function(b) return set[World.regionOf(b) or ""] == true end
         end
         local job = World.withRoomsJob(sel.rooms, x, y, SHOWN, accept, keep)
         step, finish = job.step, function() sel.list, sel.total, sel.hidden = job.list, job.total, job.hidden end
@@ -327,11 +316,11 @@ function Select.set(sel, why, done)
 end
 
 function Select.item(group, done) Select.set({ kind = "item", title = group.name, group = group }, "item", done) end
--- `regions` (optional): only buildings in those regions, as the search counted them; `access`
--- (optional): only those whose ways in were seen so ("open", "locked", "" for none seen).
-function Select.rooms(title, rooms, icon, regions, done, access)
+-- `regions` (optional): only buildings in those regions; `keep` (optional): only the buildings
+-- for which keep(b) is true (the search's own test of each building on its region and ways in).
+function Select.rooms(title, rooms, icon, regions, done, keep)
     if type(regions) == "function" then regions, done = nil, regions end
-    Select.set({ kind = "rooms", title = title, rooms = rooms, icon = icon, regions = regions, access = access }, "rooms", done)
+    Select.set({ kind = "rooms", title = title, rooms = rooms, icon = icon, regions = regions, keep = keep }, "rooms", done)
 end
 function Select.memory() Select.set({ kind = "memory", title = Theme.t("memory") }, "memory") end
 function Select.picked() Select.set({ kind = "picked", title = Theme.t("picked") }, "picked") end

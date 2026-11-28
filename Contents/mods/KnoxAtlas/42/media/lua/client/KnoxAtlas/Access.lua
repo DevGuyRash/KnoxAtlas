@@ -22,11 +22,13 @@
 -- ";dx,dy,zEcT" each, where dx, dy are the way's square from the corner of the building's box
 -- (its id), z its level, E its edge of that square (N or W, as the game's north flag), c the
 -- state below and T when it was seen, in tenths of an hour of the world's age. At most WAYS a
--- building and MOST buildings; the building seen longest ago is let go first.
-local Access = { byId = {}, at = {}, more = {}, count = 0, dirty = false, version = 0, cache = {} }
+-- building and MOST buildings; the building seen longest ago is let go first. Only the
+-- ground floor's ways are ways in (an upper window is reached only with a rope or a ladder).
+-- `values` keeps each building's facet value once worked out (a string, or false), nothing more.
+local Access = { byId = {}, at = {}, more = {}, count = 0, dirty = false, version = 0, values = {} }
 
 Access.MOST = 2000 -- buildings kept at most
-Access.WAYS = 48   -- ways in kept for one building at most
+Access.WAYS = 64   -- ways in kept for one building at most
 
 -- The states: upper case a door, lower case a window.
 --   O open, U closed and not locked, L locked, K locked (a key fits), P padlocked or locked
@@ -72,7 +74,7 @@ local function evict()
         if not at or t < at then oldest, at = id, t end
     end
     if oldest then
-        Access.byId[oldest], Access.at[oldest], Access.more[oldest], Access.cache[oldest] = nil, nil, nil, nil
+        Access.byId[oldest], Access.at[oldest], Access.more[oldest], Access.values[oldest] = nil, nil, nil, nil
         Access.count = Access.count - 1
     end
     return oldest
@@ -81,9 +83,10 @@ end
 -- One sweep's look at a building: `ways` = { { x, y, z, edge = "N" | "W", code }, ... } (map
 -- coordinates of the way's square) seen at `now` (world hours). A way already kept takes the
 -- new state and time; a new one is added while there is room. With WAYS kept, a way that can
--- be used still goes in, in place of the one needing force seen longest ago (so "open" is never
--- lost to the limit), and one that needs force is left out and the building marked `more`
--- (so "every way seen" is not claimed of a building some of whose ways were not kept).
+-- be used still goes in, in place of the one needing force seen longest ago (so a usable way
+-- is not lost to the limit while there is one needing force to give way), and any other is
+-- left out and the building marked `more`: some ways seen were not kept, so "every way seen
+-- needed force" is never claimed of it again (what was left out may have been usable).
 -- Returns how many ways are new or changed state, and the building let go to make room, if any.
 function Access.see(id, ways, now)
     local ox, oy = origin(id)
@@ -129,7 +132,7 @@ function Access.see(id, ways, now)
     end
     Access.byId[id] = serialize(list)
     if not Access.at[id] or t > Access.at[id] then Access.at[id] = t end
-    Access.cache[id] = nil
+    Access.values[id] = nil
     bump()
     return changed, let
 end
@@ -149,18 +152,18 @@ function Access.ways(id)
 end
 
 -- What is known of a building's ways in, or nil when none was seen:
---   value    "open" (a way seen can be used without force) or "locked" (every way seen needs force)
+--   value    "open" (a way seen can be used without force), "locked" (every way seen needs
+--            force), or nil when some ways seen were not kept and none kept can be used: then
+--            whether every one needed force is not known
 --   n        ways kept; open, forced: how many of each; codes[code] = how many
 --   newest, oldest  when the latest and the earliest of them were seen (world hours)
 --   since    when what the value rests on was seen: the latest way that can be used for
 --            "open", the earliest of those needing force for "locked" (all of them must hold)
 --   more     more ways were seen than are kept, so not all of them were counted
--- Worked out once for each change of the building, and kept until then.
+-- Worked out when asked (Why this result); the facet asks Access.value, which keeps its answer.
 function Access.summary(id)
     local s = id and Access.byId[id]
     if not s then return nil end
-    local c = Access.cache[id]
-    if c then return c end
     local out = { n = 0, open = 0, forced = 0, codes = {}, more = Access.more[id] == true }
     local lastOpen, firstForced = nil, nil
     for _, w in ipairs(parse(s)) do
@@ -179,21 +182,28 @@ function Access.summary(id)
     end
     if out.n == 0 then return nil end
     if out.open > 0 then out.value, out.since = "open", lastOpen
-    else out.value, out.since = "locked", firstForced end
-    Access.cache[id] = out
+    elseif not out.more then out.value, out.since = "locked", firstForced
+    else out.since = firstForced end
     return out
 end
 
--- The facet value of a building: "open", "locked", or nil when no way in was seen.
+-- The facet value of a building: "open", "locked", or nil when no way in was seen (or, past
+-- the limit, when it cannot be said). Worked out once for each change of the building.
 function Access.value(id)
-    local s = Access.summary(id)
-    return s and s.value or nil
+    if not id or not Access.byId[id] then return nil end
+    local v = Access.values[id]
+    if v == nil then
+        local s = Access.summary(id)
+        v = s and s.value or false
+        Access.values[id] = v
+    end
+    return v or nil
 end
 
 -- Kept with the world, a row to a building (see Game.KEPT).
 function Access.rows()
     local rows = {}
-    for id, s in pairs(Access.byId) do rows[#rows + 1] = { t = "b", id = id, w = s, more = Access.more[id] or nil } end
+    for id, s in pairs(Access.byId) do rows[#rows + 1] = { t = "b", id = id, w = s, at = Access.at[id], more = Access.more[id] or nil } end
     table.sort(rows, function(a, b)
         local ta, tb = Access.at[a.id] or 0, Access.at[b.id] or 0
         if ta ~= tb then return ta < tb end
@@ -209,24 +219,28 @@ function Access.accept(row)
     if string.gsub(row.w, WAY, "") ~= "" then return nil end
     for _, w in ipairs(parse(row.w)) do if not string.find(Access.CODES, w.code, 1, true) then return nil end end
     if row.more ~= nil and row.more ~= true then return nil end
+    if row.at ~= nil and (type(row.at) ~= "number" or row.at ~= floor(row.at) or row.at < 0) then return nil end
     return row
 end
 
+-- The rows as Store.loadJob gives them, each already taken by Access.accept (a line a step):
+-- nothing is parsed again here, so a whole world's worth goes in at once. A row without its
+-- time (`at`) has it worked out from its ways.
 function Access.load(rows)
-    Access.byId, Access.at, Access.more, Access.count, Access.cache = {}, {}, {}, 0, {}
+    Access.byId, Access.at, Access.more, Access.count, Access.values = {}, {}, {}, 0, {}
     for _, row in ipairs(rows or {}) do
-        if Access.accept(row) then
-            local list = parse(row.w)
-            local newest = 0
-            for _, w in ipairs(list) do if w.t > newest then newest = w.t end end
-            -- Past the most kept (a lower limit, a file edited by hand), the one seen longest ago goes.
-            if #list > 0 and #list <= Access.WAYS then
-                if not Access.byId[row.id] then
-                    if Access.count >= Access.MOST then evict() end
-                    Access.count = Access.count + 1
-                end
-                Access.byId[row.id], Access.at[row.id], Access.more[row.id] = row.w, newest, row.more
+        if type(row) == "table" and type(row.id) == "string" and type(row.w) == "string" and #row.w > 0 then
+            local newest = row.at
+            if type(newest) ~= "number" then
+                newest = 0
+                for _, w in ipairs(parse(row.w)) do if w.t > newest then newest = w.t end end
             end
+            -- Past the most kept (a lower limit, a file edited by hand), the one seen longest ago goes.
+            if not Access.byId[row.id] then
+                if Access.count >= Access.MOST then evict() end
+                Access.count = Access.count + 1
+            end
+            Access.byId[row.id], Access.at[row.id], Access.more[row.id] = row.w, newest, row.more == true or nil
         end
     end
     Access.dirty = false
@@ -234,7 +248,7 @@ function Access.load(rows)
 end
 
 function Access.reset()
-    Access.byId, Access.at, Access.more, Access.count, Access.cache, Access.dirty = {}, {}, {}, 0, {}, false
+    Access.byId, Access.at, Access.more, Access.count, Access.values, Access.dirty = {}, {}, {}, 0, {}, false
     Access.version = Access.version + 1
 end
 

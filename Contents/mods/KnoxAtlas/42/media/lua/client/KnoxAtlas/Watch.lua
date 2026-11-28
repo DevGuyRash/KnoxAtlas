@@ -606,6 +606,9 @@ local function wayCode(o)
         if o:isBarricaded() then return "B", true end
         if o:isOpen() then return "O", true end
         if o:isLockedByKey() then return "K", true end
+        -- The lock the game's own Lock door action puts on (ISLockDoor: mod data CustomLock),
+        -- which ToggleDoorActual refuses like a key lock. hasModData makes no table.
+        if o:hasModData() and o:getModData().CustomLock == true then return "K", true end
         if o:isLocked() then return "L", true end
         return "U", true
     end
@@ -648,17 +651,18 @@ function Watch.wayOf(o, sq, cell, pn)
     return b, { x = sq:getX(), y = sq:getY(), z = sq:getZ(), edge = north and "N" or "W", code = code }
 end
 
--- One look round the player as a job: the squares within REACH tiles on the player's floor, a
--- few a step (STEP, and never past a millisecond of a step), then the ways found handed to
--- Access a building a step, and the ways kept for those buildings that were not found looked
--- at again: one whose square is loaded and seen and has no door or window on that edge any
--- more was removed (a door broken down leaves its doorway). Cost grows with REACH, never with
--- what is known.
+-- One look round the player as a job: the ground floor's squares within REACH tiles (ways in
+-- are on the ground floor; an upper window is reached only with a rope or a ladder), a few a
+-- step (STEP, and never past a millisecond of a step), then the ways found handed to Access a
+-- building a step, and the ways kept for the buildings in reach (those found, and those kept
+-- whose box lies within reach) that were not found looked at again: one whose square is
+-- loaded and seen and has no door or window on that edge any more was removed (a door broken
+-- down leaves its doorway). Cost grows with REACH, never with what is known.
 Watch.REACH, Watch.STEP = 20, 48
 function Watch.waysJob(player)
     local Access = require "KnoxAtlas/Access"
     local cell, pn = getCell(), player:getPlayerNum()
-    local cx, cy, z = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
+    local cx, cy, z = math.floor(player:getX()), math.floor(player:getY()), 0
     local x0, y0, x1, y1 = cx - Watch.REACH, cy - Watch.REACH, cx + Watch.REACH, cy + Watch.REACH
     local x, y, found, order, squares, seen = x0, y0, {}, {}, 0, 0
     local b, stats = 1, { buildings = 0, ways = 0, changed = 0, removed = 0, let = 0 }
@@ -703,10 +707,22 @@ function Watch.waysJob(player)
         end
         return false
     end
-    local scanned = false
+    local scanned, near = false, false
     return function()
         if not scanned then
             scanned = scan()
+            return false
+        end
+        if not near then
+            -- Buildings kept in reach that this look found nothing of: their ways may all be gone.
+            near = true
+            for _, hit in ipairs(World.near(cx, cy, Watch.REACH)) do
+                local id = hit.b.id
+                if not found[id] and Access.byId[id] then
+                    found[id] = { b = hit.b, ways = {}, keys = {} }
+                    order[#order + 1] = id
+                end
+            end
             return false
         end
         local id = order[b]
@@ -751,7 +767,7 @@ function Watch.wayRemoved(object)
     local player = getSpecificPlayer(0)
     if not sq or not player then return end
     local b, way = Watch.wayOf(object, sq, getCell(), player:getPlayerNum())
-    if not b then return end
+    if not b or way.z ~= 0 then return end
     local Access = require "KnoxAtlas/Access"
     local before = Access.value(b.id)
     way.code = string.find("OULKPBX", way.code, 1, true) and "X" or "x"

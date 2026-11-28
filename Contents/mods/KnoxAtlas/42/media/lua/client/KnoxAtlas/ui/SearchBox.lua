@@ -122,7 +122,7 @@ function SearchBox:pick(result, how)
         Select.rooms(result.title, { result.room }, category and category.icon, result.regions, function(sel)
             local first = sel.list[1]
             if first then Actions.centerOn(first.building.cx, first.building.cy) end
-        end, result.accessIn)
+        end, result.keep)
     elseif result.kind == "building" or result.kind == "room" then
         Select.target(Targets.building(result.building))
         Actions.centerOn(result.x, result.y)
