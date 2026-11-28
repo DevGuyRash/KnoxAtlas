@@ -1395,7 +1395,12 @@ local function findChildren(ctx, job)
     end
     for i, row in ipairs(where.likely) do
         local target = Targets.building(row.building)
-        rows[#rows + 1] = { id = "likely" .. tostring(i), icon = target.icon, label = t("findLikely", target.name, row.special and t("someFixtures") or t("chance" .. Loot.word(row.top)), Game.distance(row.d)),
+        local word = row.special and t("someFixtures") or t("chance" .. Loot.word(row.top))
+        -- Where the game's loot there is not the tables': a few words, and the sentence as the tip.
+        local tag, why = Why.lootTag(row.loot, t), Why.loot(row.loot, t)
+        if tag then word = word .. " (" .. tag .. ")" end
+        rows[#rows + 1] = { id = "likely" .. tostring(i), icon = target.icon, label = t("findLikely", target.name, word, Game.distance(row.d)),
+            tip = why and function() return why end or nil,
             run = function() return Actions.openMap(target.x, target.y, function() Select.item(ctx.group) end) end }
     end
     rows[#rows + 1] = { id = "all", icon = "map_question", label = t("findAll"), run = function() return Actions.openMap(nil, nil, function() Select.item(ctx.group) end) end }

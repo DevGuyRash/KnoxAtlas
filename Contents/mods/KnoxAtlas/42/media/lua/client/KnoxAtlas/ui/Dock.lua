@@ -174,7 +174,11 @@ local function itemView(sel)
         for _, row in ipairs(w.likely) do
             local b = row.building
             local progress = Memory.progress(b)
-            local sub = t("likelyRow", row.special and t("someFixtures") or t("chance" .. Loot.word(row.top)), Names.room(row.room), containerNames(row.containers))
+            local word = row.special and t("someFixtures") or t("chance" .. Loot.word(row.top))
+            -- Where the game's loot there is not the tables' (Why.lootTag; the building's view says why).
+            local tag = Why.lootTag(row.loot, t)
+            if tag then word = word .. " (" .. tag .. ")" end
+            local sub = t("likelyRow", word, Names.room(row.room), containerNames(row.containers))
             if Memory.finished(b) then sub = t("progress_" .. progress) .. "  -  " .. sub end
             local r = placeRow(Targets.building(b), sub, Game.distance(Util.dist(x, y, b.cx, b.cy)))
             r.faded = Memory.finished(b)
@@ -244,9 +248,10 @@ local function buildingRows(b, rows, sel)
     if not contents then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
         rows[#rows + 1] = { title = Select.waitText(sel) }
-    elseif #contents > 0 then
+    elseif #contents > 0 or contents.loot then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
-        -- Where the game's loot in this building is not the tables', what it is (Why.loot).
+        -- Where the game's loot in this building is not the tables', what it is (Why.loot), also
+        -- when that leaves nothing to list.
         local loot = Why.loot(contents.loot, t)
         if loot then
             for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end

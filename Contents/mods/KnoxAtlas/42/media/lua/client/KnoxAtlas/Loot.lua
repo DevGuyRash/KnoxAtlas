@@ -349,25 +349,31 @@ end
 -- `pct` is the game's percentage with no square (the same rule without RuralLooted), which is
 -- the unclamped one: it is at most max, and max is at most 100. A square with no Region zone at
 -- all gets "General", not null, so RuralLooted does not apply there. Nil where it cannot be told.
+-- Java's (int) of a double, as the game takes RuralLooted: cut toward zero. Nil stays nil.
+function Loot.whole(v)
+    if v == nil then return nil end
+    return v >= 0 and math.floor(v) or -math.floor(-v)
+end
+
 function Loot.namelessPercent(max, untilDays, pct, rural)
     if pct == 0 then return 0 end
     if max == nil or untilDays == nil or pct == nil or rural == nil then return nil end
     if max <= 0 then return 0 end
     if untilDays <= 0 then return max end
-    -- Java's (int) of a double cuts toward zero.
-    local k = rural >= 0 and math.floor(rural) or -math.floor(-rural)
-    local p = pct * k
+    local p = pct * Loot.whole(rural)
     if p < 0 then p = 0 end
     if p > 100 then p = 100 end
     return p
 end
 
--- A chance read from the tables at one loot multiplier, at `factor` times it. The game scales
--- every roll's chance by the multiplier; a chance in the tables is several rolls and entries
--- put together, which are not kept, so it is taken as many small ones: 1 - (1 - c)^factor. That
--- is exact for one roll of a small chance, and it gives the same whether a container's chance or
--- a building's is scaled. The true figure lies between it and min(1, c * factor), and is nearer
--- to it the smaller the chances it was made of (most loot weights are a few in a hundred).
+-- A chance read from the tables at one loot multiplier, estimated at `factor` times it. The game
+-- scales every roll's chance by the multiplier; a chance in the tables is rolls, entries and the
+-- share of the draw a list has, put together, and the parts are not kept, so it is taken as made
+-- of many small rolls: 1 - (1 - c)^factor. It gives the same whether a container's chance or a
+-- building's is scaled. It is close where the chance is made of many small rolls drawn every
+-- time (one roll of 0.32 at 0.75: 0.251 against the game's 0.24); it is further off for a list
+-- drawn only some of the time (half the time, 20 rolls of 0.1, at half the multiplier: 0.251
+-- against the game's 0.321). So it is said to be an estimate.
 function Loot.rescale(chance, factor)
     if factor == 1 or chance <= 0 then return chance end
     if factor <= 0 then return 0 end

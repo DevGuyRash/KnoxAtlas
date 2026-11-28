@@ -205,31 +205,52 @@ end
 -- Read once from the metagrid's list of every zone (IsoMetaGrid.getZones), a few hundred a
 -- step, into flat lists: World.regions = { n, x, y, w, h (ints, a zone covering x .. x + w - 1
 -- as Zone.contains does), named (false where the name is null), rect (false for a polygon,
--- whose box is all that is kept), nameless = the indices of those with no name }. A metagrid
--- with no zones at all is taken as zones not known on this client (a multiplayer client may
--- have none), and World.regions stays nil.
+-- whose box is all that is kept), nameless = the indices of those with no name, near[k] = the
+-- named ones whose box meets that of nameless zone k }. Only zones on z 0: the game asks for
+-- the region at (x, y, 0), and Zone.contains wants the zone's own z. No Region zone at all is
+-- taken as the zones not known on this client (a multiplayer client may have none; the 42.22.2
+-- maps have 168, all named), and World.regions is then nil.
 World.regions = nil
 World.REGION_ZONES_A_STEP = 200
+
+local function boxesMeet(R, a, c)
+    return R.x[a] < R.x[c] + R.w[c] and R.x[c] < R.x[a] + R.w[a] and R.y[a] < R.y[c] + R.h[c] and R.y[c] < R.y[a] + R.h[a]
+end
+
 function World.regionsBuilder(zones)
-    local R = { n = 0, x = {}, y = {}, w = {}, h = {}, named = {}, rect = {}, nameless = {} }
-    local total = zones and zones:size() or 0
-    local i = 0
+    local R = { n = 0, x = {}, y = {}, w = {}, h = {}, named = {}, rect = {}, nameless = {}, near = {} }
+    local i, pairing = 0, 0
     return function()
-        local stop = math.min(i + World.REGION_ZONES_A_STEP, total)
-        while i < stop do
-            local zone = zones:get(i)
-            i = i + 1
-            if zone and zone:getType() == "Region" then
-                local n = R.n + 1
-                R.n = n
-                R.x[n], R.y[n], R.w[n], R.h[n] = zone:getX(), zone:getY(), zone:getWidth(), zone:getHeight()
-                R.named[n] = zone:getName() ~= nil
-                R.rect[n] = zone:isRectangle() == true
-                if not R.named[n] then R.nameless[#R.nameless + 1] = n end
+        -- The list is asked its size each step: it is the game's, and could change meanwhile.
+        local total = zones and zones:size() or 0
+        if i < total then
+            local stop = math.min(i + World.REGION_ZONES_A_STEP, total)
+            while i < stop do
+                local zone = zones:get(i)
+                i = i + 1
+                if zone and zone:getType() == "Region" and zone:getZ() == 0 then
+                    local n = R.n + 1
+                    R.n = n
+                    R.x[n], R.y[n], R.w[n], R.h[n] = zone:getX(), zone:getY(), zone:getWidth(), zone:getHeight()
+                    R.named[n] = zone:getName() ~= nil
+                    R.rect[n] = zone:isRectangle() == true
+                    if not R.named[n] then R.nameless[#R.nameless + 1] = n end
+                end
             end
+            return false
         end
-        if i < total then return false end
-        if total > 0 then World.regions = R else World.regions = nil end
+        -- Then, one nameless zone a step, the named ones that reach into it.
+        pairing = pairing + 1
+        local k = R.nameless[pairing]
+        if k then
+            local list = {}
+            for c = 1, R.n do
+                if R.named[c] and boxesMeet(R, k, c) then list[#list + 1] = c end
+            end
+            R.near[k] = list
+            return false
+        end
+        if R.n > 0 then World.regions = R else World.regions = nil end
         return true
     end
 end
@@ -242,26 +263,33 @@ end
 --   "regional"  no square of it is under a Region zone with no name: it does not
 --   "nameless"  all of it lies in a rectangular Region zone with no name and no named Region
 --               zone reaches it: it does, on every square
---   "partly"    some squares may be and some not, or which Region zone the game takes first
---               where two overlap is not known
+--   "partly"    it may on some squares or all, and which is not known: a zone with no name
+--               reaches part of it, or only its box is known (a polygon), or a named Region
+--               zone reaches it too and which one the game takes first is not known
 --   nil         not known: the map's zones are not read (not yet, or not on this client)
+-- Worked out once a building for each read of the zones (b.lootIn, b.lootZone), and only on a
+-- map that has a Region zone with no name.
 function World.lootZoneOf(b)
     local R = World.regions
     if not R then return nil end
     if #R.nameless == 0 then return "regional" end
-    local reached, covered = false, false
+    if b.lootIn == R then return b.lootZone end
+    local state, cover = "regional", nil
     for _, k in ipairs(R.nameless) do
         if touches(R, k, b) then
-            reached = true
-            if R.rect[k] and R.x[k] <= b.x and b.x2 <= R.x[k] + R.w[k] and R.y[k] <= b.y and b.y2 <= R.y[k] + R.h[k] then covered = true end
+            state = "partly"
+            if R.rect[k] and R.x[k] <= b.x and b.x2 <= R.x[k] + R.w[k] and R.y[k] <= b.y and b.y2 <= R.y[k] + R.h[k] then cover = k end
         end
     end
-    if not reached then return "regional" end
-    if not covered then return "partly" end
-    for k = 1, R.n do
-        if R.named[k] and touches(R, k, b) then return "partly" end
+    if cover then
+        -- A named zone that reaches the building reaches the zone it lies in, so only those are asked.
+        state = "nameless"
+        for _, c in ipairs(R.near[cover] or {}) do
+            if touches(R, c, b) then state = "partly" break end
+        end
     end
-    return "nameless"
+    b.lootIn, b.lootZone = R, state
+    return state
 end
 
 -- The region of a building (its middle), worked out once.

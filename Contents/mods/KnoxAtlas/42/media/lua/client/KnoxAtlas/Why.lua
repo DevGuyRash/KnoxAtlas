@@ -50,12 +50,24 @@ function Why.evidence(result, say, ago)
 end
 
 -- What the game's loot multiplier is where a chance was worked out, where that is not simply the
--- one the loot tables were read at (Search.lootNote): note = { zone, here, elsewhere, rural },
--- here and elsewhere as percentages of the starting loot (here nil where it is not known).
+-- one the loot tables were read at (Search.lootNote): note = { zone, near, here, elsewhere,
+-- tables, rural, whole }, here (under a Region zone with no name), elsewhere (the game's in a
+-- named region or none) and tables (what the chances were read at) as percentages of the
+-- starting loot, nil where not known; rural is RuralLooted and whole the number the game takes
+-- of it. `near`: about the buildings an area counts, said so.
 function Why.loot(note, say)
     if not note or not note.zone then return nil end
     local function pct(v) return v and tostring(math.floor(v + 0.5)) or "?" end
-    return say("why_loot_" .. note.zone, pct(note.here), pct(note.elsewhere), note.rural ~= nil and tostring(note.rural) or "?")
+    local rural = say("why_ruralAs", note.rural ~= nil and tostring(note.rural) or "?", note.whole ~= nil and tostring(note.whole) or "?")
+    local line = say("why_loot_" .. note.zone, pct(note.here), pct(note.elsewhere), pct(note.tables), rural)
+    if note.near then line = say("why_lootNear", line) end
+    return line
+end
+
+-- A few words for a row that has no room for the sentence (Why.loot says the rest).
+function Why.lootTag(note, say)
+    if not note or not note.zone or note.zone == "kind" then return nil end
+    return say("lootTag_" .. note.zone)
 end
 
 -- The whole explanation of a result, one line for each thing worth saying, for the "Why this

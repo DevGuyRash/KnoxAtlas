@@ -6352,9 +6352,9 @@ end)
 -- ItemPickerJava.getActualSpawnChance multiplies every roll's chance by it.
 do
     local Why = require "KnoxAtlas/Why"
-    local function zone(kind, name, x, y, w, h, rect)
+    local function zone(kind, name, x, y, w, h, rect, z)
         return { getType = function() return kind end, getName = function() return name end, getX = function() return x end, getY = function() return y end,
-            getWidth = function() return w end, getHeight = function() return h end, isRectangle = function() return rect ~= false end }
+            getZ = function() return z or 0 end, getWidth = function() return w end, getHeight = function() return h end, isRectangle = function() return rect ~= false end }
     end
     local function readZones(zones)
         local step = World.regionsBuilder(list(zones))
@@ -6419,11 +6419,11 @@ do
             local rows = Search.run("ALL_OF(nails, hammer) WITHIN building", 0, 0, 20)
             local b = at(rows, 50, "building")
             near(b.chance, 0.0307877644, 1e-9) eq(b.loot.zone, "nameless")
-            eq(whyOf(b), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_nameless:60|80|2;why_evidence:ev_likely",
+            eq(whyOf(b), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_nameless:60|80|80|why_ruralAs:2|2;why_evidence:ev_likely",
                 "the explanation says what the game does there, with the figures")
             local other = at(rows, 1000, "building")
             near(other.chance, 0.32 * 0.16, 1e-9) eq(other.loot.zone, "partly")
-            eq(whyOf(other), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_partly:60|80|2;why_evidence:ev_likely")
+            eq(whyOf(other), "why_kind:kind_building;couldTogether:chancePossible: Nails, Hammer;why_loot_partly:60|80|80|why_ruralAs:2|2;why_evidence:ev_likely")
             -- In one room: the same, the hardware store being the only room that has both.
             local r = at(Search.run("ALL_OF(nails, hammer) WITHIN room", 0, 0, 20), 50, "room")
             near(r.chance, 0.0307877644, 1e-9) eq(r.loot.zone, "nameless")
@@ -6431,12 +6431,20 @@ do
             -- the store at 50 supplies both itself; the one at 1000 is the only one within 100 of it.
             local area = Search.run("ALL_OF(nails, hammer) WITHIN area", 0, 0, 20)
             near(at(area, 50, "building").chance, 0.0307877644, 1e-9) eq(at(area, 50, "building").loot.zone, "nameless")
+            eq(Why.loot(at(area, 50, "building").loot, say), "why_lootNear:why_loot_nameless:60|80|80|why_ruralAs:2|2", "said of the buildings it counts")
             near(at(area, 1000, "building").chance, 0.32 * 0.16, 1e-9) eq(at(area, 1000, "building").loot.zone, "partly")
             -- A kind of fixture is no one building: at the tables' multiplier, and said so.
             local f
             for _, row in ipairs(Search.run("ALL_OF(nails, hammer) WITHIN container", 0, 0, 20)) do if row.kind == "fixture" then f = row end end
             near(f.chance, 0.32 * 0.16, 1e-9) eq(f.loot.zone, "kind")
-            eq(Why.loot(f.loot, say), "why_loot_kind:60|80|2")
+            eq(Why.loot(f.loot, say), "why_loot_kind:60|80|80|why_ruralAs:2|2")
+            -- A list only some shelves of the kind draw (a fixture of its own): 80 * 0.8 = 0.64,
+            -- worth a quarter, 0.16; at the factor 0.75, 1 - 0.84^0.75 = 0.1225760906.
+            build({ procedural = { S = { rolls = 1, items = { "Mag", 80 } } },
+                suburbs = { toolstore = { shelf = { procedural = true, procList = { { name = "S", forceForTiles = "salon_1" } } } } }, multiplier = 0.8 })
+            local mag = Search.where({ name = "Mag", types = { "Base.Mag" } }, 0, 0, nil, 5)
+            eq(at(mag.likely, 50).special, true) near(at(mag.likely, 50).top, 0.1225760906, 1e-9) eq(at(mag.likely, 50).loot.zone, "nameless")
+            near(at(mag.likely, 1000).top, 0.16, 1e-9, "the other store is not scaled")
         end)
         Loot.rule, World.regions = nil, nil
     end)
@@ -6461,7 +6469,8 @@ do
             World.regions = nil
             local w = Search.where(Items.byName["Nails"], 0, 0, nil, 10)
             near(at(w.likely, 50).chance, 0.32, 1e-9) eq(at(w.likely, 50).loot.zone, "unknown") eq(at(w.likely, 0).loot.zone, "unknown")
-            eq(Why.loot(at(w.likely, 0).loot, say), "why_loot_unknown:100|80|0.5")
+            eq(Why.loot(at(w.likely, 0).loot, say), "why_loot_unknown:100|80|80|why_ruralAs:0.5|0", "RuralLooted 0.5, which the game takes as 0")
+            eq(Why.lootTag(at(w.likely, 0).loot, say), "lootTag_unknown")
             local f
             for _, row in ipairs(Search.run("ALL_OF(nails, hammer) WITHIN container", 0, 0, 20)) do if row.kind == "fixture" then f = row end end
             eq(f.loot.zone, "kind", "a kind of fixture says it too")
@@ -6480,8 +6489,8 @@ do
             Game.readLootRule()
             getSandboxOptions = saved
             local w = Search.where(Items.byName["Nails"], 0, 0, nil, 10)
-            eq(at(w.likely, 50).loot.zone, "unknown") near(at(w.likely, 50).chance, 0.32, 1e-9) eq(at(w.likely, 0).loot, nil)
-            eq(Why.loot(at(w.likely, 50).loot, say), "why_loot_unknown:?|?|2")
+            eq(at(w.likely, 50).loot.zone, "rule", "the zones are read: it is the rule that is not") near(at(w.likely, 50).chance, 0.32, 1e-9) eq(at(w.likely, 0).loot, nil)
+            eq(Why.loot(at(w.likely, 50).loot, say), "why_loot_rule:?|?|80|why_ruralAs:2|2")
         end)
         Loot.rule, World.regions = nil, nil
     end)
@@ -6512,6 +6521,29 @@ do
                 near(by["Base.Nails"], 0.2511726734, 1e-9) near(by["Base.HammerX"], 0.1225760906, 1e-9, "1 - 0.84^0.75")
                 eq(contents.loot.zone, "nameless")
                 eq(Loot.inRoom("toolstore", 10)[1].chance, 0.32, "the tables' own rows are left as they are")
+                -- 60% diminished and RuralLooted 2: 120, kept to 100, so no loot at all there. Nothing
+                -- is listed, and the view still has the reason.
+                Loot.rule = { pct = 60, nameless = Loot.namelessPercent(60, 100, 60, 2.0), rural = 2.0 }
+                eq(Loot.rule.nameless, 100)
+                for _, b in ipairs(World.buildings) do
+                    if b.x == 50 then Select.target(Targets.building(b)) end
+                end
+                for _ = 1, 200 do Work.tick(3, 3) end
+                contents = Select.current.contents
+                eq(#contents, 0) eq(contents.loot.zone, "nameless") eq(contents.loot.here, 0)
+                eq(at(Search.where(Items.byName["Nails"], 0, 0, nil, 10).likely, 50), nil, "nor is it a likely place")
+                -- Tables read at no loot (100% diminished) and RuralLooted 0.5: none diminished under a
+                -- zone with no name, so loot there the tables hold nothing of; said, not left empty.
+                build({ suburbs = { toolstore = { shelves = { rolls = 1, items = { "Nails", 40 } } } }, multiplier = 0 })
+                Loot.rule = { pct = 100, nameless = Loot.namelessPercent(100, 100, 100, 0.5), rural = 0.5 }
+                eq(Loot.rule.nameless, 0)
+                for _, b in ipairs(World.buildings) do
+                    if b.x == 50 then Select.target(Targets.building(b)) end
+                end
+                for _ = 1, 200 do Work.tick(3, 3) end
+                contents = Select.current.contents
+                eq(#contents, 0) eq(contents.loot.zone, "empty")
+                eq(Why.loot(contents.loot, say), "why_loot_empty:100|0|0|why_ruralAs:0.5|0")
                 Select.clear()
             end)
             getTimestampMs, getSpecificPlayer, WorldMapVisited = clock, player, visited
@@ -6550,13 +6582,15 @@ do
         eq(Loot.namelessPercent(20, 100, 5, nil), nil, "RuralLooted not read: not known")
         eq(Loot.namelessPercent(nil, 100, 0, nil), 0, "nothing diminished is the same everywhere, known or not")
     end)
-    test("diminishing loot: a chance at another multiplier, and where the true one lies", function()
+    test("diminishing loot: a chance at another multiplier is an estimate, 1 - (1 - c)^factor", function()
         eq(Loot.rescale(0.32, 1), 0.32) eq(Loot.rescale(0, 1.25), 0) eq(Loot.rescale(0.5, 0), 0, "no loot at all there") eq(Loot.rescale(1, 0.75), 1)
-        -- One roll of 0.4 * 0.8 = 0.32 in the tables; at 0.6 the engine's chance is 0.24, at 1.0 it is 0.4.
-        local down, up = Loot.rescale(0.32, 0.75), Loot.rescale(0.32, 1.25)
-        near(down, 0.2511726734, 1e-9) near(up, 0.3825011674, 1e-9)
-        eq(0.24 <= down, true, "lower: the engine's figure for one roll (c * factor) is at most the estimate")
-        eq(up <= 0.4 and 0.4 <= math.min(1, 0.32 * 1.25) + 1e-12, true, "higher: the engine's figure is between the estimate and c * factor")
+        -- One roll of 0.4 * 0.8 = 0.32 in the tables: 1 - 0.68^0.75 = 0.2511726734 at 0.6, where the
+        -- engine's is 0.4 * 0.6 = 0.24; 1 - 0.68^1.25 = 0.3825011674 at 1.0, where it is 0.4.
+        near(Loot.rescale(0.32, 0.75), 0.2511726734, 1e-9) near(Loot.rescale(0.32, 1.25), 0.3825011674, 1e-9)
+        -- A list drawn half the time, 20 rolls of 0.1: 0.5 * (1 - 0.9^20) = 0.4392116727 in the tables;
+        -- at half the multiplier the engine's is 0.5 * (1 - 0.95^20) = 0.3207570388, and the
+        -- estimate 1 - (1 - 0.4392116727)^0.5 = 0.2511419846 is well under it: an estimate, said so.
+        near(Loot.rescale(0.5 * (1 - 0.9 ^ 20), 0.5), 0.2511419846, 1e-9)
         -- Scaling a container's chance and then taking three rooms of it is scaling the three.
         near(1 - (1 - Loot.rescale(0.1, 0.75)) ^ 3, Loot.rescale(1 - 0.9 ^ 3, 0.75), 1e-12)
     end)
@@ -6575,9 +6609,23 @@ do
         -- An empty name is not a null one: the game does not take RuralLooted in there.
         readZones({ zone("Region", "", 40, -10, 40, 30) })
         eq(World.lootZoneOf(box(50, 0, 60, 10)), "regional")
-        -- No zones at all on this client: not known, not "regional".
+        -- A Region zone on another floor: the game asks for the region at z 0, so it is not one.
+        readZones({ zone("Region", "WestPoint", 0, 0, 30, 30), zone("Region", nil, 40, -10, 40, 30, true, 1) })
+        eq(World.lootZoneOf(box(50, 0, 60, 10)), "regional") eq(World.regions.n, 1)
+        -- No zones at all on this client, or zones but no Region zone: not known, not "regional".
         readZones({})
         eq(World.regions, nil) eq(World.lootZoneOf(box(50, 0, 60, 10)), nil)
+        readZones({ zone("TownZone", "", 0, 0, 2000, 2000) })
+        eq(World.regions, nil) eq(World.lootZoneOf(box(50, 0, 60, 10)), nil)
+        -- Worked out once a building for each read of the zones, and again after the next read.
+        local b = box(50, 0, 60, 10)
+        readZones(ZONES)
+        eq(World.lootZoneOf(b), "nameless")
+        World.regions.x[2] = 5000
+        eq(World.lootZoneOf(b), "nameless", "the same read: the answer kept")
+        readZones({ ZONES[1], ZONES[3], ZONES[4] })
+        eq(World.lootZoneOf(b), "regional", "a new read: asked again")
+        World.regions = nil
     end)
     test("diminishing loot: the Region zones are read from every zone a few hundred a step, put in place whole", function()
         local zones = {}
@@ -6585,7 +6633,8 @@ do
         World.regions = "before"
         local step = World.regionsBuilder(list(zones))
         eq(step(), false) eq(World.regions, "before", "the old ones are kept until the last step")
-        eq(step(), false) eq(step(), true, "200 a step: three steps for 450")
+        eq(step(), false) eq(step(), false, "200 a step: three steps for 450")
+        eq(step(), false, "then a step for the one with no name") eq(World.regions, "before") eq(step(), true)
         eq(World.regions.n, 1) eq(World.regions.x[1], 300) eq(#World.regions.nameless, 1)
         World.regions = nil
     end)
