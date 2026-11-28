@@ -446,6 +446,8 @@ function SearchBox:show(text, job, began)
     self.shown = results
     for _, result in ipairs(results) do
         local row = { title = result.title, result = result, run = function() self:pick(result, "mouse") end }
+        -- Every result's menu ends with "Why this result": all of its reasons, evidence and age.
+        local function open(actions, ctx, sx, sy) return Menus.open(Actions.withWhy(actions, result), ctx, sx, sy) end
         -- A saved search or collection is opened, not picked.
         local entry = Picked.entry(result)
         if entry then
@@ -481,15 +483,15 @@ function SearchBox:show(text, job, began)
                 row.sub = result.search.query
                 -- Made with other mods, another version or language, the same words may mean other things.
                 if not Actions.sameMade(result.search.made) then row.right = t("otherMods") end
-                row.menu = function(_, sx, sy, list) Menus.open(Actions.savedSearch(result.search), { surface = "results", focus = list }, sx, sy) end
+                row.menu = function(_, sx, sy, list) open(Actions.savedSearch(result.search), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "recipe" then
                 row.menu = function(_, sx, sy, list)
-                    Menus.open(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
+                    open(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
                 end
             elseif result.kind == "model" then
                 row.right = result.count > 0 and t("modelYours", tostring(result.count)) or nil
                 row.menu = function(_, sx, sy, list)
-                    Menus.open(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
+                    open(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = list }, sx, sy)
                 end
             elseif result.kind == "setting" then
                 local id = result.setting
@@ -497,7 +499,7 @@ function SearchBox:show(text, job, began)
                 if Options.source(id) == "world" then parts[#parts + 1] = t("settingThisWorld") end
                 row.sub = table.concat(why(result, parts), "  -  ")
                 row.right = Options.text(id)
-                row.menu = function(_, sx, sy, list) Menus.open(Actions.settingMenu(id), { surface = "results", focus = list }, sx, sy) end
+                row.menu = function(_, sx, sy, list) open(Actions.settingMenu(id), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "listed" then
                 local v = result.listed
                 local Packs = require "KnoxAtlas/Packs"
@@ -513,22 +515,25 @@ function SearchBox:show(text, job, began)
                 row.right = Game.distance(result.d)
                 row.menu = function(_, sx, sy, list)
                     local target = Targets.listed(v)
-                    Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
+                    open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
                 end
             elseif result.kind == "source" then
                 row.sub = table.concat(why(result, { t("kind_source"), Actions.sourceState(result.source) }), "  -  ")
-                row.menu = function(_, sx, sy, list) Menus.open(Actions.sourceMenu(result.source), { surface = "results", focus = list }, sx, sy) end
+                row.menu = function(_, sx, sy, list) open(Actions.sourceMenu(result.source), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "collection" then
                 row.right = t("membersCount", tostring(#result.collection.members))
-                row.menu = function(_, sx, sy, list) Menus.open(Actions.savedCollection(result.collection), { surface = "results", focus = list }, sx, sy) end
+                row.menu = function(_, sx, sy, list) open(Actions.savedCollection(result.collection), { surface = "results", focus = list }, sx, sy) end
             elseif result.d then row.right = Game.distance(result.d) end
             if result.kind == "saved" or result.kind == "vehicle" or result.kind == "street" then
                 row.menu = function(_, sx, sy, list)
                     local target = result.kind == "saved" and Targets.saved(result.place) or (result.kind == "vehicle" and Targets.vehicle(result.vehicle))
                         or { kind = "point", name = result.title, x = result.x, y = result.y, z = result.z, icon = "map_target" }
-                    Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
+                    open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
                 end
             end
+        end
+        if not row.menu then
+            row.menu = function(_, sx, sy, list) open({}, { surface = "results", focus = list }, sx, sy) end
         end
         rows[#rows + 1] = row
     end

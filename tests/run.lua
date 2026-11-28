@@ -5133,6 +5133,61 @@ do
         eq(text, 'kind:vehicle id:"base.stepvan_citr8"') eq(names(text), "Delivery") eq(Query.print(Query.parse(text)), text)
         Memory.vehicles = {}
     end)
+    -- "Why this result" (QRY-08): every reason, the evidence and the age, a line each. `say`
+    -- writes the key and its arguments, so each line is checked as the words that were meant.
+    local Why = require "KnoxAtlas/Why"
+    local function say(key, ...) if select("#", ...) == 0 then return key end return key .. ":" .. table.concat({ ... }, "|") end
+    local function lines(result, extra)
+        local env = { say = say, ago = function(newest) return "ago" .. tostring(newest) end, chance = function(c) return c >= 0.3 and "Common" or "Rare" end,
+            source = function(id) return string.upper(id) end }
+        for k, v in pairs(extra or {}) do env[k] = v end
+        return table.concat(Why.lines(result, env), ";")
+    end
+    test("why this result: each reason, the evidence and the age as lines of their own", function()
+        eq(lines({ kind = "item", why = { "name=hammer", "cat=tool" }, evidence = { "seen", "likely" }, newest = 8 }),
+            "why_kind:kind_item;why_matched:why_name:hammer;why_matched:why_field:cat|tool;why_evidence:ev_seen:ago8;why_evidence:ev_likely",
+            "seen with its age, then the loot tables; nothing more about the age, it was said")
+        eq(lines({ kind = "item", why = { "name=nails" }, evidence = { "definition" } }),
+            "why_kind:kind_item;why_matched:why_name:nails;why_evidence:ev_definition;why_neverSeen", "an item never seen says so")
+        eq(lines({ kind = "saved", evidence = { "saved" } }), "why_kind:kind_saved;why_matchedNone;why_evidence:ev_saved", "only filters: said, and no age to ask for")
+        eq(lines({ kind = "vehicle", why = { "name=van" }, evidence = { "seen" } }), "why_kind:kind_vehicle;why_matched:why_name:van;why_evidence:ev_seenNoAge")
+        eq(lines({ kind = "x", why = { "name=a" }, evidence = { "listed" }, newest = 5 }), "why_kind:kind_x;why_matched:why_name:a;why_evidence:ev_listed;why_lastSeen:ago5",
+            "a last look that no evidence line says is its own line")
+        eq(lines({ kind = "x", why = { "name=a" } }), "why_kind:kind_x;why_matched:why_name:a", "no evidence class, nothing to say of it")
+        eq(lines({ kind = "model", why = { "unknown=age" }, evidence = { "definition" } }), "why_kind:kind_model;why_matched:why_unknown:age;why_evidence:ev_definition;why_neverSeen")
+    end)
+    test("why this result: parts, chance, size of the area, sources", function()
+        local got = lines({ kind = "building", parts = { "Nails", "Hammer" }, chance = 0.5, evidence = { "likely" }, seenParts = 1, radius = 100, apart = 12.7 })
+        eq(got, "why_kind:kind_building;couldTogether:chanceCommon: Nails, Hammer;withinTiles:100|12;seenOfParts:1|2;why_evidence:ev_likely", "a part of 12.7 tiles is told as 12 whole tiles")
+        eq(lines({ kind = "container", parts = { "A", "B" }, seenHere = true, evidence = { "seen" }, newest = 2 }), "why_kind:kind_container;seenTogether: A, B;why_evidence:ev_seen:ago2")
+        eq(lines({ kind = "stop", parts = { "A", "B" }, here = { "A" }, evidence = { "likely" } }), "why_kind:kind_stop;stopSupplies:A;why_evidence:ev_likely")
+        eq(lines({ kind = "fixture", parts = { "A" }, evidence = { "likely" } }), "why_kind:kind_fixture;A;why_evidence:ev_likely", "no chance given: not made up")
+        local listed = { sources = { "a", "b" }, nameFrom = "a", independent = 2, others = { { field = "name", from = "b", value = "Hall" }, { field = "cat", from = "b", value = "x" } } }
+        eq(lines({ kind = "listed", why = { "name=hall" }, listed = listed, evidence = { "listed" } }),
+            "why_kind:kind_listed;why_matched:why_name:hall;why_listed:listedMore:A|1;why_listedNote:listedAgree:2;why_listedNote:listedOther:B|Hall;why_listedNote:listedNoFloor;why_evidence:ev_listed",
+            "two sources, they agree, one calls it another name, no floor; the other field is not a name")
+        listed = { sources = { "a" }, independent = 1, others = {}, z = 0 }
+        eq(lines({ kind = "listed", why = { "name=hall" }, listed = listed, evidence = { "listed" } }), "why_kind:kind_listed;why_matched:why_name:hall;why_listed:listedFrom:A;why_evidence:ev_listed")
+    end)
+    test("why this result is an entry of every result's menu, with a row for each line", function()
+        index()
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local Actions = require "KnoxAtlas/ui/Actions"
+        local result = { kind = "item", why = { "name=hammer", "cat=tool" }, evidence = { "seen" }, newest = 90 }
+        local before = #Actions.place
+        local menu = Actions.withWhy(Actions.place, result)
+        eq(#Actions.place, before, "the shared list is left as it is") eq(#menu, before + 1) eq(menu[#menu].id, "why")
+        local old = getGameTime
+        getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+        local rows = menu[#menu].children()
+        getGameTime = old
+        -- kind, two reasons, one evidence: four lines, each an info row that does nothing.
+        eq(#rows, 4)
+        for i, r in ipairs(rows) do eq(r.info, true) eq(r.run, nil) eq(r.id, "why" .. i) assert(r.label ~= "", "a line to read") end
+        eq(#Actions.withWhy(nil, result), 1, "a result with no menu of its own still has this one")
+    end)
     test("how far off the route covers listed places, vehicles and streets at the point they are shown", function()
         index()
         local function along(_, y) return math.abs(y) end
