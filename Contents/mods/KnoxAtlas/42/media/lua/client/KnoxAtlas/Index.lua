@@ -17,6 +17,7 @@ Index.KEYS = { "game", "mods", "map", "loot" }
 Index.PARTS = {
     { name = "items", needs = { "game", "mods" }, jobs = { "items" } },
     { name = "recipes", needs = { "game", "mods" }, after = { "items" }, jobs = { "recipes" } },
+    { name = "models", needs = { "game", "mods" }, jobs = { "models" } },
     { name = "buildings", needs = { "game", "mods", "map" }, jobs = { "buildings" } },
     { name = "basements", needs = {}, after = { "buildings" }, jobs = { "basements" } },
     { name = "loot", needs = { "game", "mods", "loot" }, jobs = { "loot" } },

@@ -26,6 +26,7 @@ local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
 local Log = require "KnoxAtlas/Log"
 local Picked = require "KnoxAtlas/Picked"
+local Why = require "KnoxAtlas/Why"
 local Actions = {}
 local t = Theme.t
 
@@ -819,6 +820,42 @@ function Actions.recipeMenu(entry, searchFor)
     itemRows("makes", entry.outs)
     itemRows("needs", entry.ins)
     return rows
+end
+
+-- A vehicle model found by search (`result` has the model entry and how many of the player's
+-- remembered vehicles are of it): what it is, and a search for those vehicles, by the model's
+-- script ID, which a remembered vehicle keeps (`searchFor(text)` puts text in the field).
+function Actions.modelMenu(result, searchFor)
+    local entry = result.model
+    local rows = { { id = "about", info = true, label = t("model_about", entry.moduleName, entry.full) } }
+    if (result.count or 0) > 0 then
+        rows[#rows + 1] = { id = "find", label = t("model_find", tostring(result.count)),
+            run = function() searchFor("kind:vehicle " .. Query.term("id", { entry.idList[1] })) return "searched" end }
+    else
+        rows[#rows + 1] = { id = "none", info = true, label = t("model_none") }
+    end
+    return rows
+end
+
+-- "Why this result" in the menu of a result: every reason, the evidence and the age as rows
+-- to read (Why.lines), where the row on the list can say only a line cut to fit (PRD QRY-08).
+function Actions.whyThis(result)
+    return { id = "why", icon = "map_question", label = function() return t("whyThis") end, children = function()
+        local Packs = require "KnoxAtlas/Packs"
+        local lines = Why.lines(result, { say = t, ago = function(newest) return Actions.ago(getGameTime():getWorldAgeHours() - newest) end, chance = Loot.word,
+            source = function(id) local p = Packs.providers[id] return p and p.manifest and p.manifest.name or id end })
+        local rows = {}
+        for i, line in ipairs(lines) do rows[#rows + 1] = { id = "why" .. tostring(i), info = true, label = line } end
+        return rows
+    end }
+end
+
+-- The actions of a result's menu with "Why this result" after them (a copy: the lists are shared).
+function Actions.withWhy(actions, result)
+    local out = {}
+    for i, action in ipairs(actions or {}) do out[i] = action end
+    out[#out + 1] = Actions.whyThis(result)
+    return out
 end
 
 -- Following the player on the map again after browsing it.

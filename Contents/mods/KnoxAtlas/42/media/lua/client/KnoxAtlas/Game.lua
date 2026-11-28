@@ -6,6 +6,7 @@ local Work = require "KnoxAtlas/Work"
 local Util = require "KnoxAtlas/Util"
 local Items = require "KnoxAtlas/Items"
 local Recipes = require "KnoxAtlas/Recipes"
+local Models = require "KnoxAtlas/Models"
 local Loot = require "KnoxAtlas/Loot"
 local World = require "KnoxAtlas/World"
 local Roads = require "KnoxAtlas/Roads"
@@ -227,6 +228,10 @@ local function registerPartitions()
     S.recipes = function(done, failed)
         Work.add("recipes", lazily(function() return Recipes.builder(getScriptManager():getAllCraftRecipes(), getScriptManager():getAllBuildableRecipes()) end), done, failed)
     end
+    -- The vehicle models (the game's vehicle scripts), a few scripts a step.
+    S.models = function(done, failed)
+        Work.add("models", lazily(function() return Models.builder(getScriptManager():getAllVehicleScripts()) end), done, failed)
+    end
     S.buildings = function(done, failed)
         Work.add("buildings", lazily(function() return World.builder(getWorld():getMetaGrid():getBuildings()) end), function()
             -- New buildings have no basements linked: until the linking is done (or if it fails) a
@@ -283,7 +288,7 @@ Index.fresh[#Index.fresh + 1] = function(names)
     Game.ready = true
     local roads = false
     for _, n in ipairs(names) do if n == "roads" or n == "buildings" then roads = true end end
-    Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
+    Log.info("index", { what = "ready", rebuilt = names, items = #Items.groups, recipes = #Recipes.list, models = #Models.list, buildings = World.count, streets = #Roads.streets, junctions = #Roads.nodes,
         roadParts = #(Roads.parts or {}), lootLists = #Loot.order, lootItems = Util.count(Loot.byItem) })
     if roads and Route.exists() then Route.calculate("index ready") end
     if Game.onIndexFresh then Game.onIndexFresh(names) end
