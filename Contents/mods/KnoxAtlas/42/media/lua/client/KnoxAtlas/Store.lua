@@ -5,7 +5,7 @@
 -- anything is written over them.
 local Json = require "KnoxAtlas/Json"
 local Log = require "KnoxAtlas/Log"
-local Store = { root = "KnoxAtlas/", world = nil, FORMAT = 3, readOnly = false, broken = {}, blocked = {} }
+local Store = { root = "KnoxAtlas/", world = nil, FORMAT = 4, readOnly = false, broken = {}, blocked = {} }
 
 local END = "#end"
 

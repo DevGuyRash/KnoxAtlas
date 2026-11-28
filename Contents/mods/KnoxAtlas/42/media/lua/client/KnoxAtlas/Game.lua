@@ -23,6 +23,7 @@ local Options = require "KnoxAtlas/Options"
 local Restock = require "KnoxAtlas/Restock"
 local Revisit = require "KnoxAtlas/Revisit"
 local Journal = require "KnoxAtlas/Journal"
+local Others = require "KnoxAtlas/Others"
 local Game = { ready = false }
 
 function Game.player() return getSpecificPlayer(0) end
@@ -449,6 +450,35 @@ function Game.sight(player)
     if gained > 0 then Log.debug("sighting", { zombies = #points / 2, areas = Sightings.count, new = Sightings.count - before, x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
 end
 
+-- Other players this client has loaded (RSP-05), noted as where and when someone else was
+-- (Others): a container that changed while one was in or near its building is not taken for the
+-- game's doing. getOnlinePlayers() on a client is GameClient.getPlayers(), the IDToPlayerMap the
+-- server fills: every player at connect, but a remote one that has sent nothing for 5 s is taken out
+-- (GameClient.timeoutRemotePlayers), and the server sends a player's moves only to the clients it is
+-- relevant to (UdpConnection.isRelevantTo: their loaded area), so what is left is the players near
+-- enough to be loaded. Local players (this client's, split screen included) are not others. A player
+-- in a vehicle is not noted: the loot window then offers only that vehicle's containers
+-- (ISInventoryPage.refreshBackpacks). Called once a second; nothing in single player.
+function Game.others(player)
+    if not isClient() or isGamePaused() or not Options.get("remember") then return end
+    local list = getOnlinePlayers()
+    local n = list and list:size() or 0
+    if n == 0 then return end
+    local now = getGameTime():getWorldAgeHours()
+    local seen, started = 0, 0
+    for i = 0, n - 1 do
+        local p = list:get(i)
+        if p and p ~= player and not p:isLocalPlayer() and not p:isDead() and not p:getVehicle() then
+            local sq = p:getSquare()
+            local building = sq and sq:getBuilding()
+            local b = building and World.fromDef(building:getDef()) or nil
+            started = started + Others.saw(p:getX(), p:getY(), b and b.id or nil, now)
+            seen = seen + 1
+        end
+    end
+    if started > 0 then Log.debug("others", { what = "another player seen", players = seen, started = started, places = Others.count, x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
+end
+
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
 -- Data kept with the world by modules of their own, each read and written the same way:
@@ -469,6 +499,8 @@ Game.KEPT = {
     { name = "drafts", module = Route.Drafts },
     { name = "sightings", module = Sightings,
         after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end },
+    -- Where other players were seen; a file only a multiplayer world has.
+    { name = "others", module = Others },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -923,6 +955,7 @@ function Game.tick()
         if not isGamePaused() and World.ready then
             Log.guard("position", Watch.position, player)
             Log.guard("vehicles", Vehicles.tick, player, now)
+            Log.guard("others", Game.others, player)
         end
         if Trip.view then
             local v = Trip.view

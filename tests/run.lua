@@ -6343,5 +6343,257 @@ test("lab find: a burnt model is always said burnt, as the game names it", funct
     getTextOrNull, getText = sOr, sT
 end)
 
+-- Other players as a source of change (RSP-05) ------------------------------------------------------
+-- Expected values from the request: in multiplayer a change between two visits while another player was
+-- seen in or near that building is possibly theirs (kept out of the revisit evidence, said so); none
+-- seen is "not known", never "no one"; in single player nothing changes. Cells and spans worked by hand.
+local Others = require "KnoxAtlas/Others"
+do
+    local Watch = require "KnoxAtlas/Watch"
+    local Game = require "KnoxAtlas/Game"
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Revisit = require "KnoxAtlas/Revisit"
+    local Journal = require "KnoxAtlas/Journal"
+    local snapshot = Log.snapshot
+    local saved = { isClient = isClient, getGameTime = getGameTime, instanceof = instanceof, getOnlinePlayers = getOnlinePlayers, isGamePaused = isGamePaused,
+        getSandboxOptions = getSandboxOptions, getServerOptions = getServerOptions, getText = getText, fromDef = World.fromDef }
+    local hour, client, online = 0, true, {}
+    local function java(list) return { size = function() return #list end, get = function(_, i) return list[i + 1] end } end
+    local function building(id) return id and { getDef = function() return { id = id } end } or nil end
+    local function square(x, y, b)
+        local sq = { objects = {} }
+        sq.getX, sq.getY, sq.getZ = function() return x end, function() return y end, function() return 0 end
+        sq.getObjects = function() return java(sq.objects) end
+        sq.getRoom, sq.getBuilding = function() return nil end, function() return building(b) end
+        return sq
+    end
+    local function item(kind) return { getFullType = function() return kind end } end
+    -- A crate on a square, holding the given items; `looted` is what the game would say of it.
+    local function crate(sq, kinds, looted)
+        local o = { classes = { IsoObject = true } }
+        local c = { list = {} }
+        for _, k in ipairs(kinds) do c.list[#c.list + 1] = item(k) end
+        c.getType = function() return "crate" end
+        c.getParent = function() return o end
+        c.getContainingItem, c.getVehiclePart = function() return nil end, function() return nil end
+        c.getItems = function() return java(c.list) end
+        c.isExplored, c.isHasBeenLooted, c.getCustomName = function() return true end, function() return looted end, function() return nil end
+        c.getContentsWeight, c.getCapacity, c.getSourceGrid = function() return 0 end, function() return 50 end, function() return nil end
+        o.getContainerCount = function() return 1 end
+        o.getContainerByIndex = function() return c end
+        o.getSquare = function() return sq end
+        table.insert(sq.objects, o)
+        return c
+    end
+    -- A character as the engine's list gives it.
+    local function character(x, y, b, opts)
+        opts = opts or {}
+        local p = {}
+        p.getX, p.getY = function() return x end, function() return y end
+        p.isLocalPlayer = function() return opts.isLocal == true end
+        p.isDead = function() return opts.dead == true end
+        p.getVehicle = function() return opts.vehicle end
+        p.getSquare = function() return square(math.floor(x), math.floor(y), b) end
+        return p
+    end
+    local me = character(100, 100, "b7", { isLocal = true })
+    local function setup()
+        isClient = function() return client end
+        getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+        instanceof = function(o, cls) return type(o) == "table" and o.classes ~= nil and o.classes[cls] == true end
+        getOnlinePlayers = function() return java(online) end
+        isGamePaused = function() return false end
+        getSandboxOptions = function() return { getOptionByName = function() return nil end } end
+        getServerOptions = function() return { getOptionByName = function() return nil end } end
+        getText = function(k, ...) return string.gsub(k, "^UI_KnoxAtlas_", "") .. "(" .. table.concat({ ... }, ",") .. ")" end
+        World.fromDef = function(def) return def and { id = def.id } or nil end
+        Memory.reset() Watch.reset() Journal.reset() Revisit.reset() Others.reset()
+    end
+    local function restore()
+        for k, v in pairs(saved) do if k ~= "fromDef" then _G[k] = v end end
+        World.fromDef = saved.fromDef
+        Log.snapshot = snapshot
+        Memory.reset() Watch.reset() Journal.reset() Revisit.reset() Others.reset()
+    end
+    local function run(name, fn)
+        test(name, function()
+            setup()
+            local ok, why = pcall(fn)
+            restore()
+            if not ok then error(why, 0) end
+        end)
+    end
+    local function has(text, part) return text ~= nil and string.find(text, part, 1, true) ~= nil end
+
+    run("multiplayer: a container that changed while another player was near is possibly theirs, said so and kept out of the revisit evidence", function()
+        client = true
+        -- Two crates looked into at hour 10: one in building b7 at (100, 100), one far off in b8 at (1000, 1000).
+        local near = crate(square(100, 100, "b7"), { "Base.Axe" }, false)
+        local far = crate(square(1000, 1000, "b8"), { "Base.Axe" }, false)
+        hour = 10
+        Watch.see(near, "test", true) Watch.see(far, "test", true)
+        -- Hour 11: another player stands at (105, 102), inside b7; this client's own player is in the list too.
+        hour = 11
+        online = { me, character(105, 102, "b7") }
+        Game.others(me)
+        -- Hour 12: both crates gained nails.
+        hour = 12
+        online = {}
+        near.list[#near.list + 1] = item("Base.Nails")
+        far.list[#far.list + 1] = item("Base.Nails")
+        local rNear, cNear = Watch.see(near, "test", true)
+        local rFar, cFar = Watch.see(far, "test", true)
+        eq(cNear.others, "seen", "another player was in that building between hour 10 and hour 12")
+        eq(cFar.others, "unseen", "none seen near the far one: not known, not no one")
+        -- The journal says so, and never that the game restocked it.
+        eq(#Journal.entries, 2)
+        local eNear, eFar = Journal.entries[1], Journal.entries[2]
+        eq(eNear.others, "seen") eq(eFar.others, "unseen")
+        local wNear, wFar = Actions.journalWhat(eNear), Actions.journalWhat(eFar)
+        assert(has(wNear, "journalOthersSeen"), wNear) assert(has(wNear, "journalCounts(1,0)"), wNear)
+        assert(has(wFar, "journalOthersUnseen"), wFar)
+        assert(not has(wNear, "restock") and not has(wFar, "restock"), "not said as restocking")
+        assert(has(Actions.changeText(rNear), "changeOthers"), "the container's own change says possibly another player")
+        assert(not has(Actions.changeText(rFar), "changeOthers"))
+        -- Revisit evidence: only the far one counts (one outcome, new contents found); the near one is in no group.
+        local outcomes, groups = 0, 0
+        for _, g in pairs(Revisit.groups) do groups = groups + 1 outcomes = outcomes + g.s + g.f end
+        eq(groups, 1) eq(outcomes, 1, "the pair with another player near is neither counted nor pooled")
+        eq(Revisit.hypo.n, 1, "and not weighed against the respawn interval: only the far pair was")
+        -- Saved and read back, the entries still say it.
+        Journal.load(Json.decode(Json.encode(Journal.rows())))
+        eq(Journal.entries[1].others, "seen") eq(Journal.entries[2].others, "unseen")
+    end)
+
+    run("multiplayer: a revisit with nothing new while another player was near is not counted either", function()
+        client = true
+        local c = crate(square(100, 100, "b7"), { "Base.Axe" }, false)
+        hour = 10 Watch.see(c, "test", true)
+        hour = 10.5 online = { character(90, 110, nil) } Game.others(me)
+        hour = 12 online = {}
+        local _, change = Watch.see(c, "test", true)
+        eq(change, nil, "nothing changed")
+        eq(Util.count(Revisit.groups), 0, "another player 10 tiles off could have taken new loot first")
+        eq(#Journal.entries, 0)
+    end)
+
+    run("multiplayer: the revisit text says when another player was near since the last look", function()
+        client = true
+        local c = crate(square(100, 100, "b7"), { "Base.Axe" }, false)
+        hour = 10 local r = Watch.see(c, "test", true)
+        hour = 11
+        local before = Actions.revisitText(r)
+        assert(not has(before, "revisitOthers"), before)
+        online = { character(101, 101, "b7") } Game.others(me)
+        hour = 12
+        local after = Actions.revisitText(r)
+        assert(has(after, "revisitOthers"), after)
+    end)
+
+    run("single player: nothing is noted of other players and nothing changes in the journal or the revisits", function()
+        client = false
+        -- Looted is known in single player: the game says this crate was taken from.
+        local c = crate(square(100, 100, "b7"), { "Base.Axe" }, true)
+        hour = 10 Watch.see(c, "test", true)
+        hour = 11 online = { me, character(101, 101, "b7") } Game.others(me)
+        eq(Others.count, 0, "nothing read in single player")
+        hour = 12
+        c.list[#c.list + 1] = item("Base.Nails")
+        local r, change = Watch.see(c, "test", true)
+        eq(change.others, nil)
+        eq(Journal.entries[1].others, nil)
+        eq(Actions.journalWhat(Journal.entries[1]), "journalCounts(1,0)", "as before: no word about other players")
+        eq(Actions.changeText(r), "changeAdded(1)")
+        local outcomes = 0
+        for _, g in pairs(Revisit.groups) do outcomes = outcomes + g.s + g.f end
+        eq(outcomes, 1, "counted as before")
+        eq(Others.dirty, false, "no file of other players is written in single player")
+    end)
+
+    run("only other players on foot and alive are noted; this client's own players are not others", function()
+        client = true
+        hour = 5
+        online = { me, character(10, 10, nil, { isLocal = true }), character(200, 200, nil, { dead = true }),
+            character(300, 300, nil, { vehicle = {} }), character(40, 40, "b3"), character(500, 520, nil) }
+        Game.others(me)
+        -- (40, 40) is cell 2,2 and building b3; (500, 520) is cell 31,32. Nothing else.
+        eq(Others.count, 3)
+        assert(Others.places["c2,2"] and Others.places["bb3"] and Others.places["c31,32"], "the cells and the building")
+        eq(Others.places["c0,0"], nil, "a second local player (split screen) is not another player")
+        eq(Others.places["c12,12"], nil, "dead") eq(Others.places["c18,18"], nil, "in a vehicle")
+        -- Paused, or memory switched off: nothing read.
+        Others.reset() isGamePaused = function() return true end Game.others(me) eq(Others.count, 0)
+    end)
+end
+
+test("other players: a place keeps spans of when someone was seen, merged within a quarter hour", function()
+    Others.reset()
+    eq(Others.saw(100, 100, nil, 10), 1) eq(Others.saw(101, 100, nil, 10.2), 0, "same cell 6,6, 0.2 h later: the same span")
+    eq(Others.places["c6,6"][1], 10) eq(Others.places["c6,6"][2], 10.2)
+    eq(Others.saw(100, 100, nil, 10.5), 1, "0.3 h after the last: a span of its own")
+    eq(#Others.places["c6,6"], 4)
+    -- Near: the cell and the eight around it. (120, 100) is cell 7,6, next door; (130, 100) is cell 8,6, two away.
+    eq((Others.near(120, 100, nil, 9, 11)), "seen")
+    eq((Others.near(130, 100, nil, 9, 11)), "unseen")
+    -- The interval has to touch a span: seen at 10.2 counts for an interval starting at 10.2, not at 10.21.
+    local state, at = Others.near(100, 100, nil, 10.2, 10.4)
+    eq(state, "seen") eq(at, 10.2)
+    eq((Others.near(100, 100, nil, 10.21, 10.4)), "unseen")
+    -- A big building is one place however far its rooms are apart.
+    Others.saw(300, 300, "b9", 20)
+    eq((Others.near(100, 100, "b9", 19, 21)), "seen")
+    eq((Others.near(100, 100, "b8", 19, 21)), "unseen")
+    eq((Others.near(100, 100, nil, nil, 21)), "unseen", "an interval that is not known is not cleared")
+    Others.reset()
+end)
+
+test("other players: past the most spans the two closest become one, past the most places the oldest goes and is remembered as let go", function()
+    Others.reset()
+    local spans, most = Others.SPANS, Others.MOST
+    Others.SPANS = 2
+    Others.saw(0, 0, nil, 1) Others.saw(0, 0, nil, 5) Others.saw(0, 0, nil, 6)
+    -- Gaps between spans: 5 - 1 = 4 and 6 - 5 = 1, so 5 and 6 become one: { 1, 1, 5, 6 }.
+    local s = Others.places["c0,0"]
+    eq(#s, 4) eq(s[1], 1) eq(s[2], 1) eq(s[3], 5) eq(s[4], 6)
+    eq((Others.near(0, 0, nil, 5.5, 5.6)), "seen", "wider, so possibly more often, never less")
+    Others.reset()
+    Others.SPANS, Others.MOST = spans, 2
+    Others.saw(0, 0, nil, 1) Others.saw(1000, 0, nil, 2) Others.saw(2000, 0, nil, 3)
+    eq(Others.count, 2) eq(Others.places["c0,0"], nil, "the place last seen longest ago went") eq(Others.lost, 1)
+    eq((Others.near(0, 0, nil, 0.5, 4)), "lost", "the interval reaches back to what was let go")
+    eq((Others.near(0, 0, nil, 1.5, 4)), "unseen", "an interval after it is not affected")
+    -- Kept with the world and read back.
+    local rows = Json.decode(Json.encode(Others.rows()))
+    Others.reset() Others.load(rows)
+    eq(Others.count, 2) eq(Others.lost, 1) eq(Others.places["c62,0"][1], 2) eq(Others.dirty, false)
+    for _, bad in ipairs({ { t = "place", k = "c1,1", s = { 1 } }, { t = "place", k = "c1,1", s = { 3, 2 } }, { t = "place", k = "x", s = { 1, 2 } },
+        { t = "place", k = "c1,1", s = { 1, "2" } }, { t = "lost", at = "1" },
+        -- Nine spans, past the eight kept a place.
+        { t = "place", k = "c1,1", s = { 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9 } } }) do
+        eq(Others.accept(bad), nil, Json.encode(bad))
+    end
+    assert(Others.accept({ t = "place", k = "bsome building", s = { 1, 2 } }), "a building id is any text")
+    Others.SPANS, Others.MOST = spans, most
+    Others.reset()
+end)
+
+test("journal: what an entry says of other players is kept, and one it does not know is set aside", function()
+    local Journal = require "KnoxAtlas/Journal"
+    Journal.reset()
+    local rec = { key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate" }
+    Journal.add(rec, { at = 5, since = 1, added = { ["Base.Axe"] = 1 }, removed = {}, others = "lost" }, 5, nil)
+    Journal.add(rec, { at = 6, since = 5, added = {}, removed = { ["Base.Axe"] = 1 }, others = "everyone" }, 6, nil)
+    eq(Journal.entries[1].others, "lost") eq(Journal.entries[2].others, nil, "not a state the journal knows: says nothing")
+    local rows = Journal.rows()
+    eq(Journal.accept(rows[1]), rows[1])
+    rows[2].others = "maybe"
+    eq(Journal.accept(rows[2]), nil, "a row from something newer is set aside, not read as saying nothing")
+    Journal.reset()
+end)
+
+test("a world saved in the new format is not written by an older KnoxAtlas: the format went up for the new rows", function()
+    eq(Store.FORMAT, 4)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

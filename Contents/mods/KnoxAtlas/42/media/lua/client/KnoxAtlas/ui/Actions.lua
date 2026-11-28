@@ -1046,6 +1046,12 @@ function Actions.revisitText(record)
             end
         end
     end
+    -- In multiplayer: another player was seen in or near this building since it was last looked into,
+    -- so whatever is found may be theirs, not the game's (RSP-05). None seen says nothing either way.
+    if isClient() then
+        local seen = require("KnoxAtlas/Others").near(record.x, record.y, record.building, record.at, getGameTime():getWorldAgeHours())
+        if seen == "seen" then text = text .. "  -  " .. t("revisitOthers") end
+    end
     return text
 end
 
@@ -1066,9 +1072,19 @@ local function changeText(record)
     local turned = 0
     for _, n in pairs(record.change.became or {}) do turned = turned + n end
     if turned > 0 then parts[#parts + 1] = t("changeBecame", tostring(turned)) end
+    -- Another player was near between the two visits: possibly theirs (multiplayer only).
+    if record.change.others == "seen" then parts[#parts + 1] = t("changeOthers") end
     return table.concat(parts, ", ")
 end
 Actions.changeText = changeText
+
+-- What a multiplayer entry says of other players between its two visits; nil in single player.
+local function othersText(state)
+    if state == "seen" then return t("journalOthersSeen") end
+    if state == "unseen" then return t("journalOthersUnseen") end
+    if state == "lost" then return t("journalOthersLost") end
+    return nil
+end
 
 -- What a journal entry says happened, by its kind.
 function Actions.journalWhat(e)
@@ -1078,8 +1094,10 @@ function Actions.journalWhat(e)
         if e.why == "world" then return t("journalGapWorld") end
         return t("journalGapUnrecorded")
     end
-    if e.kind == "transform" then return t("journalBecame", tostring(e.turned)) end
-    return t("journalCounts", tostring(e.gained), tostring(e.lost))
+    local what = e.kind == "transform" and t("journalBecame", tostring(e.turned)) or t("journalCounts", tostring(e.gained), tostring(e.lost))
+    local others = othersText(e.others)
+    if others then what = what .. "  -  " .. others end
+    return what
 end
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,

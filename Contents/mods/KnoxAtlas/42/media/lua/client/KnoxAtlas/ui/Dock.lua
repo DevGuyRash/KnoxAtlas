@@ -408,7 +408,8 @@ local function memoryView(sel)
             local when = t("journalBetween", Actions.ago(now - e.since), Actions.ago(now - e.at))
             -- Net changes, what the game turned into something else, and spans nobody saw are said apart.
             local what = Actions.journalWhat(e)
-            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. t("journalHoldsGap") end
+            -- In multiplayer that time cannot rule other players out either, and it is said so.
+            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. (isClient() and t("journalHoldsGapPlayers") or t("journalHoldsGap")) end
             rows[#rows + 1] = { title = e.name or t("journalWorld"), sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
                 run = e.x and function() Actions.centerOn(e.x, e.y) end or nil }
         end
