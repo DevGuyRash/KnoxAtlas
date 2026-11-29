@@ -584,6 +584,8 @@ Game.KEPT = {
     { name = "access", module = require "KnoxAtlas/Access" },
     -- Where other players were seen; a file only a multiplayer world has.
     { name = "others", module = Others },
+    -- After the sightings: spans marked lost when they could not be written (Others.Lost).
+    { name = "otherslost", module = Others.Lost },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -772,9 +774,10 @@ local function saveSoon()
             -- Three rounds in a row: the memory is not held back for good. What was seen of other
             -- players since they were last written is marked lost (a pair over that time is then not
             -- known, never "none seen"), and the rest is saved.
-            local now = getGameTime():getWorldAgeHours()
-            Others.loseSince(Others.savedAt or 0, now)
-            Log.warn("save", { what = "sightings of other players not written three times; marked lost since the last write, the container memory saved", since = Others.savedAt, now = now })
+            if not Game.markOthersLost() then
+                Log.warn("save", { what = "sightings of other players not written, nor their loss; the container memory waits" })
+                return
+            end
         else
             Game.othersFailures = 0
             Others.savedAt = getGameTime():getWorldAgeHours()
@@ -885,6 +888,19 @@ local function stopSaving()
     saving = nil
 end
 
+-- The sightings could not be written: what was seen of other players since they last were is
+-- marked lost, and that mark is written to a small file of its own (Others.Lost). True when it
+-- is on disk, so the container memory may be saved over it; false when not even that could be.
+function Game.markOthersLost()
+    local now = getGameTime():getWorldAgeHours()
+    Others.loseSince(Others.savedAt or 0, now)
+    Others.Lost.add(Others.savedAt or 0, now)
+    if not Store.save("otherslost", Others.Lost.rows()) then return false end
+    Others.Lost.dirty = false
+    Log.warn("save", { what = "sightings of other players not written; marked lost since the last write, the container memory saved", since = Others.savedAt, now = now })
+    return true
+end
+
 -- When the game saves or closes: everything, now.
 function Game.save(why)
     if not Store.world or not Game.loaded then return end
@@ -894,11 +910,21 @@ function Game.save(why)
     stopOthers()
     stopDerived()
     -- Sightings of other players, then the journal and the revisits, before the container memory (see saveSoon).
-    if Others.dirty and Store.save("others", Others.rows()) then Others.dirty = false end
-    for _, k in ipairs(Game.KEPT) do
-        if Game.DERIVED[k.name] and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
+    -- The memory is written only when everything it may be newer than is on disk: a baseline
+    -- saved over a journal entry that was not would lose the change for good.
+    local ready = true
+    if Others.dirty then
+        if Store.save("others", Others.rows()) then Others.dirty, Others.savedAt = false, getGameTime():getWorldAgeHours()
+        elseif not Game.markOthersLost() then ready = false end
     end
-    local cells = Memory.save()
+    for _, k in ipairs(Game.KEPT) do
+        if Game.DERIVED[k.name] and k.module.dirty then
+            if Store.save(k.name, k.module.rows()) then k.module.dirty = false else ready = false end
+        end
+    end
+    local cells = 0
+    if ready then cells = Memory.save()
+    else Log.warn("save", { what = "the container memory not written: what it may be newer than could not be", why = why }) end
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
         if k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end

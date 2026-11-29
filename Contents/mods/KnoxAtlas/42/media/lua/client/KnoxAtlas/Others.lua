@@ -401,6 +401,27 @@ function Others.load(rows)
     Others.dirty = false
 end
 
+-- Spans marked lost because the sightings file could not be written (Game's three-round rule):
+-- kept in a small file of their own ("otherslost"), written before the container memory may be
+-- saved over them, and read back after the sightings (Game.KEPT order), so a restart keeps them.
+Others.Lost = { spans = {}, dirty = false }
+function Others.Lost.accept(row) if row.t == "gaps" and spansOk(row.s) then return row end return nil end
+function Others.Lost.load(rows)
+    Others.Lost.spans = {}
+    for _, row in ipairs(rows or {}) do
+        if Others.Lost.accept(row) then
+            for i = 1, #row.s, 2 do widen(Others.Lost.spans, row.s[i], row.s[i + 1]) widen(Others.gaps, row.s[i], row.s[i + 1]) end
+        end
+    end
+    Others.Lost.dirty = false
+end
+function Others.Lost.rows() return #Others.Lost.spans > 0 and { { t = "gaps", s = copy(Others.Lost.spans) } } or {} end
+function Others.Lost.reset() Others.Lost.spans, Others.Lost.dirty = {}, false end
+function Others.Lost.add(from, to)
+    widen(Others.Lost.spans, from, to)
+    Others.Lost.dirty = true
+end
+
 function Others.reset()
     Others.fine, Others.regions, Others.wide, Others.gaps = level(Others.MOST), level(Others.MOST_REGIONS), level(Others.MOST_WIDE), {}
     Others.dirty = false

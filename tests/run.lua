@@ -6962,6 +6962,55 @@ test("saving: sightings that cannot be written three rounds running are marked l
     Others.reset() Game.othersFailures = 0
 end)
 
+test("saving: the lost mark for sightings that could not be written is on disk, and back after a restart", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local Others = require "KnoxAtlas/Others"
+    local saved = { gt = getGameTime, save = Store.save }
+    local hour = 12
+    getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+    files = {} Store.open(10)
+    Others.reset() Others.Lost.reset() Others.savedAt = 8
+    -- The sightings file cannot be written; any other can.
+    Store.save = function(name, rows) if name == "others" then return false end return saved.save(name, rows) end
+    eq(Game.markOthersLost(), true, "the mark itself was written")
+    -- A restart: the files read back as Game reads them, the sightings first, then the mark.
+    Others.reset() Others.Lost.reset()
+    Others.load(Store.load("others") or {})
+    Others.Lost.load(Store.load("otherslost") or {})
+    eq(Others.near(0, 0, nil, 9, 11), "lost", "between the last write (8) and now (12): not known after the restart")
+    eq(Others.near(0, 0, nil, 6, 7), "unseen", "before it: as it was")
+    -- Not even the mark can be written: the memory is held back (false).
+    Store.save = function() return false end
+    eq(Game.markOthersLost(), false)
+    Store.save, getGameTime = saved.save, saved.gt
+    Others.reset() Others.Lost.reset()
+end)
+test("saving: a full save writes the container memory only when the journal and the revisits it may be newer than were written", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local Journal = require "KnoxAtlas/Journal"
+    local saved = { gt = getGameTime, save = Store.save, memSave = Memory.save, world = Store.world, loaded = Game.loaded, stamp = Store.stamp }
+    getGameTime = function() return { getWorldAgeHours = function() return 5 end } end
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local wrote, refuse = {}, {}
+    Store.stamp = function() return true end
+    Store.save = function(name) wrote[#wrote + 1] = name return not refuse[name] end
+    Memory.save = function() wrote[#wrote + 1] = "memory" return 0 end
+    Store.world, Game.loaded = "test", true
+    local function has(name) for _, n in ipairs(wrote) do if n == name then return true end end return false end
+    Journal.dirty = true refuse.journal = true
+    Game.save("test")
+    eq(has("memory"), false, "the journal was not written: the memory is not written over it")
+    eq(Journal.dirty, true, "and the journal is still to write")
+    wrote, refuse = {}, {}
+    Game.save("test")
+    eq(has("journal"), true) eq(has("memory"), true, "once it is written, the memory is")
+    Store.save, Memory.save, Store.world, Game.loaded, Store.stamp, getGameTime = saved.save, saved.memSave, saved.world, saved.loaded, saved.stamp, saved.gt
+    getTimestampMs = nil
+end)
+
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
 test("partitions: items, recipes and buildings are built aside and put in place whole", function()
     index()
