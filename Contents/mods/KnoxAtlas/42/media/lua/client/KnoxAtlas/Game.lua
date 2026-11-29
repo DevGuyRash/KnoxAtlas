@@ -570,6 +570,8 @@ function Game.Unsaved.accept(row) if row.t == "gap" and type(row.since) == "numb
 function Game.Unsaved.load(rows)
     local Journal = require "KnoxAtlas/Journal"
     Game.Unsaved.rows_ = {}
+    -- Showing these gaps changes nothing to write in the journal.
+    local wasDirty = Journal.dirty
     local now = getGameTime and getGameTime():getWorldAgeHours() or 0
     local days = Options.get("journal")
     for _, row in ipairs(rows or {}) do
@@ -577,10 +579,11 @@ function Game.Unsaved.load(rows)
         if Game.Unsaved.accept(row) and not (days and row.at < now - days * 24) then
             row.loaded = true -- from an earlier session: what it covers is not in this one's journal either
             Game.Unsaved.rows_[#Game.Unsaved.rows_ + 1] = row
-            local e = Journal.gap({ why = "unsaved", since = row.since, at = row.at }, now, days)
-            if e then e.transient = true end
+            -- Transient from the start, so even pruning while it is added never counts it.
+            Journal.gap({ why = "unsaved", since = row.since, at = row.at, transient = true }, now, days)
         end
     end
+    Journal.dirty = wasDirty
     Game.Unsaved.dirty = false
 end
 -- The journal was written: spans from this session are now on disk with it. Those read at load
@@ -877,6 +880,12 @@ saveDerived = function()
         if not out.ok then
             file.module.dirty = true
             if not (Store.readOnly or Store.blocked[file.name]) then waits[#waits + 1] = file.name end
+        elseif file.name == "journal" then
+            -- The journal itself written: this session's kept spans are on disk with it, whatever
+            -- happens to the revisits; and its rows were taken at takenAt.
+            Game.derivedSavedAt = takenAt
+            Game.Unsaved.written()
+            if Game.Unsaved.dirty and Store.save("unsaved", Game.Unsaved.rows()) then Game.Unsaved.dirty = false end
         end
         i, step, out = i + 1, nil, nil
         return false
@@ -889,10 +898,7 @@ saveDerived = function()
                 return
             end
         else
-            Game.derivedFailures, Game.derivedSavedAt = 0, takenAt
-            -- Written again: a gap kept from failed rounds is no longer needed.
-            Game.Unsaved.written()
-            if Game.Unsaved.dirty and Store.save("unsaved", Game.Unsaved.rows()) then Game.Unsaved.dirty = false end
+            Game.derivedFailures = 0
         end
         saveMemory(upTo)
     end, function()
@@ -1007,15 +1013,13 @@ function Game.save(why)
     local derivedOk = true
     for _, k in ipairs(Game.KEPT) do
         if Game.DERIVED[k.name] and k.module.dirty then
-            if Store.save(k.name, k.module.rows()) then k.module.dirty = false
+            if Store.save(k.name, k.module.rows()) then
+                k.module.dirty = false
+                if k.name == "journal" then Game.derivedSavedAt = getGameTime():getWorldAgeHours() Game.Unsaved.written() end
             elseif not (Store.readOnly or Store.blocked[k.name]) then ready, derivedOk = false, false end
         end
     end
-    if derivedOk then
-        Game.derivedFailures, Game.derivedSavedAt = 0, getGameTime():getWorldAgeHours()
-        -- Written: spans kept from failed rounds are no longer needed (written with the rest below).
-        Game.Unsaved.written()
-    end
+    if derivedOk then Game.derivedFailures = 0 end
     local cells = 0
     if ready then cells = Memory.save()
     else Log.warn("save", { what = "the container memory not written: what it may be newer than could not be", why = why }) end

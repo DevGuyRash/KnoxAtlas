@@ -7198,6 +7198,43 @@ test("saving: an earlier session's span merged past 20 stays one of the earlier 
     if not ok then error(why, 0) end
 end)
 
+test("saving: gaps shown from unsaved.txt never push real journal entries out nor mark it changed; the journal written clears this session's spans even when the revisits are not", function()
+    local Game = require "KnoxAtlas/Game"
+    local Journal = require "KnoxAtlas/Journal"
+    local saved = { gt = getGameTime, save = Store.save, saveJob = Store.saveJob, memJob = Memory.saveJob, world = Store.world, loaded = Game.loaded, stamp = Store.stamp }
+    getGameTime = function() return { getWorldAgeHours = function() return 900 end } end
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local ok, why = pcall(function()
+        Journal.reset()
+        for i = 1, Journal.MOST do Journal.entries[i] = { kind = "change", at = 800 + i / 10, since = 700, key = "k" .. i, added = { a = 1 } } end
+        Journal.dirty = false
+        Game.Unsaved.reset()
+        Game.Unsaved.load({ { t = "gap", since = 600, at = 610 }, { t = "gap", since = 620, at = 630 } })
+        local real = 0
+        for _, e in ipairs(Journal.entries) do if not e.transient then real = real + 1 end end
+        eq(real, Journal.MOST, "every real entry kept") eq(Journal.dirty, false, "nothing new to write")
+        eq(#Journal.rows(), Journal.MOST)
+        -- This session's span; then a round where the journal is written and the revisits are not.
+        Game.derivedSavedAt = 880
+        Store.save = function() return true end
+        eq(Game.markDerivedLost({ "journal" }), true)
+        eq(#Game.Unsaved.rows_, 3)
+        local Revisit = require "KnoxAtlas/Revisit"
+        Store.stamp = function() return true end
+        Store.saveJob = function(name, rows) local out = { ok = (name ~= "revisit"), stop = function() end } return function() return true end, out end
+        Memory.saveJob = function() return function() return true end, { written = 0, abandon = function() end } end
+        Store.world, Game.loaded = "test", true
+        Journal.dirty, Revisit.dirty = true, true
+        Game.saveSoon() for _ = 1, 40 do Work.tick(5, 5) end
+        eq(#Game.Unsaved.rows_, 2, "this session's span went with the journal written") eq(Game.derivedSavedAt, 900)
+    end)
+    Store.save, Store.saveJob, Memory.saveJob, Store.world, Game.loaded, Store.stamp, getGameTime = saved.save, saved.saveJob, saved.memJob, saved.world, saved.loaded, saved.stamp, saved.gt
+    getTimestampMs = nil
+    Journal.reset() Game.Unsaved.reset() Game.derivedFailures = 0
+    if not ok then error(why, 0) end
+end)
+
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
 test("partitions: items, recipes and buildings are built aside and put in place whole", function()
     index()

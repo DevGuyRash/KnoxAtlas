@@ -39,7 +39,14 @@ function Journal.prune(now, days)
     for _, e in ipairs(Journal.entries) do
         if not days or now - e.at <= days * 24 then keep[#keep + 1] = e end
     end
-    while #keep > Journal.MOST do table.remove(keep, 1) end
+    -- Gaps shown from unsaved.txt (transient) are not entries of the journal: they do not count
+    -- toward MOST, and never push a real entry out.
+    local real = 0
+    for _, e in ipairs(keep) do if not e.transient then real = real + 1 end end
+    local i = 1
+    while real > Journal.MOST and keep[i] do
+        if keep[i].transient then i = i + 1 else table.remove(keep, i) real = real - 1 end
+    end
     if #keep ~= #Journal.entries then
         Journal.entries = keep
         Journal.dirty = true
@@ -132,7 +139,7 @@ function Journal.gap(info, now, days)
             return e
         end
     end
-    return push({ kind = "gap", at = info.at, since = info.since, why = info.why, key = info.key, x = info.x, y = info.y, z = info.z, name = info.name }, now, days)
+    return push({ kind = "gap", at = info.at, since = info.since, why = info.why, key = info.key, x = info.x, y = info.y, z = info.z, name = info.name, transient = info.transient }, now, days)
 end
 
 -- A session starts: the world age this client last stamped on the world's record, and now.
