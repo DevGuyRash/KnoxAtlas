@@ -421,18 +421,10 @@ local function memoryView(sel)
     if #Journal.entries > 0 then
         rows[#rows + 1] = { header = true, title = t("journal", tostring(#Journal.entries)) }
         for _, e in ipairs(Journal.recent(15)) do
-            -- When it happened is only known to lie between the two visits.
-            local when = t("journalBetween", Actions.ago(now - e.since), Actions.ago(now - e.at))
-            -- Net changes, what the game turned into something else, and spans nobody saw are said apart.
-            local what = Actions.journalWhat(e)
-            -- In multiplayer that time cannot rule other players out either, and it is said so.
-            if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then what = what .. "  -  " .. (isClient() and t("journalHoldsGapPlayers") or t("journalHoldsGap")) end
-            -- What was seen of other players goes beside the name (multiplayer): the line under it is full.
-            local title = e.name or t("journalWorld")
-            local others = Actions.journalOthers(e)
-            if others then title = title .. "  -  " .. others end
-            rows[#rows + 1] = { title = title, sub = what .. "  -  " .. when, icon = e.kind == "gap" and "map_question" or "map_lock",
-                run = e.x and function() Actions.centerOn(e.x, e.y) end or nil }
+            -- What changed, when, and what that time cannot rule out, each on lines of its own.
+            local row = Actions.journalRow(e, now, isClient())
+            row.run = e.x and function() Actions.centerOn(e.x, e.y) end or nil
+            rows[#rows + 1] = row
         end
     end
     if #m.changed > 0 then
@@ -656,6 +648,8 @@ end
 function Dock:layout()
     local pad = Theme.pad
     local w = math.min(400, self.map.width * 0.34)
+    -- First, as rows whose lines are broken to fit are laid out again for it (Rows:setWidth).
+    self.list:setWidth(w - 2)
     self.tabStrip:setWidth(w - 30)
     local top = self.tabStrip.height
     self.top = top
@@ -669,7 +663,6 @@ function Dock:layout()
     self:setX(10)
     self:setY(self.map.height - h - 10)
     self.list:setY(head)
-    self.list:setWidth(w - 2)
     self.list:setHeight(h - head - foot)
     self.list:clamp()
     self.closeButton:setX(w - 26)

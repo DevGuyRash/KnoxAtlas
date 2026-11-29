@@ -5725,11 +5725,12 @@ do
         Access.reset()
         local Watch = require "KnoxAtlas/Watch"
         local Work = require "KnoxAtlas/Work"
-        local saved = { getCell = getCell, getGameTime = getGameTime, getTimestampMs = getTimestampMs, instanceof = instanceof, getSpecificPlayer = getSpecificPlayer }
+        local saved = { getCell = getCell, getGameTime = getGameTime, getTimestampMs = getTimestampMs, instanceof = instanceof, getSpecificPlayer = getSpecificPlayer, IsoDoor = IsoDoor }
         local hour = 12
         getGameTime = function() return { getWorldAgeHours = function() return hour end } end
         getTimestampMs = function() return 0 end
         instanceof = function(o, cls) return type(o) == "table" and o.classes ~= nil and o.classes[cls] == true end
+        IsoDoor = { getDoubleDoorIndex = function(o) return o.part or -1 end } -- no double doors here
         local squares = {}
         getCell = function() return { getGridSquare = function(_, x, y, z) return squares[x .. "," .. y .. "," .. z] end } end
         -- Building 1 of scopeIndex, as the game hands it: a square's building has the def.
@@ -5738,8 +5739,12 @@ do
             local s = { objects = {} }
             s.getX, s.getY, s.getZ = function() return x end, function() return y end, function() return 0 end
             s.getBuilding = function() return inside and house or nil end
+            s.isInARoom = function() return inside end
             s.isCanSee = function() return seen end
             s.getSpecialObjects = function() return list(s.objects) end
+            -- No window frames on these squares (the next test has them).
+            s.getObjects = function() return list(s.objects) end
+            s.hasWindowFrame = function() return false end
             squares[x .. "," .. y .. ",0"] = s
             return s
         end
@@ -5814,6 +5819,142 @@ do
         Watch.wayRemoved({ classes = { IsoObject = true } })
         eq(Access.version, before)
         getCell, getGameTime, getTimestampMs, instanceof, getSpecificPlayer = saved.getCell, saved.getGameTime, saved.getTimestampMs, saved.instanceof, saved.getSpecificPlayer
+        IsoDoor = saved.IsoDoor
+        Access.reset()
+    end)
+
+    -- Engine facts this follows (javap -c, 42.22.2): CellLoader adds a map window frame as an
+    -- IsoWindowFrame with AddObject, so it is in getObjects() and not in getSpecialObjects();
+    -- hasWindow() is an IsoWindow on that edge of its square; canClimbThrough refuses only a
+    -- barricade; it has no isExterior (IsoWindow.isExterior is "exactly one side isInARoom").
+    -- IsoDoor.toggleDoubleDoorObject opens a double door by RemoveTileObject on its middle leaves
+    -- (which fires OnObjectAboutToBeRemoved) and a new door on the square beside.
+    test("access: an empty window frame is a way through; a window taken out of its frame leaves one; a double door opened is not a door taken away", function()
+        scopeIndex()
+        Access.reset()
+        local Watch = require "KnoxAtlas/Watch"
+        local Work = require "KnoxAtlas/Work"
+        local saved = { getCell = getCell, getGameTime = getGameTime, getTimestampMs = getTimestampMs, instanceof = instanceof, getSpecificPlayer = getSpecificPlayer, IsoDoor = IsoDoor }
+        local hour = 20
+        getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+        getTimestampMs = function() return 0 end
+        instanceof = function(o, cls) return type(o) == "table" and o.classes ~= nil and o.classes[cls] == true end
+        IsoDoor = { getDoubleDoorIndex = function(o) return o.part or -1 end }
+        local squares = {}
+        getCell = function() return { getGridSquare = function(_, x, y, z) return squares[x .. "," .. y .. "," .. z] end } end
+        local house = { getDef = function() return building(0, 0, "kitchen", "bedroom") end }
+        -- A square keeps its special objects (doors, windows) and its other objects (frames); the
+        -- game's getObjects holds both, and hasWindowFrame is whether an IsoWindowFrame is among them.
+        local function square(x, y, inside, seen)
+            local s = { special = {}, other = {} }
+            s.getX, s.getY, s.getZ = function() return x end, function() return y end, function() return 0 end
+            s.getBuilding = function() return inside and house or nil end
+            s.isInARoom = function() return inside end
+            s.isCanSee = function() return seen end
+            s.getSpecialObjects = function() return list(s.special) end
+            s.getObjects = function()
+                local all = {}
+                for _, o in ipairs(s.special) do all[#all + 1] = o end
+                for _, o in ipairs(s.other) do all[#all + 1] = o end
+                return list(all)
+            end
+            s.hasWindowFrame = function()
+                for _, o in ipairs(s.other) do if o.classes.IsoWindowFrame then return true end end
+                return false
+            end
+            squares[x .. "," .. y .. ",0"] = s
+            return s
+        end
+        local function noLock() error("a lock was read", 2) end
+        local function window(sq, north)
+            local o = { classes = { IsoObject = true, IsoWindow = true }, isNorth = function() return north end, isOpen = function() return false end, isLocked = noLock,
+                isPermaLocked = noLock, isSmashed = function() return false end, isGlassRemoved = function() return false end, isBarricaded = function() return false end,
+                isExterior = function() return true end, getSquare = function() return sq end }
+            sq.special[#sq.special + 1] = o
+            return o
+        end
+        -- No isExterior: a frame has none, so asking one fails the test.
+        local function frame(sq, north, barricaded)
+            local o = { classes = { IsoObject = true, IsoWindowFrame = true }, isNorth = function() return north end, isBarricaded = function() return barricaded == true end,
+                getSquare = function() return sq end }
+            o.hasWindow = function()
+                for _, w in ipairs(sq.special) do if w.classes.IsoWindow and w.isNorth() == north then return true end end
+                return false
+            end
+            sq.other[#sq.other + 1] = o
+            return o
+        end
+        local function door(sq, north, part)
+            local o = { classes = { IsoObject = true, IsoDoor = true }, part = part, isNorth = function() return north end, isOpen = function() return false end,
+                isLockedByKey = noLock, isLocked = noLock, isBarricaded = function() return false end, isExterior = function() return true end, getSquare = function() return sq end }
+            sq.special[#sq.special + 1] = o
+            return o
+        end
+        local function take(sq, o)
+            for _, l in ipairs({ sq.special, sq.other }) do
+                for i = #l, 1, -1 do if l[i] == o then table.remove(l, i) end end
+            end
+        end
+        for x = -1, 10 do square(x, -1, false, true) end
+        for y = 0, 10 do square(-1, y, false, true) end
+        for x = 0, 10 do for y = 0, 10 do square(x, y, true, true) end end
+        -- North wall (across is y -1, outside): an empty frame, a barricaded empty frame, a frame
+        -- holding a closed window, and an empty frame seen from neither side.
+        frame(squares["2,0,0"], true)
+        frame(squares["4,0,0"], true, true)
+        local win6 = window(squares["6,0,0"], true)
+        frame(squares["6,0,0"], true)
+        frame(squares["8,0,0"], true)
+        squares["8,0,0"].isCanSee = function() return false end
+        squares["8,-1,0"].isCanSee = function() return false end
+        -- Inside, between two rooms: an empty frame on the west edge of 5,5 (across 4,5, also a room).
+        frame(squares["5,5,0"], false)
+        -- West wall (across is x -1, outside): a double door, parts 1 to 4 at y 2 to 5, shut.
+        local leaves = {}
+        for i = 1, 4 do leaves[i] = door(squares["0," .. (i + 1) .. ",0"], false, i) end
+        local player = { getPlayerNum = function() return 0 end, getX = function() return 5 end, getY = function() return 5 end, getZ = function() return 0 end }
+        getSpecificPlayer = function() return player end
+        Work.finish(Watch.waysJob(player))
+        local s = Access.summary("0,0,10,10")
+        eq(s.n, 7, "frames at 2,0 and 4,0, the window at 6,0 (its frame is the window's), the double door's 4 parts")
+        eq(s.codes.o, 1, "the empty frame: a way through, as a window open") eq(s.codes.b, 1, "the barricaded frame") eq(s.codes.c, 1, "the window in its frame")
+        eq(s.codes.C, 4) eq(s.value, "open")
+        local function byKey()
+            local out = {}
+            for _, w in ipairs(Access.ways("0,0,10,10")) do out[w.x .. "," .. w.y .. w.edge] = w end
+            return out
+        end
+        eq(byKey()["8,0N"], nil, "not seen from either side") eq(byKey()["5,5W"], nil, "between two rooms: no way in")
+        -- The window taken out of its frame (OnObjectAboutToBeRemoved with it still there): the
+        -- frame stays, so the way is an empty frame now, not a gap.
+        hour = 21
+        Watch.wayRemoved(win6)
+        take(squares["6,0,0"], win6)
+        eq(byKey()["6,0N"].code, "o") near(byKey()["6,0N"].at, 21)
+        -- The frame at 2,0 taken away with its wall: a gap.
+        local f2 = squares["2,0,0"].other[1]
+        Watch.wayRemoved(f2)
+        take(squares["2,0,0"], f2)
+        eq(byKey()["2,0N"].code, "x")
+        -- The double door opened: the game takes parts 2 and 3 off their squares (the event fires
+        -- for each) and puts an open door on the square beside each. Not a door taken away, by the
+        -- event or by the next look.
+        hour = 22
+        local before = Access.version
+        for i = 2, 3 do
+            Watch.wayRemoved(leaves[i])
+            take(squares["0," .. (i + 1) .. ",0"], leaves[i])
+            leaves[i] = door(squares["1," .. (i + 1) .. ",0"], true, i)
+        end
+        eq(Access.version, before, "the event changed nothing")
+        Work.finish(Watch.waysJob(player))
+        eq(byKey()["0,3W"].code, "C", "kept as last seen: the leaf only swung") eq(byKey()["0,4W"].code, "C") near(byKey()["0,3W"].at, 20)
+        -- Every part of it destroyed: nothing of a double door is left within reach, so the ways are gone.
+        hour = 23
+        for i = 1, 4 do take(leaves[i].getSquare(), leaves[i]) end
+        Work.finish(Watch.waysJob(player))
+        for y = 2, 5 do eq(byKey()["0," .. y .. "W"].code, "X", "0," .. y) end
+        getCell, getGameTime, getTimestampMs, instanceof, getSpecificPlayer, IsoDoor = saved.getCell, saved.getGameTime, saved.getTimestampMs, saved.instanceof, saved.getSpecificPlayer, saved.IsoDoor
         Access.reset()
     end)
 end
@@ -7532,6 +7673,89 @@ do
         World.zonesAt = saved
     end)
 end
+
+-- The Memory view's journal rows (Actions.journalRow laid out by ui/Rows) ------------------------
+test("a journal row says what changed, when, and what that time cannot rule out, none of it cut, at the dock's widths", function()
+    -- The mod's own English strings, with %1 and %2 put in as getText does.
+    local f = assert(io.open("Contents/mods/KnoxAtlas/42/media/lua/shared/Translate/EN/UI.json"))
+    local strings = assert(Json.decode(f:read("*a")))
+    f:close()
+    -- A stand-in font metric, not the game's: every character `px` wide, 7 for the small font
+    -- and 10 for a wider one. The game's real widths were not measured here; the rows break
+    -- their lines by measuring, so what is asserted holds for either: nothing is cut.
+    local px = 7
+    local saved = { getText = getText, getTextManager = getTextManager, UIFont = UIFont, ISPanelJoypad = ISPanelJoypad, preload = package.preload["ISUI/ISPanelJoypad"] }
+    UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+    getTextManager = function() return { getFontHeight = function() return 15 end, MeasureStringX = function(_, _, s) return #s * px end } end
+    getText = function(key, ...)
+        local s = assert(strings[key], key)
+        for i, v in ipairs({ ... }) do s = string.gsub(s, "%%" .. i, (string.gsub(v, "%%", "%%%%"))) end
+        return s
+    end
+    -- ui/Rows derives from the game's panel; only its layout is used here.
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    ISPanelJoypad = { derive = function(self) return setmetatable({}, { __index = self }) end, setWidth = function(o, w) o.width = w end }
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Rows = require "KnoxAtlas/ui/Rows"
+    local Theme = require "KnoxAtlas/ui/Theme"
+    Route.env, Trip.env = routeEnv, tripEnv
+    Journal.reset()
+    local now = 1000
+    -- Away from hour 900 to 950 in multiplayer: a span of the whole world with no record.
+    Journal.gap({ why = "away", since = 900, at = 950 }, now, nil)
+    Journal.add({ key = "1,1,0:counter:0", x = 1, y = 1, z = 0, name = "Kitchen Counter" },
+        { at = 998, since = 880, added = { ["Base.Axe"] = 3 }, removed = { ["Base.Nails"] = 2 }, others = "unseen" }, now, nil)
+    Journal.add({ key = "2,1,0:fridge:0", x = 2, y = 1, z = 0, name = "Fridge" },
+        { at = 999.5, since = 700, added = {}, removed = {}, became = { ["Base.Milk>Base.MilkSpoiled"] = 2 } }, now, nil)
+    local byName = {}
+    for _, e in ipairs(Journal.recent(15)) do
+        local row = Actions.journalRow(e, now, true)
+        byName[row.title] = row
+    end
+    -- Worked out by hand: 120 h is 5 days, 2 h is "2 h", half an hour "just now", 100 h 4 days, 50 h 2 days.
+    local want = {
+        ["Kitchen Counter"] = { "3 more, 2 fewer", "some time between 5 days ago and 2 h ago", "includes time with no record of containers or players", "other players not ruled out" },
+        ["Fridge"] = { "2 look like they turned into something else by the game's own rules", "some time between 12 days ago and just now",
+            "includes time with no record of containers or players" },
+        ["Whole world"] = { "not recorded: the world went on while you were away, other players included, or the game ended without saving", "some time between 4 days ago and 2 days ago" },
+    }
+    for title, lines in pairs(want) do
+        local row = assert(byName[title], title)
+        eq(table.concat(row.lines, "|"), table.concat(lines, "|"), title)
+        -- The dock is 400 wide at most (the list 398) and a third of the map on a smaller one
+        -- (1024 wide: 348, the list 346). An icon row's text starts at the padding (8), the icon
+        -- (28) and its gap (6), 42 in, and ends at the padding and 4 more from the right.
+        for _, size in ipairs({ 7, 10 }) do
+            px = size
+            for _, width in ipairs({ 398, 346 }) do
+                local what = title .. " at " .. width .. ", " .. size .. " px"
+                local room = width - 12 - 42
+                local height = Rows.layout(row, width)
+                assert(Theme.width(row.title) <= room, what .. ": the title is cut")
+                for _, line in ipairs(row.wrapped) do assert(Theme.width(line) <= room, what .. ": a line is cut: " .. line) end
+                eq(table.concat(row.wrapped, " "), table.concat(lines, " "), what .. ": every word, in order")
+                -- Lines are drawn a font height apart (Theme.smallH, read from the game when Theme loads) under a 4 px top.
+                assert(4 + Theme.smallH * (#row.wrapped + 1) <= height, what .. ": the row is tall enough for every line")
+            end
+        end
+    end
+    -- In single player the gap's note does not speak of players.
+    px = 7
+    eq(Actions.journalRow(Journal.recent(15)[1], now, false).lines[3], "includes time this journal has no record of")
+    -- A list made before its width is known lays its rows out again when given one (the dock
+    -- sets the width after the rows).
+    local list = setmetatable({ width = 100, height = 200, rows = {}, scroll = 0, index = 0 }, { __index = Rows })
+    local row = byName["Whole world"]
+    list:setRows({ row })
+    local narrow = row.height
+    list:setWidth(398)
+    assert(row.height < narrow, "fewer lines at the dock's width") eq(list.total, row.height)
+    for _, line in ipairs(row.wrapped) do assert(Theme.width(line) <= 398 - 12 - 42, line) end
+    Journal.reset()
+    getText, getTextManager, UIFont, ISPanelJoypad = saved.getText, saved.getTextManager, saved.UIFont, saved.ISPanelJoypad
+    package.preload["ISUI/ISPanelJoypad"] = saved.preload
+end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -27,7 +27,8 @@ Access.WAYS = 64   -- ways in kept for one building at most
 
 -- The states: upper case a door, lower case a window.
 --   O open, C closed (its lock not known), B barricaded, X seen removed
---   o open, c closed (its lock not known), s broken, g broken with the glass cleared,
+--   o open (or an empty window frame, which has no code of its own so that older versions
+--     still read the row), c closed (its lock not known), s broken, g broken with the glass cleared,
 --   b barricaded, x seen removed
 Access.CODES = "OCBXocsgbx"
 -- Ways seen to be a way through: open, broken, or gone.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1
+
+- The Memory view's journal says each entry in full: the container's name, then on lines of their own what changed, when (between two visits), that the span holds time with no record (in multiplayer, of players too), and what was seen of other players, broken to the dock's width instead of cut to one line. Checked by unit test with a stand-in font of a fixed width per character at the dock's widths; not checked in the game.
+- Ways in: a window frame with no window in it is read, as a window open (a way through; Why this result now says "windows open or empty window frames") or barricaded; the game keeps frames outside the objects the look read before (javap). A window taken out of a frame that stays leaves such a frame instead of a gap. Unit tests with stand-ins; not checked in the game, single player or multiplayer.
+- Ways in: opening or shutting a double door no longer marks its doors as removed. The game moves the middle leaves by taking them off their squares, which fires the same event as a door taken away, on a multiplayer client too (javap). Chunk loading and unloading do not fire it (javap), so nothing else was changed. Unit tests with stand-ins; not checked in the game.
+
 ## 2.3.0
 
 - Keyboard for the bottom-left panel's lists: click a row and Up and Down move the highlight, Enter does what a click does, Shift+F10 or the menu key opens its menu, and in Plan Ctrl+Up and Ctrl+Down move a stop one place (the highlight follows it). Escape or a click on the map gives the keys back to the map. Checked in the game with real keys.

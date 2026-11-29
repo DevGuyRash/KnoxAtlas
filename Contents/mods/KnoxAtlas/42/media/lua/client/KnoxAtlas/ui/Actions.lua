@@ -1113,6 +1113,21 @@ function Actions.journalOthers(e)
     return othersText(e.others)
 end
 
+-- A journal entry as a row of the Memory view (ui/Rows): the container's name, and under it, each
+-- in full (the list breaks them to its width): what changed; when, only known to lie between the
+-- two visits; that the span holds time with no record (in multiplayer, of other players too); and
+-- what was seen of other players. `now` is the world's age in hours.
+function Actions.journalRow(e, now, multiplayer)
+    local Journal = require "KnoxAtlas/Journal"
+    local lines = { Actions.journalWhat(e), t("journalBetween", ago(now - e.since), ago(now - e.at)) }
+    if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then
+        lines[#lines + 1] = multiplayer and t("journalHoldsGapPlayers") or t("journalHoldsGap")
+    end
+    local others = Actions.journalOthers(e)
+    if others then lines[#lines + 1] = others end
+    return { title = e.name or t("journalWorld"), lines = lines, icon = e.kind == "gap" and "map_question" or "map_lock" }
+end
+
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
 -- and with a note when a basement was never counted.
 function Actions.searchedText(id)

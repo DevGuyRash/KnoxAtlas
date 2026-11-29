@@ -808,7 +808,7 @@
   "UI_KnoxAtlas_way_doorClosed": "doors closed (lock not known): %1",
   "UI_KnoxAtlas_way_doorBarricaded": "doors barricaded: %1",
   "UI_KnoxAtlas_way_doorRemoved": "doors seen removed: %1",
-  "UI_KnoxAtlas_way_windowOpen": "windows open: %1",
+  "UI_KnoxAtlas_way_windowOpen": "windows open or empty window frames: %1",
   "UI_KnoxAtlas_way_windowClosed": "windows closed (lock not known): %1",
   "UI_KnoxAtlas_way_windowBroken": "windows broken, glass in the frame: %1",
   "UI_KnoxAtlas_way_windowCleared": "windows broken, glass cleared: %1",

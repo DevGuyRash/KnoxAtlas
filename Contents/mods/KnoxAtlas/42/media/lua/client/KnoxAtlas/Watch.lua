@@ -611,6 +611,14 @@ end
 -- square's special objects (the game's own HasDoor and getWindow look there), and isExterior()
 -- is "one side in a building, the other outside". A door the player built has no isExterior:
 -- it is a way in when one side is in a building and the other is not.
+--
+-- A window frame (IsoWindowFrame) is not a special object: CellLoader adds the map's frames with
+-- AddObject, so they are only in getObjects(), where the game's own getWindowFrame and
+-- hasWindowFrame look. One with no window in it (hasWindow: no IsoWindow on that edge of its
+-- square) is a way the player sees and climbs through (IsoWindowFrame.canClimbThrough refuses
+-- only a barricade), so it is read as a window open, or barricaded; one with a window is the
+-- window's, read from the window. It has no isExterior: as IsoWindow.isExterior works it out, it
+-- is a way in when exactly one side isInARoom.
 
 -- The square on the other side of an edge: north is the square above (y - 1), west the one to
 -- the left (x - 1), as IsoWindow.getIndoorSquare works it out.
@@ -622,37 +630,69 @@ end
 -- The state of a door or window as Access codes it, or nil for anything else: only what a
 -- player sees by looking (a barricade, open, broken, closed). Whether a closed one is locked is
 -- not seen, so no lock is ever read (isLocked, isLockedByKey, CustomLock, isPermaLocked...).
+-- The second value says how to tell a way in: "exterior" (the object's own isExterior),
+-- "room" (exactly one side in a room) or "building" (one side in a building, the other not).
 local function wayCode(o)
     if instanceof(o, "IsoDoor") then
-        if o:isBarricaded() then return "B", true end
-        if o:isOpen() then return "O", true end
-        return "C", true
+        if o:isBarricaded() then return "B", "exterior" end
+        if o:isOpen() then return "O", "exterior" end
+        return "C", "exterior"
     end
     if instanceof(o, "IsoWindow") then
-        if o:isBarricaded() then return "b", true end
-        if o:isSmashed() then return o:isGlassRemoved() and "g" or "s", true end
-        if o:isOpen() then return "o", true end
-        return "c", true
+        if o:isBarricaded() then return "b", "exterior" end
+        if o:isSmashed() then return o:isGlassRemoved() and "g" or "s", "exterior" end
+        if o:isOpen() then return "o", "exterior" end
+        return "c", "exterior"
     end
     if instanceof(o, "IsoThumpable") and o:isDoor() then
-        if o:isBarricaded() then return "B", false end
-        if o:isOpen() then return "O", false end
-        return "C", false
+        if o:isBarricaded() then return "B", "building" end
+        if o:isOpen() then return "O", "building" end
+        return "C", "building"
+    end
+    if instanceof(o, "IsoWindowFrame") and not o:hasWindow() then
+        if o:isBarricaded() then return "b", "room" end
+        return "o", "room"
     end
     return nil, nil
+end
+Watch.wayCode = wayCode
+
+-- The ways on a square: its special objects (doors, windows) and, only when it has one
+-- (hasWindowFrame, one call), its window frames from getObjects. `each(o)` for every one.
+local function eachWay(sq, each)
+    local list = sq:getSpecialObjects()
+    for i = 0, list:size() - 1 do each(list:get(i)) end
+    if sq:hasWindowFrame() then
+        local all = sq:getObjects()
+        for i = 0, all:size() - 1 do
+            local o = all:get(i)
+            if instanceof(o, "IsoWindowFrame") then each(o) end
+        end
+    end
+end
+
+-- A part of a double door (IsoDoor.getDoubleDoorIndex, which covers IsoDoor and IsoThumpable;
+-- -1 for anything else). The game opens and shuts one by taking its two middle leaves off their
+-- squares (RemoveTileObject, which fires OnObjectAboutToBeRemoved) and putting a new door on the
+-- square beside (IsoDoor.toggleDoubleDoorObject, from ToggleDoorActual and, on a client,
+-- syncIsoObject), so a leaf leaving its edge is not a door taken away.
+local function doubleDoor(o)
+    return (instanceof(o, "IsoDoor") or instanceof(o, "IsoThumpable")) and IsoDoor.getDoubleDoorIndex(o) ~= -1
 end
 
 -- A way into a building, or nil: the building (World's) and { x, y, z, edge, code }. `pn` is
 -- the player whose sight counts: the way's square or the one across it must have been seen.
 function Watch.wayOf(o, sq, cell, pn)
-    local code, engine = wayCode(o)
+    local code, rule = wayCode(o)
     if not code then return nil, nil end
     local north = o:isNorth()
     local other = across(cell, sq, north)
     if not (sq:isCanSee(pn) or (other and other:isCanSee(pn))) then return nil, nil end
     local inside, outside = sq:getBuilding(), other and other:getBuilding()
-    if engine then
+    if rule == "exterior" then
         if not o:isExterior() then return nil, nil end
+    elseif rule == "room" then
+        if not other or sq:isInARoom() == other:isInARoom() then return nil, nil end
     elseif (inside == nil) == (outside == nil) then
         return nil, nil
     end
@@ -678,6 +718,17 @@ function Watch.waysJob(player)
     local x, y, found, order, squares, seen = x0, y0, {}, {}, 0, 0
     local b, stats = 1, { buildings = 0, ways = 0, changed = 0, removed = 0, let = 0 }
     local now = getGameTime():getWorldAgeHours()
+    local here -- the square being read by scan
+    local function take(o)
+        local building, way = Watch.wayOf(o, here, cell, pn)
+        if building then
+            local f = found[building.id]
+            if not f then f = { b = building, ways = {}, keys = {} } found[building.id] = f order[#order + 1] = building.id end
+            f.ways[#f.ways + 1] = way
+            f.keys[tostring(way.x) .. "," .. tostring(way.y) .. "," .. tostring(way.z) .. way.edge] = true
+            seen = seen + 1
+        end
+    end
     local function scan()
         local began = getTimestampMs()
         for _ = 1, Watch.STEP do
@@ -685,17 +736,8 @@ function Watch.waysJob(player)
             local sq = cell:getGridSquare(x, y, z)
             if sq then
                 squares = squares + 1
-                local list = sq:getSpecialObjects()
-                for i = 0, list:size() - 1 do
-                    local building, way = Watch.wayOf(list:get(i), sq, cell, pn)
-                    if building then
-                        local f = found[building.id]
-                        if not f then f = { b = building, ways = {}, keys = {} } found[building.id] = f order[#order + 1] = building.id end
-                        f.ways[#f.ways + 1] = way
-                        f.keys[tostring(way.x) .. "," .. tostring(way.y) .. "," .. tostring(way.z) .. way.edge] = true
-                        seen = seen + 1
-                    end
-                end
+                here = sq
+                eachWay(sq, take)
             end
             x = x + 1
             if x > x1 then x, y = x0, y + 1 end
@@ -703,18 +745,31 @@ function Watch.waysJob(player)
         end
         return false
     end
-    -- Is there still a door or window on that edge of the square? nil when the square cannot be
-    -- looked at (not loaded, not in sight), which is not "gone".
+    -- Is there still a door or window (or an empty frame) on that edge of the square? nil when
+    -- it cannot be told: the square not loaded or not in sight, or, for a door, a part of a
+    -- double door within 3 tiles (its leaves swing to the square beside, at most one tile each
+    -- way, and the four parts span 4 tiles: IsoDoor's DoubleDoor*Offset tables), which is not "gone".
     local function still(w)
         local sq = cell:getGridSquare(w.x, w.y, w.z)
         if not sq then return nil end
-        local other = across(cell, sq, w.edge == "N")
+        local north = w.edge == "N"
+        local other = across(cell, sq, north)
         if not (sq:isCanSee(pn) or (other and other:isCanSee(pn))) then return nil end
-        local list = sq:getSpecialObjects()
-        for i = 0, list:size() - 1 do
-            local o = list:get(i)
-            local code = wayCode(o)
-            if code and o:isNorth() == (w.edge == "N") then return true end
+        local there = false
+        eachWay(sq, function(o) if not there and wayCode(o) and o:isNorth() == north then there = true end end)
+        if there then return true end
+        if string.find("OCBX", w.code, 1, true) then
+            for dy = -3, 3 do
+                for dx = -3, 3 do
+                    local near = cell:getGridSquare(w.x + dx, w.y + dy, w.z)
+                    if near then
+                        local list = near:getSpecialObjects()
+                        for i = 0, list:size() - 1 do
+                            if doubleDoor(list:get(i)) then return nil end
+                        end
+                    end
+                end
+            end
         end
         return false
     end
@@ -770,8 +825,23 @@ function Watch.waysJob(player)
     end
 end
 
--- A door or window leaving its square (RemoveTileObject fires OnObjectAboutToBeRemoved with it
--- still there; a destroyed door is removed this way): the way in is a gap now.
+-- A door, window or empty frame leaving its square (RemoveTileObject fires OnObjectAboutToBeRemoved
+-- with it still there; a destroyed door is removed this way): the way in is a gap now. In 42.22.2
+-- only RemoveTileObject and the server's RemoveItemFromSquarePacket.removeItemFromMap fire the
+-- event (javap -c); no chunk load or unload calls RemoveTileObject, and a client drops a removal
+-- for a square it has not loaded (RemoveItemFromSquarePacket.processClient; GameClient.delayPacket
+-- keeps it only while a split-screen player is loading that square). What does fire it without
+-- taking a way away is a double door opened or shut (doubleDoor above): not taken as removed.
+-- A window taken out of a frame that stays leaves an empty frame, a way through.
+local function frameOn(sq, north)
+    if not sq:hasWindowFrame() then return nil end
+    local all = sq:getObjects()
+    for i = 0, all:size() - 1 do
+        local o = all:get(i)
+        if instanceof(o, "IsoWindowFrame") and o:isNorth() == north then return o end
+    end
+    return nil
+end
 function Watch.wayRemoved(object)
     if not Options.get("remember") or not World.ready or not wayCode(object) then return end
     local sq = object:getSquare()
@@ -779,11 +849,19 @@ function Watch.wayRemoved(object)
     if not sq or not player then return end
     local b, way = Watch.wayOf(object, sq, getCell(), player:getPlayerNum())
     if not b or way.z ~= 0 then return end
+    if doubleDoor(object) then
+        Log.debug("access", { what = "way in not taken as removed", why = "a double door's leaf leaves its square when the door is opened or shut", id = b.id,
+            x = way.x, y = way.y, z = way.z, edge = way.edge, code = way.code })
+        return
+    end
     local Access = require "KnoxAtlas/Access"
     local before = Access.value(b.id)
-    way.code = string.find("OCBX", way.code, 1, true) and "X" or "x"
+    local frame = instanceof(object, "IsoWindow") and frameOn(sq, way.edge == "N") or nil
+    if frame then way.code = frame:isBarricaded() and "b" or "o"
+    else way.code = string.find("OCBX", way.code, 1, true) and "X" or "x" end
     Access.see(b.id, { way }, getGameTime():getWorldAgeHours())
-    Log.info("access", { what = "way in removed", id = b.id, title = World.title(b), x = way.x, y = way.y, z = way.z, edge = way.edge, before = before, after = Access.value(b.id) })
+    Log.info("access", { what = frame and "window taken out of its frame" or "way in removed", id = b.id, title = World.title(b), x = way.x, y = way.y, z = way.z,
+        edge = way.edge, code = way.code, before = before, after = Access.value(b.id) })
 end
 
 return Watch
