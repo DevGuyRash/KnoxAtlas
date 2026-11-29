@@ -384,7 +384,12 @@ function Search.job(text, x, y, limit, env)
         job.step = finished
         return job
     end
-    if tree.op == "allof" then return Search.togetherJob(job, tree, x, y, limit, env) end
+    -- Whether the query asks about what the loot tables say (a together-search, items, likely
+    -- evidence), so that loot being off is worth saying with its results.
+    if tree.op == "allof" then
+        job.lootAsked = true
+        return Search.togetherJob(job, tree, x, y, limit, env)
+    end
     local rows, offer, total = keeper(limit or 60)
     -- Everything, in no order: for picking all that match, where order does not matter.
     if env.collect then
@@ -406,6 +411,10 @@ function Search.job(text, x, y, limit, env)
         end
         return true
     end
+    -- Asked about loot: a kind condition that allows items, or an evidence condition (likely is the
+    -- tables'). A query with neither asks about loot only if it finds items (SearchBox looks at
+    -- the kind facet for that).
+    job.lootAsked = (kinds ~= nil and looks("item")) or fields.evidence ~= nil
     local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
 
     local function take(kind, ok, score, why, make, facet, record)
@@ -900,6 +909,19 @@ local function lootKind()
     if not rule or (rule.pct ~= nil and rule.nameless == rule.pct) then return nil end
     if World.regions and #World.regions.nameless == 0 then return nil end
     return "kind"
+end
+-- The same for any figure that is a kind of room's or container's across the map, not one
+-- building's (the compare view): Search.lootNote(Search.lootKind()).
+Search.lootKind = lootKind
+
+-- Whether the game's loot is off: the tables were read at a multiplier of 0 (diminishing loot at
+-- 100%; ItemPickerJava.getActualSpawnChance multiplies every roll's chance by it), so they hold
+-- nothing, and that is why, not that nothing was found. "off": nowhere; "nameless": except maybe
+-- under a Region zone with no name, where RuralLooted can leave loot the tables cannot list
+-- (Search.lootAt says "empty" of such a building). Nil when loot is not off, or no tables were read.
+function Search.lootOff()
+    if not Loot.ready or Loot.multiplier == nil or Loot.multiplier > 0 then return nil end
+    return lootKind() and "nameless" or "off"
 end
 
 -- ALL_OF(a, b, ...) WITHIN scope: places where every part can be found, or was seen. A part

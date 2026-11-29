@@ -242,6 +242,8 @@ end
 function SearchBox:runSearch(text)
     local began = getTimestampMs()
     self.packsSeen = require("KnoxAtlas/Packs").version
+    -- The index this search reads: one read again since is searched again (prerender).
+    self.indexEpoch = require("KnoxAtlas/Index").epoch
     local x, y = Game.position()
     local job = Search.job(text, x, y, Options.get("results"), searchEnv(nil))
     -- Set first: an answer that comes at once replaces it.
@@ -565,6 +567,12 @@ function SearchBox:show(text, job, began)
     -- A part of the index that could not be read is not "nothing there".
     local failedParts = require("KnoxAtlas/Index").failedNames()
     if #failedParts > 0 then rows[#rows + 1] = { title = t("indexMissing", table.concat(failedParts, ", ")) } end
+    -- Loot off, for a search that asks about the loot tables or found items (Search.job's
+    -- lootAsked, the kind facet): no likely place is among them because nothing spawns, which
+    -- "nothing found" alone hides. A street or saved place found by name says nothing of loot.
+    local itemsFound = job.facets and job.facets.kind and (job.facets.kind.item or 0) > 0
+    local off = (job.lootAsked or itemsFound) and Search.lootOff() or nil
+    if off then rows[#rows + 1] = { title = t("lootOffShort"), sub = Why.lootOff(off, t) } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()
@@ -629,6 +637,11 @@ function SearchBox:prerender()
     elseif self.packsSeen and self.packsSeen ~= require("KnoxAtlas/Packs").version and Util.trim(text) ~= "" and text == self.lastText then
         -- A source was turned off, put first or read again: what it gave is not shown as it was.
         self.packsSeen = nil
+        Log.guard("search:run", self.runSearch, self, text)
+    elseif self.indexEpoch and self.indexEpoch ~= require("KnoxAtlas/Index").epoch and Util.trim(text) ~= "" and text == self.lastText and not self.waiting then
+        -- The index was read again (or what reads it was stopped) between two frames of this
+        -- panel, too quickly to be seen not ready (the per-building loot rule takes one step):
+        -- what is shown, or was being worked out, is asked again all the same.
         Log.guard("search:run", self.runSearch, self, text)
     elseif text ~= self.lastText and now - self.pendingAt >= Options.get("delay") or self.waiting then
         self.waiting = false

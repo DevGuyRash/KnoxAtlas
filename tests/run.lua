@@ -7320,7 +7320,7 @@ do
         local saved = getSandboxOptions
         getSandboxOptions = function()
             return { getOptionByName = function(_, name) return value[name] ~= nil and { getValue = function() return value[name] end } or nil end,
-                getCurrentLootMultiplier = function() return 0.8 end, getCurrentDiminishedLootPercentage = function() return value.pct end }
+                getCurrentLootMultiplier = function() return value.multiplier or 0.8 end, getCurrentDiminishedLootPercentage = function() return value.pct end }
         end
         local ok, why = pcall(fn)
         getSandboxOptions = saved
@@ -7491,23 +7491,170 @@ do
         eq(factor, 1) eq(zone, "unknown")
         Loot.multiplier, Loot.rule, World.regions = multiplier, nil, nil
     end)
-    test("diminishing loot: a change of RuralLooted asks again what is on show", function()
+    test("diminishing loot: a change of RuralLooted reads no table again, but stops and asks again what is on show", function()
         resetIndexState()
+        Game.registerPartitions()
         local value = { pct = 20, MaximumDiminishedLoot = 20, DaysUntilMaximumDiminishedLoot = 100, RuralLooted = 0.5 }
         withSandbox(value, function()
-            local started, s2, s3, s4 = 0, getSpecificPlayer, HaloTextHelper, getText
+            local started, stale, fresh, s2, s3, s4, s5 = 0, {}, {}, getSpecificPlayer, HaloTextHelper, getText, getTimestampMs
+            local clock = 0
+            getTimestampMs = function() clock = clock + 1 return clock end
             getSpecificPlayer = function() return {} end
             HaloTextHelper = { addBadText = function() end }
             getText = function(k) return k end
             Index.starters.loot = function(done) started = started + 1 done() end
+            Index.stale[1] = function(n, epoch, interrupted) stale[#stale + 1] = names(n) .. "/" .. names(interrupted or {}) end
+            Index.fresh[1] = function(n) fresh[#fresh + 1] = names(n) end
+            eq(string.find(Game.lootFingerprint(), "RuralLooted", 1, true), nil, "not an option the tables are read under")
             Index.remember(Game.fingerprints(false))
+            Game.readLootRule()
+            eq(Loot.rule.nameless, 0, "(int) 0.5 is 0")
+            -- A search under way when it changes, as the search field runs one.
+            Work.add("search", function() return false end)
             value.RuralLooted = 2.0
             local changed = Game.checkIndex("test", false)
-            getSpecificPlayer, HaloTextHelper, getText = s2, s3, s4
-            eq(names(changed), "loot") eq(started, 1)
-            eq(Loot.rule.nameless, 40, "and the rule is read again with the check")
+            eq(names(changed), "lootRule") eq(started, 0, "no loot table read again")
+            eq(stale[1], "lootRule/search", "what reads the index is stopped, and the search said to be") eq(Work.busy("search"), false)
+            eq(Index.ready, false, "not ready until the rule is read again")
+            for _ = 1, 5 do Work.tick(3, 3) end
+            eq(fresh[1], "lootRule", "then ready again, so what was stopped asks again") eq(Index.ready, true)
+            eq(Loot.rule.nameless, 40, "the rule as it is now: 20% times (int) 2")
+            -- An option the tables are read under still reads them again, and not the rule.
+            value.FoodLootNew = 2
+            eq(names(Game.checkIndex("test", false)), "loot") eq(started, 1)
+            getSpecificPlayer, HaloTextHelper, getText, getTimestampMs = s2, s3, s4, s5
         end)
         Loot.rule = nil
+    end)
+    -- The engine's multiplier is a Java float: 1 - pct / 100f (SandboxOptions, javap -c), here
+    -- worked out as Java does, each step rounded to a float (24 bits).
+    local function f32(x)
+        if x == 0 then return 0 end
+        local m, e = math.frexp(x)
+        return math.ldexp(math.floor(m * 2 ^ 24 + 0.5) / 2 ^ 24, e)
+    end
+    local function gameMultiplier(pct) return f32(1 - f32(pct / 100)) end
+    test("diminishing loot: the multiplier the tables are read at is never 0 while the game's is not, and at most 0.025 and 5% off", function()
+        -- Worked out by hand: 98% is 1 - 0.98f = 0.019999980926513671875, 99% 0.0099999904632568359375.
+        eq(gameMultiplier(98), 0.019999980926513671875) eq(gameMultiplier(99), 0.0099999904632568359375)
+        eq(Game.lootScaleOf(gameMultiplier(98)), "0.02", "98% diminished: the game still spawns at 0.02") eq(Game.lootScaleOf(gameMultiplier(99)), "0.01")
+        eq(Game.lootScaleOf(0), "0", "exactly 0 is loot off") eq(Game.lootScaleOf(1), "1") eq(Game.lootScaleOf(nil), nil, "not read: not known")
+        -- 0.98000002 is within 0.025 of 1.00; 0.95 stays 0.95; 47% (0.47000003) to the nearest 0.02 is 0.48.
+        eq(Game.lootScaleOf(gameMultiplier(2)), "1") eq(Game.lootScaleOf(gameMultiplier(5)), "0.95") eq(Game.lootScaleOf(gameMultiplier(53)), "0.48")
+        -- 79% is 0.20999998, 0.20 to the nearest 0.02; 80% is 0.19999999, below 0.2 and taken as it is: the same text,
+        -- so no rebuild between them; 81% is 0.19.
+        eq(Game.lootScaleOf(gameMultiplier(79)), "0.2") eq(Game.lootScaleOf(gameMultiplier(80)), "0.2") eq(Game.lootScaleOf(gameMultiplier(81)), "0.19")
+        -- Every whole percent the game can give: within the stated bounds, never 0 above 0, and
+        -- the rebuilds over a whole run 0 .. 99%: 1.00 .. 0.50 by 0.05 (11 texts), 0.48 .. 0.22 by
+        -- 0.02 (14 more; 0.50 and 0.20 are had already), 0.20 .. 0.01 by 0.01 (20): 45 texts, 44 changes.
+        local texts, n, last = {}, 0, nil
+        for pct = 0, 100 do
+            local m = gameMultiplier(pct)
+            local text = Game.lootScaleOf(m)
+            local q = tonumber(text)
+            if m > 0 then
+                assert(q > 0, "nonzero at " .. pct)
+                assert(math.abs(q - m) <= 0.025 + 1e-9, "at most 0.025 off at " .. pct)
+                assert(math.abs(q - m) <= 0.05 * m + 1e-9, "at most 5% off at " .. pct)
+                if text ~= last then n = n + 1 end
+                last = text
+                texts[text] = true
+            else eq(q, 0, "100% diminished: loot off") end
+        end
+        eq(n, 45) eq(Util.count(texts), 45, "and none comes back")
+    end)
+    test("diminishing loot: at 98% diminished the tables hold the game's 2%, and every view of them says what is there", function()
+        lootIndex()
+        readZones(ZONES)
+        -- 98% diminished, RuralLooted 0.5: (int) 0, so none diminished under a Region zone with no name.
+        withSandbox({ pct = 98, MaximumDiminishedLoot = 98, DaysUntilMaximumDiminishedLoot = 1, RuralLooted = 0.5, multiplier = gameMultiplier(98) }, function()
+            eq(Game.lootScale(), "0.02", "the fingerprint the tables are read at")
+            eq(Game.tablesMultiplier(), 0.02)
+            build({ suburbs = { toolstore = { shelves = { rolls = 1, items = { "Nails", 40, "HammerX", 20 } } }, kitchen = { counter = { rolls = 1, items = { "Nails", 1 } } } }, multiplier = Game.tablesMultiplier() })
+            Game.readLootRule()
+            eq(Loot.rule.nameless, 0)
+            -- Partly in the zone: as the tables say, one roll of 40 in 100 at 0.02, 0.008 (Rare).
+            local w = Search.where(Items.byName["Nails"], 0, 0, nil, 10)
+            near(at(w.likely, 1000).top, 0.008, 1e-12, "as the game rolls it outside the zone") eq(Loot.word(at(w.likely, 1000).top), "Rare")
+            -- Under the zone the game has 100%, a factor of 1 / 0.02 = 50: 1 - 0.992^50 = 0.3307573539 (the engine's 0.4).
+            near(at(w.likely, 50).top, 0.3307573539, 1e-9) eq(at(w.likely, 50).loot.zone, "nameless")
+            eq(Why.loot(at(w.likely, 50).loot, say), "why_loot_nameless:100|2|2|why_ruralAs:0.5|0", "the tables' 2%, not 0%")
+            eq(Search.lootOff(), nil, "loot is not off")
+        end)
+        Loot.rule, World.regions = nil, nil
+    end)
+    test("diminishing loot: at 100% diminished loot is off, and is said so rather than not found", function()
+        lootIndex()
+        withSandbox({ pct = 100, MaximumDiminishedLoot = 100, DaysUntilMaximumDiminishedLoot = 1, RuralLooted = 2.0, multiplier = gameMultiplier(100) }, function()
+            eq(gameMultiplier(100), 0) eq(Game.tablesMultiplier(), 0)
+            build({ suburbs = { toolstore = { shelves = { rolls = 1, items = { "Nails", 40 } } } }, multiplier = Game.tablesMultiplier() })
+            eq(Loot.byItem["Base.Nails"], nil, "every roll's chance is 0: the tables hold nothing")
+            Game.readLootRule()
+            -- 100% times (int) 2, kept to 100: off everywhere.
+            eq(Loot.rule.nameless, 100) eq(Search.lootOff(), "off") eq(Why.lootOff("off", say), "lootOff")
+            -- RuralLooted 0.5: under a Region zone with no name nothing is diminished. With the zones not
+            -- read, or one such zone among them, loot may be there; with none such, it is off everywhere.
+            Loot.rule = { pct = 100, nameless = Loot.namelessPercent(100, 1, 100, 0.5), rural = 0.5 }
+            World.regions = nil
+            eq(Search.lootOff(), "nameless") eq(Why.lootOff("nameless", say), "lootOffNameless")
+            readZones(ZONES)
+            eq(Search.lootOff(), "nameless")
+            readZones({ ZONES[1], ZONES[4] })
+            eq(Search.lootOff(), "off")
+            eq(Why.lootOff(nil, say), nil)
+            eq(Why.lootOffShort("off", say), "lootOffShort") eq(Why.lootOffShort("nameless", say), "lootOffShortNameless") eq(Why.lootOffShort(nil, say), nil)
+            -- Said with a search's results only where they can rest on the loot tables: items (their
+            -- likely places) and together-searches; not saved places.
+            eq(Search.job("kind:item nails", 0, 0, 10, {}).lootAsked, true) eq(Search.job("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10, {}).lootAsked, true)
+            eq(Search.job("evidence:likely", 0, 0, 10, {}).lootAsked, true)
+            eq(Search.job("kind:saved", 0, 0, 10, {}).lootAsked, false)
+            -- A plain name asks nothing of loot by itself; it does once it finds items (the kind facet).
+            eq(Search.job("main street", 0, 0, 10, {}).lootAsked, false)
+            local job = Search.job("nails", 0, 0, 10, {})
+            while not job.step() do end
+            eq(job.lootAsked, false) eq(job.facets.kind.item, 1, "one item group called Nails found")
+        end)
+        Loot.rule, World.regions = nil, nil
+    end)
+    test("diminishing loot: the compare view's chance is the tables' for a kind of room, and tagged where the game's differs somewhere", function()
+        lootIndex()
+        readZones(ZONES)
+        UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+        getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+        getText = getText or function(k) return k end
+        local Select = require "KnoxAtlas/ui/Select"
+        local Picked = require "KnoxAtlas/Picked"
+        local clock, player, visited = getTimestampMs, getSpecificPlayer, WorldMapVisited
+        local t = 0
+        getSpecificPlayer = function() return nil end
+        WorldMapVisited = { getInstance = function() return { isKnown = function() return true end } end }
+        getTimestampMs = function() t = t + 1 return t end
+        local function compare()
+            Picked.clear()
+            Picked.toggle(Picked.entry({ kind = "item", title = "Nails", group = Items.byName["Nails"] }))
+            Select.compare()
+            for _ = 1, 200 do Work.tick(3, 3) end
+            return Select.current.compare[1]
+        end
+        local ok, why = pcall(function()
+            -- 20% diminished, RuralLooted 2.0: 40% under a Region zone with no name, so the figure differs there.
+            withSandbox({ pct = 20, MaximumDiminishedLoot = 20, DaysUntilMaximumDiminishedLoot = 100, RuralLooted = 2.0 }, function()
+                Game.readLootRule()
+                local c = compare()
+                -- The hardware store's shelf: 40 in 100 at the tables' 0.8, 0.32 (Common).
+                eq(c.room, "toolstore") near(c.chance, 0.32, 1e-12) eq(c.loot.zone, "kind")
+                eq(Why.tagged("chance" .. Loot.word(c.chance), c.loot, say), "chanceCommon (lootTag_kind)", "a tag as the likely rows have, saying the figure is a kind of room's from the tables")
+                eq(Why.loot(c.loot, say), "why_loot_kind:60|80|80|why_ruralAs:2|2")
+                -- RuralLooted 1.0: the same 20% everywhere, nothing to say.
+                Loot.rule = { pct = 20, nameless = Loot.namelessPercent(20, 100, 20, 1.0), rural = 1.0 }
+                c = compare()
+                eq(c.loot, nil) eq(Why.tagged("chanceCommon", c.loot, say), "chanceCommon")
+            end)
+            Select.clear() Picked.clear()
+        end)
+        getTimestampMs, getSpecificPlayer, WorldMapVisited = clock, player, visited
+        Loot.rule, World.regions = nil, nil
+        if not ok then error(why, 0) end
     end)
 
     test("diminishing loot: the percentage under a Region zone with no name, as the engine's integer arithmetic gives it", function()

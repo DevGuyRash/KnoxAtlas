@@ -16,6 +16,7 @@ local World = require "KnoxAtlas/World"
 local Names = require "KnoxAtlas/Names"
 local Items = require "KnoxAtlas/Items"
 local Loot = require "KnoxAtlas/Loot"
+local Search = require "KnoxAtlas/Search"
 local Why = require "KnoxAtlas/Why"
 local Options = require "KnoxAtlas/Options"
 local Game = require "KnoxAtlas/Game"
@@ -189,6 +190,11 @@ local function itemView(sel)
         end
     end
     if w.hidden > 0 then rows[#rows + 1] = moreRow(w.hidden) end
+    -- Loot off: no likely place because nothing spawns, not because none was found (Search.lootOff).
+    local off = Search.lootOff()
+    if off then
+        for _, line in ipairs(Theme.wrap(Why.lootOff(off, t), 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
+    end
     local other = {}
     if not Util.isEmpty(w.sources.anywhere) then other[#other + 1] = t("anyRoom", containerNames(w.sources.anywhere)) end
     if not Util.isEmpty(w.sources.zombies) then
@@ -251,7 +257,7 @@ local function buildingRows(b, rows, sel)
     if not contents then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
         rows[#rows + 1] = { title = Select.waitText(sel) }
-    elseif #contents > 0 or (contents.loot and (contents.loot.zone == "nameless" or contents.loot.zone == "empty")) then
+    elseif #contents > 0 or Search.lootOff() or (contents.loot and (contents.loot.zone == "nameless" or contents.loot.zone == "empty")) then
         rows[#rows + 1] = { header = true, title = t("couldBeHere") }
         -- Where the game's loot in this building is not the tables', what it is (Why.loot); with
         -- nothing left to list, only where that is why (all of it in a region with no name).
@@ -259,7 +265,11 @@ local function buildingRows(b, rows, sel)
         if loot then
             for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
         end
-        if #contents == 0 then rows[#rows + 1] = { title = t("couldBeNothing") } end
+        -- Loot off: nothing listed because nothing spawns (Search.lootOff), said as that.
+        local off = Search.lootOff()
+        if off then
+            for _, line in ipairs(Theme.wrap(Why.lootOff(off, t), 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
+        elseif #contents == 0 then rows[#rows + 1] = { title = t("couldBeNothing") } end
         local used, n = {}, 0
         for _, row in ipairs(contents) do
             local group = Items.byType[row.item]
@@ -383,8 +393,13 @@ local function compareView(sel)
     for _, c in ipairs(sel.compare) do
         local weight = c.weight and string.format("%.2f", c.weight) or "?"
         local sub
-        if c.room then sub = t("compareRow", weight, tostring(c.seen), t("chance" .. Loot.word(c.chance)), Names.room(c.room))
+        -- The tables' figure for a kind of room; where the game's loot differs somewhere, a tag
+        -- as the likely rows have one says so (Why.tagged, Search.lootKind).
+        local off = Search.lootOff()
+        if c.room then sub = t("compareRow", weight, tostring(c.seen), Why.tagged(t("chance" .. Loot.word(c.chance)), c.loot, t), Names.room(c.room))
         elseif c.elsewhere then sub = t("compareElsewhere", weight, tostring(c.seen), t("found_" .. c.elsewhere))
+        -- Loot off: the tables, read at none, hold nothing, so "not in loot tables" would say too much.
+        elseif off then sub = t("compareElsewhere", weight, tostring(c.seen), Why.lootOffShort(off, t))
         else sub = t("compareNone", weight, tostring(c.seen)) end
         rows[#rows + 1] = { title = c.group.name, sub = sub, script = c.group.script, right = Items.categoryName(c.group), run = function() Select.item(c.group) end }
     end
