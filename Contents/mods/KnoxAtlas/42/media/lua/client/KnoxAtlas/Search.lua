@@ -384,7 +384,12 @@ function Search.job(text, x, y, limit, env)
         job.step = finished
         return job
     end
-    if tree.op == "allof" then return Search.togetherJob(job, tree, x, y, limit, env) end
+    -- Whether what it finds can rest on the loot tables (a together-search, or items, whose likely
+    -- places are the tables'), so that loot being off is worth saying with its results.
+    if tree.op == "allof" then
+        job.lootAsked = true
+        return Search.togetherJob(job, tree, x, y, limit, env)
+    end
     local rows, offer, total = keeper(limit or 60)
     -- Everything, in no order: for picking all that match, where order does not matter.
     if env.collect then
@@ -406,6 +411,7 @@ function Search.job(text, x, y, limit, env)
         end
         return true
     end
+    job.lootAsked = looks("item")
     local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
 
     local function take(kind, ok, score, why, make, facet, record)

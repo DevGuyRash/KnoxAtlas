@@ -7530,6 +7530,11 @@ do
             readZones({ ZONES[1], ZONES[4] })
             eq(Search.lootOff(), "off")
             eq(Why.lootOff(nil, say), nil)
+            eq(Why.lootOffShort("off", say), "lootOffShort") eq(Why.lootOffShort("nameless", say), "lootOffShortNameless") eq(Why.lootOffShort(nil, say), nil)
+            -- Said with a search's results only where they can rest on the loot tables: items (their
+            -- likely places) and together-searches; not saved places.
+            eq(Search.job("nails", 0, 0, 10, {}).lootAsked, true) eq(Search.job("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10, {}).lootAsked, true)
+            eq(Search.job("kind:saved", 0, 0, 10, {}).lootAsked, false)
         end)
         Loot.rule, World.regions = nil, nil
     end)
@@ -7560,7 +7565,7 @@ do
                 local c = compare()
                 -- The hardware store's shelf: 40 in 100 at the tables' 0.8, 0.32 (Common).
                 eq(c.room, "toolstore") near(c.chance, 0.32, 1e-12) eq(c.loot.zone, "kind")
-                eq(Why.tagged("chance" .. Loot.word(c.chance), c.loot, say), "chanceCommon (lootTag_kind)", "the tag the likely rows use")
+                eq(Why.tagged("chance" .. Loot.word(c.chance), c.loot, say), "chanceCommon (lootTag_kind)", "a tag as the likely rows have, saying the figure is a kind of room's from the tables")
                 eq(Why.loot(c.loot, say), "why_loot_kind:60|80|80|why_ruralAs:2|2")
                 -- RuralLooted 1.0: the same 20% everywhere, nothing to say.
                 Loot.rule = { pct = 20, nameless = Loot.namelessPercent(20, 100, 20, 1.0), rural = 1.0 }

@@ -393,11 +393,13 @@ local function compareView(sel)
     for _, c in ipairs(sel.compare) do
         local weight = c.weight and string.format("%.2f", c.weight) or "?"
         local sub
-        -- The tables' figure for a kind of room; where the game's loot differs somewhere, the tag
-        -- the likely rows use says so (Why.tagged, Search.lootKind).
+        -- The tables' figure for a kind of room; where the game's loot differs somewhere, a tag
+        -- as the likely rows have one says so (Why.tagged, Search.lootKind).
+        local off = Search.lootOff()
         if c.room then sub = t("compareRow", weight, tostring(c.seen), Why.tagged(t("chance" .. Loot.word(c.chance)), c.loot, t), Names.room(c.room))
         elseif c.elsewhere then sub = t("compareElsewhere", weight, tostring(c.seen), t("found_" .. c.elsewhere))
-        elseif Search.lootOff() then sub = t("compareElsewhere", weight, tostring(c.seen), t("lootOffShort"))
+        -- Loot off: the tables, read at none, hold nothing, so "not in loot tables" would say too much.
+        elseif off then sub = t("compareElsewhere", weight, tostring(c.seen), Why.lootOffShort(off, t))
         else sub = t("compareNone", weight, tostring(c.seen)) end
         rows[#rows + 1] = { title = c.group.name, sub = sub, script = c.group.script, right = Items.categoryName(c.group), run = function() Select.item(c.group) end }
     end

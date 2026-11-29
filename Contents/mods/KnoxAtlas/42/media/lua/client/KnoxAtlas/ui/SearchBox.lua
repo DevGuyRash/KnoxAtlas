@@ -444,11 +444,7 @@ function SearchBox:show(text, job, began)
         -- Some part no stop could supply: unknown stops are said, not counted as "no".
         rows[#rows + 1] = { title = t("searchUncovered", job.detail or ""), sub = (job.unknownStops or 0) > 0 and t("searchUncoveredUnknown", tostring(job.unknownStops)) or nil }
     elseif problem then rows[#rows + 1] = { title = t("searchMoreLetters") }
-    elseif #results == 0 and not cx then
-        -- Loot off: nothing likely anywhere because nothing spawns, not because nothing was found.
-        local off = Search.lootOff()
-        rows[#rows + 1] = { title = off and t("lootOffShort") or t("searchNone"), sub = off and Why.lootOff(off, t) or t("searchHelp") }
-    end
+    elseif #results == 0 and not cx then rows[#rows + 1] = { title = t("searchNone"), sub = t("searchHelp") } end
     self:showChips(job, text)
     self.shown = results
     for _, result in ipairs(results) do
@@ -571,8 +567,9 @@ function SearchBox:show(text, job, began)
     -- A part of the index that could not be read is not "nothing there".
     local failedParts = require("KnoxAtlas/Index").failedNames()
     if #failedParts > 0 then rows[#rows + 1] = { title = t("indexMissing", table.concat(failedParts, ", ")) } end
-    -- Loot off with something found (seen, saved, a building): no likely place is among them, and why.
-    local off = #results > 0 and Search.lootOff() or nil
+    -- Loot off, for a search whose results can rest on the loot tables (items, a together-search):
+    -- no likely place is among them because nothing spawns, which "nothing found" alone hides.
+    local off = job.lootAsked and Search.lootOff() or nil
     if off then rows[#rows + 1] = { title = t("lootOffShort"), sub = Why.lootOff(off, t) } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then

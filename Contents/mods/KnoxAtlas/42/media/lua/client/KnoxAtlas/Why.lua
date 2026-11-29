@@ -77,6 +77,12 @@ function Why.lootOff(state, say)
     if state == "nameless" then return say("lootOffNameless") end
     return nil
 end
+-- The same in a few words, for a row with no room for the sentence.
+function Why.lootOffShort(state, say)
+    if state == "off" then return say("lootOffShort") end
+    if state == "nameless" then return say("lootOffShortNameless") end
+    return nil
+end
 -- A chance's word with that tag after it, where there is one: "Likely (maybe region with no name)".
 function Why.tagged(word, note, say)
     local tag = Why.lootTag(note, say)
