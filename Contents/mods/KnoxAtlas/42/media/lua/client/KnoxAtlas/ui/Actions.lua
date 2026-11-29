@@ -1106,8 +1106,8 @@ function Actions.journalWhat(e)
     return t("journalCounts", tostring(e.gained), tostring(e.lost))
 end
 
--- What a multiplayer entry says of other players, short, for beside its name (the line under it
--- already holds the counts and the interval); nil in single player and for a gap.
+-- What a multiplayer entry says of other players, a line of its own under the name
+-- (Actions.journalRow); nil in single player and for a gap.
 function Actions.journalOthers(e)
     if e.kind == "gap" then return nil end
     return othersText(e.others)

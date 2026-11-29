@@ -441,6 +441,7 @@ local function memoryView(sel)
     else for _, line in ipairs(Theme.wrap(t("memoryNothing"), 360)) do rows[#rows + 1] = { title = line } end end
     return { title = t("memory"), sub = t("memorySummary", tostring(m.containers), tostring(m.entered), tostring(m.searched)), rows = rows, icon = "map_eye" }
 end
+Dock.memoryView = memoryView -- the tests build its rows
 
 local function tripView()
     local rows, number = {}, 0

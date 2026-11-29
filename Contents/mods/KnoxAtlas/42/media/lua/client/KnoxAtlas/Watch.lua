@@ -615,10 +615,12 @@ end
 -- A window frame (IsoWindowFrame) is not a special object: CellLoader adds the map's frames with
 -- AddObject, so they are only in getObjects(), where the game's own getWindowFrame and
 -- hasWindowFrame look. One with no window in it (hasWindow: no IsoWindow on that edge of its
--- square) is a way the player sees and climbs through (IsoWindowFrame.canClimbThrough refuses
--- only a barricade), so it is read as a window open, or barricaded; one with a window is the
--- window's, read from the window. It has no isExterior: as IsoWindow.isExterior works it out, it
--- is a way in when exactly one side isInARoom.
+-- square) is a way the player sees and climbs through: IsoWindowFrame.canClimbThrough refuses a
+-- barricade and otherwise only what it refuses for a window too (IsoWindow.canClimbThroughHelper:
+-- a far side that cannot be stood on, a safehouse), none of it the frame's own state. So it is
+-- read as a window open, or barricaded; one with a window is the window's, read from the window.
+-- It has no isExterior: as IsoWindow.isExterior works it out, it is a way in when exactly one
+-- side isInARoom.
 
 -- The square on the other side of an edge: north is the square above (y - 1), west the one to
 -- the left (x - 1), as IsoWindow.getIndoorSquare works it out.

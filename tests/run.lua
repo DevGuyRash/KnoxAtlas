@@ -5825,8 +5825,8 @@ do
 
     -- Engine facts this follows (javap -c, 42.22.2): CellLoader adds a map window frame as an
     -- IsoWindowFrame with AddObject, so it is in getObjects() and not in getSpecialObjects();
-    -- hasWindow() is an IsoWindow on that edge of its square; canClimbThrough refuses only a
-    -- barricade; it has no isExterior (IsoWindow.isExterior is "exactly one side isInARoom").
+    -- hasWindow() is an IsoWindow on that edge of its square; canClimbThrough refuses a barricade
+    -- and otherwise only what it refuses for a window too; it has no isExterior (IsoWindow.isExterior is "exactly one side isInARoom").
     -- IsoDoor.toggleDoubleDoorObject opens a double door by RemoveTileObject on its middle leaves
     -- (which fires OnObjectAboutToBeRemoved) and a new door on the square beside.
     test("access: an empty window frame is a way through; a window taken out of its frame leaves one; a double door opened is not a door taken away", function()
@@ -7752,9 +7752,49 @@ test("a journal row says what changed, when, and what that time cannot rule out,
     list:setWidth(398)
     assert(row.height < narrow, "fewer lines at the dock's width") eq(list.total, row.height)
     for _, line in ipairs(row.wrapped) do assert(Theme.width(line) <= 398 - 12 - 42, line) end
+    -- The Memory view the dock shows (in multiplayer) gives these rows, not one line cut to fit.
+    local s2 = { getGameTime = getGameTime, isClient = isClient, getTexture = getTexture, ISPanel = ISPanel, button = package.preload["ISUI/ISButton"], panel = package.preload["ISUI/ISPanel"] }
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    ISPanel = ISPanelJoypad
+    getGameTime = function() return { getWorldAgeHours = function() return now end } end
+    isClient = function() return true end
+    getTexture = function() return {} end
+    local Dock = require "KnoxAtlas/ui/Dock"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local view = Dock.memoryView({ memory = { changed = {}, changedAll = 0, restock = {}, nearest = {}, containers = 2, entered = 1, searched = 1 } })
+    local shown = {}
+    for _, r in ipairs(view.rows) do if not r.header and want[r.title] then shown[r.title] = r end end
+    for title, lines in pairs(want) do
+        local r = assert(shown[title], title .. " is in the Memory view")
+        eq(r.sub, nil, title .. ": no line cut to fit") eq(table.concat(r.lines, "|"), table.concat(lines, "|"), title .. " in the Memory view")
+    end
+    -- Drawn: the title and then every line as laid out, none shortened, inside the row and its text
+    -- room (42 in from the left, 12 in from the right), a font height apart.
+    local drawn = {}
+    local canvas = setmetatable({ width = 398, height = 600, rows = {}, scroll = 0, index = 0 }, { __index = Rows })
+    canvas.drawText = function(_, text, x, y) drawn[#drawn + 1] = { text = text, x = x, y = y } end
+    canvas.drawRect = function() end
+    canvas.drawTextureScaledAspect = function() end
+    canvas:setRows({ shown["Kitchen Counter"] })
+    local r = shown["Kitchen Counter"]
+    canvas:drawRow(1, r, 0)
+    eq(#drawn, 1 + #r.wrapped) eq(drawn[1].text, "Kitchen Counter")
+    local said = {}
+    for k = 2, #drawn do
+        local d = drawn[k]
+        said[#said + 1] = d.text
+        eq(d.x, 42, "text starts after the icon") assert(d.x + Theme.width(d.text) <= 398 - 12, "inside the text room: " .. d.text)
+        eq(d.y, 4 + Theme.smallH * (k - 1)) assert(d.y + Theme.smallH <= r.height, "inside the row: " .. d.text)
+    end
+    eq(table.concat(said, " "), table.concat(want["Kitchen Counter"], " "), "drawn in full, in order")
     Journal.reset()
+    getGameTime, isClient, getTexture, ISPanel = s2.getGameTime, s2.isClient, s2.getTexture, s2.ISPanel
+    package.preload["ISUI/ISButton"], package.preload["ISUI/ISPanel"] = s2.button, s2.panel
     getText, getTextManager, UIFont, ISPanelJoypad = saved.getText, saved.getTextManager, saved.UIFont, saved.ISPanelJoypad
     package.preload["ISUI/ISPanelJoypad"] = saved.preload
+    -- Loaded with stand-ins for the game's panels: not kept for anything after this.
+    for _, name in ipairs({ "KnoxAtlas/ui/Rows", "KnoxAtlas/ui/Dock", "KnoxAtlas/ui/Chips" }) do package.loaded[name] = nil end
 end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
