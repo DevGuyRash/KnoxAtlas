@@ -739,12 +739,15 @@ end
 
 -- One look round the player as a job: the ground floor's squares within REACH tiles (ways in
 -- are on the ground floor; an upper window is reached only with a rope or a ladder), a few a
--- step (STEP, and never past a millisecond of a step), then the ways found handed to Access a
--- building a step, and the ways kept for the buildings in reach (those found, and those kept
--- whose box lies within reach) that were not found looked at again: one whose square is
--- loaded and seen and has no door or window on that edge any more was removed (a door broken
--- down leaves its doorway). Cost grows with REACH, never with what is known.
-Watch.REACH, Watch.STEP = 20, 48
+-- step (STEP, and never past a millisecond of a step), then the buildings kept whose box lies
+-- within reach (NEAR entries of the map's grid a step), then the ways found handed to Access a
+-- building at a time, and the ways kept for the buildings in reach (those found, and those kept
+-- in reach) that were not found looked at again, PROBES a step and never past a millisecond:
+-- one whose square is loaded and seen and has no door or window on that edge any more was
+-- removed (a door broken down leaves its doorway). Cost grows with REACH, never with what is known.
+-- PROBES and NEAR are not measured in the game: a probe asks the game about two squares (STEP
+-- squares a step is the scan's), an entry of the grid is plain Lua.
+Watch.REACH, Watch.STEP, Watch.PROBES, Watch.NEAR = 20, 48, 16, 64
 function Watch.waysJob(player)
     local Access = require "KnoxAtlas/Access"
     local cell, pn = getCell(), player:getPlayerNum()
@@ -792,23 +795,32 @@ function Watch.waysJob(player)
         if not (sq:isCanSee(pn) or (other and other:isCanSee(pn))) then return nil end
         local there = false
         eachWay(sq, function(o) if not there and wayCode(o) and o:isNorth() == north then there = true end end)
-        if there then return true end
+        if there then return true, 3 end
+        local cost = 3
         if string.find("OCBX", w.code, 1, true) then
-            for dy = -3, 3 do
-                for dx = -3, 3 do
+            -- A double door's parts lie along its wall (4 tiles) and a leaf opened or shut moves
+            -- one tile off it: a band 7 tiles along the wall and 3 across, not every square around.
+            local along, across = 3, 1
+            local rx, ry = north and along or across, north and across or along
+            for dy = -ry, ry do
+                for dx = -rx, rx do
                     local near = cell:getGridSquare(w.x + dx, w.y + dy, w.z)
+                    cost = cost + 2
                     if near then
                         local list = near:getSpecialObjects()
                         for i = 0, list:size() - 1 do
-                            if doubleDoor(list:get(i)) then return nil end
+                            if doubleDoor(list:get(i)) then return nil, cost end
                         end
                     end
                 end
             end
         end
-        return false
+        return false, cost
     end
-    local scanned, near = false, false
+    local scanned, nearStep, near = false, nil, false
+    -- The building being looked at: its id, what was found of it, its value before, the ways
+    -- kept for it, the next of them to look at again, and those seen removed.
+    local cur = nil
     return function()
         if not scanned then
             scanned = scan()
@@ -816,36 +828,48 @@ function Watch.waysJob(player)
         end
         if not near then
             -- Buildings kept in reach that this look found nothing of: their ways may all be gone.
-            near = true
-            for _, hit in ipairs(World.near(cx, cy, Watch.REACH)) do
-                local id = hit.b.id
+            nearStep = nearStep or World.nearJob(cx, cy, Watch.REACH, Watch.NEAR, function(nb)
+                local id = nb.id
                 if not found[id] and Access.byId[id] then
-                    found[id] = { b = hit.b, ways = {}, keys = {} }
+                    found[id] = { b = nb, ways = {}, keys = {} }
                     order[#order + 1] = id
                 end
-            end
+            end)
+            near = nearStep()
             return false
         end
-        local id = order[b]
-        if not id then
-            Log.debug("access", { what = "ways in looked at", x = cx, y = cy, z = z, reach = Watch.REACH, squares = squares, ways = seen, buildings = stats.buildings,
-                changed = stats.changed, removed = stats.removed, let = stats.let, kept = Access.count })
-            return true
+        if not cur then
+            local id = order[b]
+            if not id then
+                Log.debug("access", { what = "ways in looked at", x = cx, y = cy, z = z, reach = Watch.REACH, squares = squares, ways = seen, buildings = stats.buildings,
+                    changed = stats.changed, removed = stats.removed, let = stats.let, kept = Access.count })
+                return true
+            end
+            b = b + 1
+            cur = { id = id, f = found[id], before = Access.value(id), ways = Access.ways(id), w = 1, removed = {} }
         end
-        b = b + 1
-        local f = found[id]
-        local before = Access.value(id)
         -- The ways kept for it that this look did not find, on this floor and within reach.
-        local removed = {}
-        for _, w in ipairs(Access.ways(id)) do
+        local f, began, probes, work = cur.f, getTimestampMs(), 0, 0
+        while true do
+            local w = cur.ways[cur.w]
+            if not w then break end
+            cur.w = cur.w + 1
             local key = tostring(w.x) .. "," .. tostring(w.y) .. "," .. tostring(w.z) .. w.edge
             if not f.keys[key] and w.z == z and w.x >= x0 and w.x <= x1 and w.y >= y0 and w.y <= y1 and w.code ~= "X" and w.code ~= "x" then
-                if still(w) == false then
+                local there, cost = still(w)
+                if there == false then
                     local door = string.find("OCBX", w.code, 1, true) ~= nil
-                    removed[#removed + 1] = { x = w.x, y = w.y, z = w.z, edge = w.edge, code = door and "X" or "x" }
+                    cur.removed[#cur.removed + 1] = { x = w.x, y = w.y, z = w.z, edge = w.edge, code = door and "X" or "x" }
                 end
+                -- What each probe asked the game, counted against the same budget as a scan step
+                -- (2 * STEP calls): a probe of a door gone looks along its wall for a double door.
+                probes = probes + 1
+                work = work + (cost or 3)
+                if probes >= Watch.PROBES or work >= 2 * Watch.STEP - 46 or getTimestampMs() - began >= 1 then return false end
             end
         end
+        local id, before, removed = cur.id, cur.before, cur.removed
+        cur = nil
         for _, w in ipairs(removed) do f.ways[#f.ways + 1] = w end
         local changed, let = Access.see(id, f.ways, now)
         stats.buildings, stats.changed, stats.removed = stats.buildings + 1, stats.changed + changed, stats.removed + #removed
