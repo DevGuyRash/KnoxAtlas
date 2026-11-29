@@ -435,6 +435,10 @@ function SearchBox:syncBar()
 end
 
 function SearchBox:show(text, job, began)
+    -- Facet values kept from earlier answers go when the index is read again (Index.epoch):
+    -- not offered from data that has been replaced.
+    local Index = require "KnoxAtlas/Index"
+    if self.facetEpoch ~= Index.epoch then self.facetMemo, self.facetEpoch = {}, Index.epoch end
     self.facetMemo = self.facetMemo or {}
     require("KnoxAtlas/ui/FilterMenu").keepFacets(self.facetMemo, job)
     local results, problem, total = job.results, job.problem, job.total

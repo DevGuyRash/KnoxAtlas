@@ -480,9 +480,9 @@ function Watch.position(player)
         local first = not (state and state.entered)
         Memory.markBuilding(b.id, "entered", (state and state.entered) or getGameTime():getWorldAgeHours())
         Watch.survey(sq)
-        Log.info("building", { what = "entered", first = first, title = World.title(b), id = b.id, rooms = b.roomCount, known = state and state.known, seen = state and state.seen })
+        Log.debug("building", { what = "entered", first = first, title = World.title(b), id = b.id, rooms = b.roomCount, known = state and state.known, seen = state and state.seen })
     elseif Watch.inside then
-        Log.info("building", { what = "left", title = World.title(Watch.inside), id = Watch.inside.id })
+        Log.debug("building", { what = "left", title = World.title(Watch.inside), id = Watch.inside.id })
     end
     Watch.inside = b
 end

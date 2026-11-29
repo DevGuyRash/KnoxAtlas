@@ -438,7 +438,8 @@ function Search.job(text, x, y, limit, env)
     -- tables'). A query with neither asks about loot only if it finds items (SearchBox looks at
     -- the kind facet for that).
     job.lootAsked = (kinds ~= nil and looks("item")) or fields.evidence ~= nil
-    local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
+    -- A pattern's work is charged as it is done (COST.regexWork), so it needs no smaller batch.
+    local batch = 20
 
     local function take(kind, ok, score, why, make, facet, record)
         if ok == nil then job.unknown = job.unknown + 1 return end
