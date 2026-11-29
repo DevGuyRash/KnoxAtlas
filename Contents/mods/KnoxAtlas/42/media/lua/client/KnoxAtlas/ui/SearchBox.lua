@@ -567,9 +567,11 @@ function SearchBox:show(text, job, began)
     -- A part of the index that could not be read is not "nothing there".
     local failedParts = require("KnoxAtlas/Index").failedNames()
     if #failedParts > 0 then rows[#rows + 1] = { title = t("indexMissing", table.concat(failedParts, ", ")) } end
-    -- Loot off, for a search whose results can rest on the loot tables (items, a together-search):
-    -- no likely place is among them because nothing spawns, which "nothing found" alone hides.
-    local off = job.lootAsked and Search.lootOff() or nil
+    -- Loot off, for a search that asks about the loot tables or found items (Search.job's
+    -- lootAsked, the kind facet): no likely place is among them because nothing spawns, which
+    -- "nothing found" alone hides. A street or saved place found by name says nothing of loot.
+    local itemsFound = job.facets and job.facets.kind and (job.facets.kind.item or 0) > 0
+    local off = (job.lootAsked or itemsFound) and Search.lootOff() or nil
     if off then rows[#rows + 1] = { title = t("lootOffShort"), sub = Why.lootOff(off, t) } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then

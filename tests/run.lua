@@ -7533,8 +7533,14 @@ do
             eq(Why.lootOffShort("off", say), "lootOffShort") eq(Why.lootOffShort("nameless", say), "lootOffShortNameless") eq(Why.lootOffShort(nil, say), nil)
             -- Said with a search's results only where they can rest on the loot tables: items (their
             -- likely places) and together-searches; not saved places.
-            eq(Search.job("nails", 0, 0, 10, {}).lootAsked, true) eq(Search.job("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10, {}).lootAsked, true)
+            eq(Search.job("kind:item nails", 0, 0, 10, {}).lootAsked, true) eq(Search.job("ALL_OF(nails, hammer) WITHIN building", 0, 0, 10, {}).lootAsked, true)
+            eq(Search.job("evidence:likely", 0, 0, 10, {}).lootAsked, true)
             eq(Search.job("kind:saved", 0, 0, 10, {}).lootAsked, false)
+            -- A plain name asks nothing of loot by itself; it does once it finds items (the kind facet).
+            eq(Search.job("main street", 0, 0, 10, {}).lootAsked, false)
+            local job = Search.job("nails", 0, 0, 10, {})
+            while not job.step() do end
+            eq(job.lootAsked, false) eq(job.facets.kind.item, 1, "one item group called Nails found")
         end)
         Loot.rule, World.regions = nil, nil
     end)

@@ -384,8 +384,8 @@ function Search.job(text, x, y, limit, env)
         job.step = finished
         return job
     end
-    -- Whether what it finds can rest on the loot tables (a together-search, or items, whose likely
-    -- places are the tables'), so that loot being off is worth saying with its results.
+    -- Whether the query asks about what the loot tables say (a together-search, items, likely
+    -- evidence), so that loot being off is worth saying with its results.
     if tree.op == "allof" then
         job.lootAsked = true
         return Search.togetherJob(job, tree, x, y, limit, env)
@@ -411,7 +411,10 @@ function Search.job(text, x, y, limit, env)
         end
         return true
     end
-    job.lootAsked = looks("item")
+    -- Asked about loot: a kind condition that allows items, or an evidence condition (likely is the
+    -- tables'). A query with neither asks about loot only if it finds items (SearchBox looks at
+    -- the kind facet for that).
+    job.lootAsked = (kinds ~= nil and looks("item")) or fields.evidence ~= nil
     local batch = string.find(Query.print(tree), "/", 1, true) and 2 or 20
 
     local function take(kind, ok, score, why, make, facet, record)
