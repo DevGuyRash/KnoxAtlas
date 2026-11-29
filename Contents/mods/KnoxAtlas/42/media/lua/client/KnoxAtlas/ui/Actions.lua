@@ -1106,11 +1106,26 @@ function Actions.journalWhat(e)
     return t("journalCounts", tostring(e.gained), tostring(e.lost))
 end
 
--- What a multiplayer entry says of other players, short, for beside its name (the line under it
--- already holds the counts and the interval); nil in single player and for a gap.
+-- What a multiplayer entry says of other players, a line of its own under the name
+-- (Actions.journalRow); nil in single player and for a gap.
 function Actions.journalOthers(e)
     if e.kind == "gap" then return nil end
     return othersText(e.others)
+end
+
+-- A journal entry as a row of the Memory view (ui/Rows): the container's name, and under it, each
+-- in full (the list breaks them to its width): what changed; when, only known to lie between the
+-- two visits; that the span holds time with no record (in multiplayer, of other players too); and
+-- what was seen of other players. `now` is the world's age in hours.
+function Actions.journalRow(e, now, multiplayer)
+    local Journal = require "KnoxAtlas/Journal"
+    local lines = { Actions.journalWhat(e), t("journalBetween", ago(now - e.since), ago(now - e.at)) }
+    if e.kind ~= "gap" and #Journal.gapsWithin(e.since, e.at) > 0 then
+        lines[#lines + 1] = multiplayer and t("journalHoldsGapPlayers") or t("journalHoldsGap")
+    end
+    local others = Actions.journalOthers(e)
+    if others then lines[#lines + 1] = others end
+    return { title = e.name or t("journalWorld"), lines = lines, icon = e.kind == "gap" and "map_question" or "map_lock" }
 end
 
 -- "4 of 9 containers searched", or "of at least 9" when not all of it was loaded to count,
