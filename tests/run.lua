@@ -7865,7 +7865,26 @@ do
         box:showChips(job, "axe")
         eq(#box.chips.all > 1, true, "the answer has chips")
     end
-    local saved = { ready = Game.ready, clock = getTimestampMs, texture = getTexture, panel = ISPanelJoypad.prerender, last = Menus.last }
+    local saved = { ready = Game.ready, clock = getTimestampMs, texture = getTexture, panel = ISPanelJoypad.prerender, last = Menus.last,
+        context = ISContextMenu, fill = Menus.fill, mx = getMouseX, my = getMouseY, joypad = JoypadState }
+    -- The game's context menu: one object, filled again for every menu (ISContextMenu.get, which
+    -- clears it: table.wipe of its options, every key). closeAll hides it with its submenus.
+    local shared = { options = {}, visible = false, closed = 0 }
+    function shared:isVisible() return self.visible end
+    function shared:setVisible(v) self.visible = v end
+    function shared:closeAll() self.closed, self.visible = self.closed + 1, false end
+    local function get()
+        for k in pairs(shared.options) do shared.options[k] = nil end
+        shared.visible = true
+        return shared
+    end
+    -- A menu the game itself opens, not through Menus.open (the map's own, an item's).
+    local function gameMenu() get().options[1] = { name = "the game's" } end
+    -- A chip clicked: + Filter's menu, through the field's own handler and Menus.open.
+    local function chipMenu(box)
+        for _, chip in ipairs(box.chips.all) do if chip.strong then chip.run() return end end
+        error("no + Filter chip")
+    end
     local faults = {}
     local function frame(box)
         local sink = Log.sink
@@ -7878,9 +7897,15 @@ do
         getTimestampMs, getTexture = function() return 1000 end, function() return nil end
         ISPanelJoypad.prerender = function() end
         typed, focused, faults = "axe", true, {}
+        ISContextMenu, JoypadState = { get = get }, { players = {} }
+        getMouseX, getMouseY = function() return 100 end, function() return 100 end
+        -- What goes in a menu is not looked at here (it reads the player for its log line).
+        Menus.fill = function(menu) menu.options[1] = { name = "an entry" } return 1 end
+        shared.visible, shared.closed = false, 0
     end
     local function tearDown()
         Game.ready, getTimestampMs, getTexture, ISPanelJoypad.prerender, Menus.last = saved.ready, saved.clock, saved.texture, saved.panel, saved.last
+        ISContextMenu, Menus.fill, getMouseX, getMouseY, JoypadState = saved.context, saved.fill, saved.mx, saved.my, saved.joypad
     end
     local READING = getText("UI_KnoxAtlas_gettingReady")
     test("while the map is being read, nothing of the last answer stays under the field: no chips, no results, no menu of a chip", function()
@@ -7888,15 +7913,15 @@ do
         local box = newBox()
         answered(box)
         -- A chip's menu is open when the index is read again (a partition changed); the player types on.
-        local menu = { visible = true, isVisible = function(self) return self.visible end, setVisible = function(self, v) self.visible = v end }
-        Menus.last, box.menuOpen = menu, true
+        chipMenu(box)
+        eq(shared.visible, true, "the chip's menu is open") eq(box.menuOpen ~= nil, true)
         Game.ready = false
         typed = "axe cat:tool"
         frame(box)
         eq(#box.list.rows, 1) eq(box.list.rows[1].title, READING)
         eq(#box.chips.all, 0, "no chips of the last answer") eq(box.shown, nil, "its results are not counted as shown")
         eq(box.shownFor, nil, "Enter waits for the answer to what the field says")
-        eq(menu.visible, false, "the chip's menu is closed") eq(box.menuOpen, nil)
+        eq(shared.visible, false, "the chip's menu is closed") eq(shared.closed, 1, "as the game closes one") eq(box.menuOpen, nil)
         -- Frames go by: still only that.
         frame(box) frame(box)
         eq(box.list.rows[1].title, READING) eq(#box.chips.all, 0)
@@ -7922,6 +7947,43 @@ do
         frame(box)
         eq(box.list.rows[1].title, getText("UI_KnoxAtlas_searchStart"), "how to start, not the answer for axe")
         eq(#box.chips.all, 1, "+ Filter alone") eq(box.chips.all[1].text, getText("UI_KnoxAtlas_flt_add"))
+        tearDown()
+    end)
+    test("while the map is being read, the menu of a chip goes with it, and only that menu", function()
+        setUp()
+        local function waitingWith(other, text)
+            local box = newBox()
+            Game.ready = true
+            answered(box)
+            chipMenu(box)
+            if other then other() end
+            Game.ready = false
+            typed = text
+            shared.closed = 0
+            frame(box)
+            return box
+        end
+        -- Emptied while a chip's menu is open: how to start, and the menu closed.
+        local box = waitingWith(nil, "")
+        eq(box.list.rows[1].title, getText("UI_KnoxAtlas_searchStart")) eq(shared.visible, false) eq(shared.closed, 1)
+        -- The game's own menu opened over it before a frame of the field: that one stays.
+        box = waitingWith(gameMenu, "axe cat:tool")
+        eq(box.list.rows[1].title, READING) eq(shared.visible, true, "the game's menu stays") eq(shared.closed, 0) eq(box.menuOpen, nil)
+        -- Another of the mod's menus (the map's) opened over it: that one stays too.
+        box = waitingWith(function() Menus.open({}, { surface = "map" }, 5, 5, nil) end, "axe cat:tool")
+        eq(shared.visible, true, "the map's menu stays") eq(shared.closed, 0)
+        tearDown()
+    end)
+    test("an Enter pressed while the map is being read is not taken for words typed after the field was emptied", function()
+        setUp()
+        local box = newBox()
+        Game.ready = false
+        frame(box)
+        box:choose(1)
+        eq(box.chooseWhenReady, true, "waits for the answer")
+        typed = ""
+        frame(box)
+        eq(box.chooseWhenReady, false, "emptied: no longer waiting to take one")
         tearDown()
     end)
 end
