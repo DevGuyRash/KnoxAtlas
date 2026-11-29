@@ -787,7 +787,9 @@ local saveMemory, saveDerived
 local function saveSoon()
     if not Store.world or not Game.loaded or Work.busy("save") or Work.busy("othersSave") or Work.busy("derivedSave") then return end
     if not Others.dirty then return saveDerived() end
-    -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
+    -- The rows are taken in steps too (Others.rowsJob), then written a row a step. What they cover
+    -- is up to now: a sighting after this is in the next round's.
+    local takenAt = getGameTime():getWorldAgeHours()
     local rstep, rout = Others.rowsJob()
     local ostep = nil
     local oout = { ok = false, stop = function() end }
@@ -821,7 +823,7 @@ local function saveSoon()
             end
         else
             Game.othersFailures = 0
-            Others.savedAt = getGameTime():getWorldAgeHours()
+            Others.savedAt = takenAt
             Game.othersWritten()
         end
         saveDerived()
@@ -954,7 +956,8 @@ function Game.markDerivedLost(files)
     rows[#rows + 1] = { t = "gap", since = Game.derivedSavedAt or now, at = now }
     -- At most 20 spans: the two oldest are made one that covers both, never dropped.
     while #rows > 20 do
-        rows[1] = { t = "gap", since = math.min(rows[1].since, rows[2].since), at = math.max(rows[1].at, rows[2].at) }
+        -- Merged with an earlier session's span, it is one too: kept when this session's are cleared.
+        rows[1] = { t = "gap", since = math.min(rows[1].since, rows[2].since), at = math.max(rows[1].at, rows[2].at), loaded = rows[1].loaded or rows[2].loaded }
         table.remove(rows, 2)
     end
     if not Store.save("unsaved", Game.Unsaved.rows()) then return false end
@@ -1018,7 +1021,8 @@ function Game.save(why)
     else Log.warn("save", { what = "the container memory not written: what it may be newer than could not be", why = why }) end
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
-        if k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
+        -- The sightings were written above, with their lost mark handled there (Game.othersWritten).
+        if k.name ~= "others" and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
     end
     -- Drafts now in their own file: prefs can let go of them from the next save on.
     if Route.Drafts.fromPrefs and not Route.Drafts.dirty then Route.Drafts.fromPrefs = nil end

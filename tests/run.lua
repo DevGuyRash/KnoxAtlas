@@ -7163,6 +7163,41 @@ test("saving: an unsaved gap is shown from its own file, never written into the 
     if not ok then error(why, 0) end
 end)
 
+test("saving: an earlier session's span merged past 20 stays one of the earlier session's; the full save writes the sightings once, with their mark handled", function()
+    local Game = require "KnoxAtlas/Game"
+    local Others = require "KnoxAtlas/Others"
+    local saved = { gt = getGameTime, save = Store.save, memSave = Memory.save, world = Store.world, loaded = Game.loaded, stamp = Store.stamp }
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local ok, why = pcall(function()
+        getGameTime = function() return { getWorldAgeHours = function() return 200 end } end
+        local written = {}
+        Store.save = function(name, rows) written[#written + 1] = name return true end
+        -- 20 spans from earlier sessions, then one of this session's: the oldest two merge.
+        local rows = {}
+        for i = 1, 20 do rows[i] = { t = "gap", since = i * 2, at = i * 2 + 1 } end
+        Game.Unsaved.reset() Game.Unsaved.load(rows)
+        Game.derivedSavedAt = 190
+        eq(Game.markDerivedLost({ "journal" }), true)
+        eq(#Game.Unsaved.rows_, 20) eq(Game.Unsaved.rows_[1].since, 2) eq(Game.Unsaved.rows_[1].at, 5) eq(Game.Unsaved.rows_[1].loaded, true)
+        Game.Unsaved.written()
+        eq(#Game.Unsaved.rows_, 19, "only this session's span went") eq(Game.Unsaved.rows_[1].since, 2, "the merged earlier ones stay")
+        -- A full save: the sightings are written once, by the step that clears their mark.
+        Others.reset() Others.Lost.reset() Others.Lost.add(150, 160) Others.dirty = true
+        Store.world, Game.loaded, Store.stamp = "test", true, function() return true end
+        Memory.save = function() return 0 end
+        written = {}
+        Game.save("test")
+        local n = 0
+        for _, name in ipairs(written) do if name == "others" then n = n + 1 end end
+        eq(n, 1, "written once") eq(#Others.Lost.spans, 0, "the mark cleared with it")
+    end)
+    Store.save, Memory.save, Store.world, Game.loaded, Store.stamp, getGameTime = saved.save, saved.memSave, saved.world, saved.loaded, saved.stamp, saved.gt
+    getTimestampMs = nil
+    Game.Unsaved.reset() Others.reset() Others.Lost.reset()
+    if not ok then error(why, 0) end
+end)
+
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
 test("partitions: items, recipes and buildings are built aside and put in place whole", function()
     index()
