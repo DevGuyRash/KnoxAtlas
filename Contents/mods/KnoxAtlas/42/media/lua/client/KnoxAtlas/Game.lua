@@ -763,8 +763,20 @@ local function saveSoon()
         othersSaving = nil
         if not oout.ok then
             Others.dirty = true
-            Log.warn("save", { what = "sightings of other players not written; the container memory waits for the next round" })
-            return
+            Game.othersFailures = (Game.othersFailures or 0) + 1
+            if Game.othersFailures < 3 then
+                Log.warn("save", { what = "sightings of other players not written; the container memory waits for the next round", failures = Game.othersFailures })
+                return
+            end
+            -- Three rounds in a row: the memory is not held back for good. What was seen of other
+            -- players since they were last written is marked lost (a pair over that time is then not
+            -- known, never "none seen"), and the rest is saved.
+            local now = getGameTime():getWorldAgeHours()
+            Others.loseSince(Others.savedAt or 0, now)
+            Log.warn("save", { what = "sightings of other players not written three times; marked lost since the last write, the container memory saved", since = Others.savedAt, now = now })
+        else
+            Game.othersFailures = 0
+            Others.savedAt = getGameTime():getWorldAgeHours()
         end
         saveDerived()
     end, function()
@@ -1215,7 +1227,11 @@ function Game.tick()
         -- The minimap follows speed even with the world map closed.
         if Game.onFastTick then Log.guard("fast", Game.onFastTick) end
         if not isGamePaused() then
-            Log.guard("watch", Watch.tick, player)
+            -- Every player on this machine (split screen) has a loot window of their own.
+            for i = 0, getNumActivePlayers() - 1 do
+                local p = getSpecificPlayer(i)
+                if p then Log.guard("watch", Watch.tick, p) end
+            end
             Log.guard("rechecks", Watch.rechecks)
         end
     end

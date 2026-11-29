@@ -14,7 +14,10 @@ local Revisit = require "KnoxAtlas/Revisit"
 local Others = require "KnoxAtlas/Others"
 local Watch = { visit = nil }
 
-function Watch.reset() Watch.visit, Watch.inside, Watch.recheck = nil, nil, nil end
+function Watch.reset() Watch.visit, Watch.visits, Watch.inside, Watch.recheck = nil, {}, nil, nil end
+-- Each local player's look into a container (split screen: players 1 to 3 have loot windows too);
+-- Watch.visit is player 0's, for the log.
+Watch.visits = {}
 
 -- In multiplayer contents arrive a moment after the container is first shown.
 local SETTLE_SP, SETTLE_MP = 150, 1200
@@ -424,20 +427,22 @@ end
 
 -- Called a few times a second.
 function Watch.tick(player)
-    if not Options.get("remember") or player:isDead() or player:isAsleep() then Watch.visit = nil return end
+    local pn = player:getPlayerNum()
+    local function setVisit(v) Watch.visits[pn] = v if pn == 0 then Watch.visit = v end end
+    if not Options.get("remember") or player:isDead() or player:isAsleep() then setVisit(nil) return end
     local container = Watch.shown(player:getPlayerNum())
-    local visit = Watch.visit
+    local visit = Watch.visits[pn]
     local now = getTimestampMs()
     if not container then
         if visit and visit.counted then Log.debug("visit", { what = "ended", key = visit.key, ms = now - visit.began, items = visit.items }) end
-        Watch.visit = nil
+        setVisit(nil)
         return
     end
     if not visit or visit.container ~= container then
         if visit and visit.counted then Log.debug("visit", { what = "ended", key = visit.key, ms = now - visit.began, items = visit.items }) end
         local key, skip = Watch.key(container)
         visit = { container = container, key = key, skip = skip, began = now, counted = false }
-        Watch.visit = visit
+        setVisit(visit)
         Log.debug("visit", { what = key and "started" or "not tracked", key = key, why = skip, type = container:getType(), explored = container:isExplored(), looted = container:isHasBeenLooted() })
     end
     if not visit.key then return end

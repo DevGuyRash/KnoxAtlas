@@ -109,6 +109,14 @@ local function widen(spans, from, to)
     end
 end
 
+-- What was seen of other players between these hours cannot be relied on (it could not be
+-- written): any pair over that time is "lost" (not known), as for places let go.
+function Others.loseSince(from, to)
+    if not to or to <= (from or 0) then return end
+    widen(Others.gaps, from or 0, to)
+    Others.dirty = true
+end
+
 -- Into a level of what was let go: `key`'s spans gain from..to; `w` is the wide area it is in, kept
 -- for when it has to go itself; `drop` makes room.
 local function keepLost(L, key, w, from, to, drop)
