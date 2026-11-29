@@ -2246,6 +2246,57 @@ do
         now = now + 250 Watch.rechecks()
         local r = Memory.find("3,4,0:garbage:0", 3, 4) eq(r.count, 0) eq(r.change, nil) eq(Watch.recheck, nil)
     end)
+    test("split screen: a transfer by any of this machine's players moves the baseline, one by a player elsewhere does not", function()
+        Memory.reset() Watch.reset() Watch.transferHooked = false
+        local Snap = require "KnoxAtlas/Snap"
+        local snapPlayer = Snap.player
+        Snap.player = function() return nil end
+        -- IsoPlayer.isLocalPlayer, from javap -c (42.22.2): false on a server, else whether the player is one of
+        -- IsoPlayer.players[0 .. numPlayers - 1], the split screen slots (getSpecificPlayer(0..3)).
+        local players, numPlayers = {}, 2
+        local function character(slot)
+            local p = { classes = { IsoPlayer = true } }
+            p.isLocalPlayer = function(self) for i = 1, numPlayers do if players[i] == self then return true end end return false end
+            p.getPlayerNum = function() return slot end
+            return p
+        end
+        players[1], players[2] = character(0), character(1)
+        local elsewhere = character(-1)
+        ISInventoryTransferAction = { start = function() end, stop = function() end, checkQueueList = function() end,
+            perform = function(self)
+                for i, x in ipairs(self.srcContainer.list) do if x == self.item then table.remove(self.srcContainer.list, i) break end end
+                table.insert(self.destContainer.list, self.item)
+            end }
+        local ok, why = pcall(function()
+            Watch.installTransfers()
+            local crate = piece(square(3, 4), { "crate" }, { { item("Base.Axe"), item("Base.Saw"), item("Base.Nails") } }).containers[1]
+            Memory.observe({ key = "3,4,0:crate:0", x = 3, y = 4, z = 0, type = "crate", items = { ["Base.Axe"] = 1, ["Base.Saw"] = 1, ["Base.Nails"] = 1 }, count = 3, at = 1 }, true)
+            local function bag()
+                local b = { list = {} }
+                b.getType, b.getParent, b.getVehiclePart = function() return "none" end, function() return nil end, function() return nil end
+                b.getItems = function() return java(b.list) end
+                b.contains = function(_, it) for _, x in ipairs(b.list) do if x == it then return true end end return false end
+                return b
+            end
+            local function take(who, it) ISInventoryTransferAction.perform({ character = who, item = it, srcContainer = crate, destContainer = bag() }) end
+            -- The second player (slot 1) takes the axe: the player's own, so the baseline moves and it is no change.
+            take(players[2], crate.list[1])
+            now = now + 300 Watch.rechecks()
+            local r = Memory.find("3,4,0:crate:0", 3, 4)
+            eq(r.items["Base.Axe"], nil, "slot 1's own transfer moved the baseline") eq(r.count, 2) eq(r.change, nil)
+            -- The first player the saw: the same.
+            take(players[1], crate.list[1])
+            now = now + 300 Watch.rechecks()
+            eq(Memory.find("3,4,0:crate:0", 3, 4).count, 1)
+            -- A player who is not one of this machine's: nothing is looked at again, the baseline stands.
+            take(elsewhere, crate.list[1])
+            now = now + 300 Watch.rechecks()
+            eq(Memory.find("3,4,0:crate:0", 3, 4).count, 1, "not this machine's player: not the player's own")
+        end)
+        Snap.player = snapPlayer
+        ISInventoryTransferAction, Watch.transferHooked = nil, false
+        if not ok then error(why, 0) end
+    end)
     for k, v in pairs(saved) do _G[k] = v end
     getTimestampMs, isClient, getGameTime, instanceof = saved.getTimestampMs, saved.isClient, saved.getGameTime, saved.instanceof
     ISMoveableSpriteProps, ISInventoryPane = nil, nil
@@ -7052,6 +7103,27 @@ do
         -- Paused, or memory switched off: nothing read.
         Others.reset() isGamePaused = function() return true end Game.others(me) eq(Others.size(), 0)
     end)
+
+    run("a crash after the journal and revisits were written but before the container memory: what is found again is not entered or counted twice", function()
+        client = false
+        local c = crate(square(100, 100, "b7"), { "Base.Axe" }, true)
+        hour = 10 Watch.see(c, "test", true)
+        hour = 40 c.list[#c.list + 1] = item("Base.Nails")
+        local _, change = Watch.see(c, "test", true)
+        assert(change, "a change from the baseline of hour 10")
+        local function outcomes() local n = 0 for _, g in pairs(Revisit.groups) do n = n + g.s + g.f end return n end
+        eq(#Journal.entries, 1) eq(outcomes(), 1)
+        -- On disk: the journal and revisits as of hour 40, the container memory as of hour 10.
+        local journal, revisit = Json.decode(Json.encode(Journal.rows())), Json.decode(Json.encode(Revisit.rows()))
+        Memory.reset() Watch.reset() Journal.reset() Revisit.reset()
+        c.list = { item("Base.Axe") } hour = 10 Watch.see(c, "test", true)
+        Journal.load(journal) Revisit.load(revisit)
+        -- The player comes back the next day and finds the same.
+        hour = 50 c.list = { item("Base.Axe"), item("Base.Nails") }
+        Watch.see(c, "test", true)
+        eq(#Journal.entries, 1, "one entry for the one change") eq(Journal.entries[1].since, 10) eq(Journal.entries[1].at, 40)
+        eq(outcomes(), 1, "one revisit counted")
+    end)
 end
 
 test("other players: a place keeps spans of when someone was seen, merged within a quarter hour; near is within 24 tiles or the same building", function()
@@ -7532,6 +7604,209 @@ do
         World.zonesAt = saved
     end)
 end
+
+-- 2.3.1 ------------------------------------------------------------------------------------------
+test("the manifest names each mod's folder without the home folder, and one written with absolute folders is the same layout", function()
+    local Game = require "KnoxAtlas/Game"
+    -- Worked out by hand from the folders the game gives (getVersionDir is absolute).
+    eq(Game.modFolder("/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42"), "workshop/3839405735/mods/KnoxAtlas/42")
+    eq(Game.modFolder("C:\\Users\\Bob Smith\\Zomboid\\mods\\Foo\\common"), "Zomboid/mods/Foo/common")
+    eq(Game.modFolder("/mnt/games/bob/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid/mods/Bar/42"), "mods/Bar/42")
+    eq(Game.modFolder("D:\\SteamLibrary\\steamapps\\workshop\\content\\108600\\123\\mods\\Baz\\42"), "workshop/123/mods/Baz/42")
+    eq(Game.modFolder("workshop/3839405735/mods/KnoxAtlas/42"), "workshop/3839405735/mods/KnoxAtlas/42", "a folder already without its root stays as it is")
+    eq(Game.modFolder("Zomboid/mods/Foo/common"), "Zomboid/mods/Foo/common") eq(Game.modFolder("mods/Bar/42"), "mods/Bar/42")
+    eq(Game.modFolder("/home/bob/odd/42"), "odd/42", "no mods folder: its last two parts")
+    eq(Game.modFolder("/home/bob"), "home/~", "never the name") eq(Game.modFolder(nil), "?")
+    local saved = { KnoxAtlas = KnoxAtlas, info = getModInfoByID, core = getCore, tell = Game.tell, ms = getTimestampMs }
+    local dirs = { KnoxAtlas = "/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/3839405735/mods/KnoxAtlas/42", Foo = "C:\\Users\\Bob\\Zomboid\\mods\\Foo\\42" }
+    KnoxAtlas = { version = "2.3.1", activeMods = function() return { "KnoxAtlas", "Foo" } end }
+    getModInfoByID = function(id) return { getVersionDir = function() return dirs[id] end, getModVersion = function() return "1.0" end } end
+    getCore = function() return { getVersion = function() return "42.22.2 x" end } end
+    local clock = 0
+    getTimestampMs = function() clock = clock + 1 return clock end
+    local told = {}
+    Game.tell = function(key) told[#told + 1] = key end
+    local ok, why = pcall(function()
+        local now = Game.manifest()
+        eq(now.layout, "KnoxAtlas:workshop/3839405735/mods/KnoxAtlas/42:1.0;Foo:Zomboid/mods/Foo/42:1.0")
+        -- What the last version wrote: the same mods in the same folders, absolute.
+        local old = { game = now.game, atlas = "2.3.0", mods = now.mods, layout = "KnoxAtlas:" .. dirs.KnoxAtlas .. ":1.0;Foo:" .. dirs.Foo .. ":1.0" }
+        eq(table.concat(Game.manifestChanges(old, now), ","), "atlas", "KnoxAtlas's own version only: not the layout")
+        -- Read from the world's folder as it is on disk: nothing said, and written again without the home folders.
+        files = {} Store.open(10)
+        Store.save("manifest", { old })
+        eq(table.concat(Game.checkManifest(), ","), "atlas") eq(#told, 0, "no false word that the mods changed")
+        for _ = 1, 50 do Work.tick(5, 5) end
+        local text = files["KnoxAtlas/" .. Store.world .. "/manifest.txt"]
+        assert(text and string.find(text, "workshop/3839405735/mods/KnoxAtlas/42", 1, true), text)
+        eq(string.find(text, "rashino", 1, true), nil, "no home folder on disk") eq(string.find(text, "Users", 1, true), nil)
+        -- A real change still is one: Foo now from the Workshop instead of the local copy.
+        dirs.Foo = "/home/rashino/.local/share/Steam/steamapps/workshop/content/108600/555/mods/Foo/42"
+        eq(table.concat(Game.checkManifest(), ","), "layout") eq(told[1], "indexChanged")
+        -- A layout with a version holding ":" compares as it was.
+        local odd = { game = now.game, atlas = "2.3.1", mods = now.mods, layout = "KnoxAtlas:/home/x/Zomboid/mods/KnoxAtlas/42:1:2" }
+        eq(#Game.manifestChanges(odd, { game = now.game, atlas = "2.3.1", mods = now.mods, layout = "KnoxAtlas:Zomboid/mods/KnoxAtlas/42:1:2" }), 0)
+    end)
+    KnoxAtlas, getModInfoByID, getCore, Game.tell, getTimestampMs = saved.KnoxAtlas, saved.info, saved.core, saved.tell, saved.ms
+    if not ok then error(why, 0) end
+end)
+
+test("the mod's own random numbers leave the game's random stream alone", function()
+    local saved = ZombRand
+    local calls = 0
+    ZombRand = function(n) calls = calls + 1 return 0 end
+    local ok, why = pcall(function()
+        local a, b = Util.uid(), Util.uid()
+        assert(a ~= b, "two ids differ")
+        files = {} modData = {} Store.newGame = nil
+        Store.open(10)
+        eq(calls, 0, "ZombRand advances the game's own stream")
+        assert(string.match(Store.world, "^sp%-Test%-%d+$"), Store.world)
+        local seen = {}
+        for _ = 1, 2000 do
+            local r = Util.random(10)
+            assert(r >= 0 and r < 10 and r == math.floor(r), r)
+            seen[r] = (seen[r] or 0) + 1
+        end
+        for r = 0, 9 do assert((seen[r] or 0) > 100, "each of 0..9 comes up: " .. r .. " " .. tostring(seen[r])) end
+    end)
+    ZombRand = saved
+    if not ok then error(why, 0) end
+end)
+
+test("journal: a change found again from the same baseline after a crash is not entered twice", function()
+    Journal.reset()
+    local rec = { key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate" }
+    local since = 5.123456789123
+    Journal.add(rec, { at = 10, since = since, added = { ["Base.Axe"] = 1 }, removed = {} }, 10, nil)
+    -- Saved, and read back after a crash that kept the journal but not the container's new baseline.
+    Journal.load(Json.decode(Json.encode(Journal.rows())))
+    local disk = Json.decode(Json.encode({ since }))[1]
+    Journal.add(rec, { at = 12, since = disk, added = { ["Base.Axe"] = 1 }, removed = {} }, 12, nil)
+    eq(#Journal.entries, 1, "the same change") eq(Journal.entries[1].at, 10, "first found at 10: the narrower interval stays")
+    -- Found again with more since: one entry, the net change from that baseline to now.
+    Journal.add(rec, { at = 14, since = disk, added = { ["Base.Axe"] = 1, ["Base.Nails"] = 2 }, removed = {} }, 14, nil)
+    eq(#Journal.entries, 1) eq(Journal.entries[1].at, 14) eq(Journal.entries[1].gained, 3) eq(Journal.entries[1].since, disk)
+    -- A change from the next baseline is an entry of its own, as is one of another container from the same hour.
+    Journal.add(rec, { at = 20, since = 14, added = {}, removed = { ["Base.Axe"] = 1 } }, 20, nil)
+    Journal.add({ key = "2,2,0:crate:0", x = 2, y = 2, z = 0, type = "crate" }, { at = 20, since = 14, added = {}, removed = { ["Base.Axe"] = 1 } }, 20, nil)
+    eq(#Journal.entries, 3)
+    Journal.reset()
+end)
+
+test("revisits: a revisit counted from a baseline is not counted again when the same baseline comes back after a crash", function()
+    Revisit.reset()
+    local key = Revisit.groupKey("168/5/0", false, "kitchen", 30)
+    local since = 70.123456789
+    eq(Revisit.observe(key, "b1", 100, true, "1,1,0:crate:0", since), "counted")
+    -- The container memory on disk still holds the baseline from 70: the same revisit is found again, a day later.
+    Revisit.load(Json.decode(Json.encode(Revisit.rows())))
+    local disk = Json.decode(Json.encode({ since }))[1]
+    eq(Revisit.observe(key, "b1", 130, true, "1,1,0:crate:0", disk), "again")
+    eq(Revisit.groups[key].s, 1, "counted once") eq(Revisit.scores[Revisit.scopeOf(key)].n, 1, "and scored once")
+    -- From the next baseline it counts.
+    eq(Revisit.observe(key, "b1", 160, false, "1,1,0:crate:0", 100), "counted") eq(Revisit.groups[key].f, 1)
+    -- The rows in steps are the rows in one go; a revisit counted after the first step is left out whole.
+    for b = 2, 900 do Revisit.observe(key, "b" .. b, 100, b % 2 == 0, "c" .. b, 50) end
+    local function text(rows) local t = {} for i, r in ipairs(rows) do t[i] = Json.encode(r) end table.sort(t) return table.concat(t, "\n") end
+    local whole = text(Revisit.rows())
+    local step, out = Revisit.rowsJob()
+    local steps = 1
+    while not step() do steps = steps + 1 end
+    eq(text(out.rows), whole) assert(steps >= 5, "in steps: " .. steps)
+    step, out = Revisit.rowsJob()
+    step()
+    eq(Revisit.observe(key, "late", 100, true, "late:crate", 50), "counted")
+    while not step() do end
+    eq(text(out.rows), whole, "neither the late count nor its pairs")
+    Revisit.reset()
+end)
+
+test("memory: a cell with a change derived after the journal was taken is kept back until a later round", function()
+    local saved = { saveJob = Store.saveJob }
+    local written = {}
+    Store.saveJob = function(name, rows)
+        local out = { ok = false, stop = function() end }
+        return function() written[#written + 1] = name out.ok = true return true end, out
+    end
+    local ok, why = pcall(function()
+        Memory.reset()
+        Memory.observe({ key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
+        local upTo = Memory.derivedSerial
+        -- Found while the journal was being written (cell 3_3: cells are 300 tiles): its entry is not in the journal on disk yet.
+        local late = Memory.observe({ key = "900,900,0:crate:0", x = 900, y = 900, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 2 }, true)
+        Memory.derived(late)
+        local step, result = Memory.saveJob(upTo)
+        while not step() do end
+        local names = "," .. table.concat(written, ",") .. ","
+        assert(string.find(names, ",seen-0_0,", 1, true), names)
+        eq(string.find(names, ",seen-3_3,", 1, true), nil, "the cell of the change is not written over the journal that lacks it")
+        eq(Memory.dirtyCells["3_3"], true, "still to write") eq(result.held, 1)
+        -- The next round, with the journal written up to it.
+        written = {}
+        step = Memory.saveJob(Memory.derivedSerial)
+        while not step() do end
+        eq(written[1], "seen-3_3")
+        eq(Memory.dirtyCells["3_3"], nil)
+    end)
+    Store.saveJob = saved.saveJob
+    Memory.reset()
+    if not ok then error(why, 0) end
+end)
+
+test("saving: the journal and the revisits reach the disk every couple of minutes, after the sightings and before the container memory", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local saved = { saveJob = Store.saveJob, save = Store.save, memJob = Memory.saveJob, memSave = Memory.save, world = Store.world, loaded = Game.loaded, stamp = Store.stamp,
+        gt = getGameTime, ms = getTimestampMs }
+    local order, fail, upTos = {}, {}, {}
+    Store.stamp = function() return true end
+    Store.saveJob = function(name, rows)
+        order[#order + 1] = name
+        local out = { ok = false, stop = function() end }
+        return function()
+            -- A change found while the journal is being written.
+            if name == "journal" then Memory.derived({ x = 1, y = 1 }) end
+            out.ok = not fail[name] return true
+        end, out
+    end
+    Store.save = function(name) order[#order + 1] = name return true end
+    Memory.saveJob = function(upTo) order[#order + 1] = "memory" upTos[#upTos + 1] = upTo return function() return true end, { written = 0, abandon = function() end } end
+    Memory.save = function() order[#order + 1] = "memory" return 0 end
+    Store.world, Game.loaded = "test", true
+    getGameTime = function() return { getWorldAgeHours = function() return 5 end } end
+    local clock = 0
+    getTimestampMs = function() clock = clock + 1 return clock end
+    local function run() for _ = 1, 30 do Work.tick(5, 5) end end
+    local ok, why = pcall(function()
+        Others.reset() Journal.reset() Revisit.reset()
+        Others.dirty, Journal.dirty, Revisit.dirty = true, true, true
+        local serial = Memory.derivedSerial
+        Game.saveSoon() run()
+        eq(table.concat(order, ","), "others,journal,revisit,memory")
+        eq(upTos[1], serial, "the memory is written only up to what the journal on disk holds")
+        eq(Journal.dirty, false) eq(Revisit.dirty, false)
+        -- The journal could not be written: the memory waits, the journal is kept to write; the revisits are still written.
+        order, fail = {}, { journal = true }
+        Journal.dirty, Revisit.dirty = true, true
+        Game.saveSoon() run()
+        eq(table.concat(order, ","), "journal,revisit", "no memory over a journal that was lost") eq(Journal.dirty, true) eq(Revisit.dirty, false)
+        -- Nothing of them to write: straight to the memory.
+        order, fail = {}, {}
+        Journal.dirty = false
+        Game.saveSoon() run()
+        eq(table.concat(order, ","), "memory")
+        -- The full save in the same order.
+        order = {}
+        Others.dirty, Journal.dirty, Revisit.dirty = true, true, true
+        Game.save("test")
+        eq(order[1], "others") eq(order[2], "journal") eq(order[3], "revisit") eq(order[4], "memory")
+    end)
+    Store.saveJob, Store.save, Memory.saveJob, Memory.save, Store.world, Game.loaded, Store.stamp = saved.saveJob, saved.save, saved.memJob, saved.memSave, saved.world, saved.loaded, saved.stamp
+    getGameTime, getTimestampMs = saved.gt, saved.ms
+    Others.reset() Journal.reset() Revisit.reset()
+    if not ok then error(why, 0) end
+end)
 
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
