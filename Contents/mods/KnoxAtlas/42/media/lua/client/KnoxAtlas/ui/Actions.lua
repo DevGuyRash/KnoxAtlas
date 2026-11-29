@@ -1448,7 +1448,7 @@ Actions.inventory = {
             for _, item in ipairs(ctx.group.types) do
                 if Loot.byItem[item] or not Util.isEmpty(Memory.byItem[item] or {}) then return true end
             end
-            return false, "spawns nowhere and seen nowhere"
+            return false, Search.lootOff() and "seen nowhere, and loot is off (multiplier 0)" or "spawns nowhere and seen nowhere"
         end,
         children = findChildren },
 }

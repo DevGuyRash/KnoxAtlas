@@ -181,39 +181,63 @@ end
 -- itself takes up a changed option mid-session was not established (InitSandboxLootSettings is
 -- called by IsoWorld when the world starts, and nothing else was found calling it), so a rebuild
 -- may find the same modifiers; it never finds fewer than the options say. RuralLooted is not read
--- by the tables but by the factor applied building by building (Search.lootAt): a change of it
--- asks again what is on show.
+-- by the tables but by the factor applied building by building (Search.lootAt), so it is a
+-- fingerprint of its own (`lootRule`, Game.lootRuleFingerprint): a change of it builds no table
+-- again but stops and asks again what is on show (Index.PARTS, the partition `lootRule`).
 local LOOT_OPTIONS = { "FoodLootNew", "LiteratureLootNew", "SkillBookLoot", "RecipeResourceLoot", "MedicalLootNew", "SurvivalGearsLootNew", "CannedFoodLootNew",
     "WeaponLootNew", "RangedWeaponLootNew", "AmmoLootNew", "MechanicsLootNew", "OtherLootNew", "ClothingLootNew", "ContainerLootNew", "KeyLootNew", "MediaLootNew",
     "MementoLootNew", "CookwareLootNew", "MaterialLootNew", "FarmingLootNew", "ToolLootNew", "RollsMultiplier", "LootItemRemovalList", "ZombiePopLootEffect",
     "InsaneLootFactor", "ExtremeLootFactor", "RareLootFactor", "NormalLootFactor", "CommonLootFactor", "AbundantLootFactor",
-    "MaximumDiminishedLoot", "DaysUntilMaximumDiminishedLoot", "RuralLooted" }
-function Game.lootFingerprint()
+    "MaximumDiminishedLoot", "DaysUntilMaximumDiminishedLoot" }
+local LOOT_RULE_OPTIONS = { "RuralLooted" }
+local function optionsText(names)
     local options = getSandboxOptions()
     local parts = {}
-    for _, name in ipairs(LOOT_OPTIONS) do
+    for _, name in ipairs(names) do
         local o = options:getOptionByName(name)
         local v = o and o:getValue()
         parts[#parts + 1] = name .. "=" .. (v == nil and "?" or tostring(v))
     end
     return table.concat(parts, ";")
 end
+function Game.lootFingerprint() return optionsText(LOOT_OPTIONS) end
+function Game.lootRuleFingerprint() return optionsText(LOOT_RULE_OPTIONS) end
 
--- The loot multiplier now (42.22.2 SandboxOptions.getCurrentLootMultiplier: 1 - the diminished
--- percentage / 100, the percentage MaximumDiminishedLoot * days / DaysUntil..., in whole numbers,
--- the days whole, at least 1 and at most DaysUntil...), to the nearest 0.05: diminishing loot
--- moves it a little most days, and the loot tables are read again only for a step of 0.05, built
--- with this rounded value, so they are at most 0.025 off the game's. The game asks for it per
--- square (ItemPickerJava.getActualSpawnChance, with the container's square), and the per-square
--- percentage differs only under a Region zone with no name, where RuralLooted multiplies it
+-- The loot multiplier now (42.22.2 SandboxOptions.getCurrentLootMultiplier, javap -c: the float
+-- 1 - pct / 100f, pct the int getCurrentDiminishedLootPercentage(), MaximumDiminishedLoot * days /
+-- DaysUntil... in ints, the days whole, at least 1 and at most DaysUntil..., kept to 0..100), as
+-- the text the loot tables are read at (Game.lootScaleOf). Nil where it cannot be read.
+--
+-- The rule: diminishing loot moves the multiplier a whole percent at a time, some days, and the
+-- tables are read again only when it moves by about a twentieth of itself: to the nearest 0.05
+-- from 0.5 up, to the nearest 0.02 from 0.2 up, and below 0.2 as it is (each whole percent there
+-- is a twentieth or more). So the tables are at most 0.025 off the game's multiplier and at most
+-- 5% of it; a run from no diminishing to 99% reads them again 44 times. A multiplier above 0 is
+-- never taken as 0 (at 98% diminished the game still spawns at 0.02); one of exactly 0 is
+-- loot off (every roll's chance is multiplied by it, ItemPickerJava.getActualSpawnChance), and
+-- the tables then hold nothing, which is said as that (Search.lootOff), not as nothing found.
+-- The game asks for it per square (with the container's square), and the per-square percentage
+-- differs only under a Region zone with no name, where RuralLooted multiplies it
 -- (Loot.namelessPercent); a square with no Region zone has the region "General", not null, and
 -- gets the same value as with no square. So the tables are at this value, and a building under
 -- such a zone is scaled where its chance is worked out (Search.lootAt, Game.readLootRule).
-Game.LOOT_SCALE_STEP = 0.05
-function Game.lootScale()
-    local m = getSandboxOptions():getCurrentLootMultiplier()
+-- The same text for the same value (format %.3g: 0.2 whether it came as 0.20 or 0.19999999), so
+-- the fingerprint does not change when the value does not.
+function Game.lootScaleOf(m)
     if m == nil then return nil end
-    return string.format("%.2f", math.floor(m / Game.LOOT_SCALE_STEP + 0.5) * Game.LOOT_SCALE_STEP)
+    if m <= 0 then return "0" end
+    if m < 0.2 then return string.format("%.3g", m) end
+    local step = m >= 0.5 and 5 or 2
+    return string.format("%.3g", math.floor(m * 100 / step + 0.5) * step / 100)
+end
+function Game.lootScale()
+    return Game.lootScaleOf(getSandboxOptions():getCurrentLootMultiplier())
+end
+-- The multiplier the loot tables are read at: the fingerprint's, so they are as far from the
+-- game's as the rule above says until they are read again.
+function Game.tablesMultiplier()
+    local m = getSandboxOptions():getCurrentLootMultiplier()
+    return tonumber(Game.lootScaleOf(m)) or m
 end
 
 -- What the game's diminishing loot is now, with no square and under a Region zone with no name,
@@ -234,7 +258,7 @@ end
 -- without a restart as far as is known, so they are read on load and now and then, not every check.
 -- (Game.manifest is defined further down; this runs long after the file is loaded.)
 function Game.fingerprints(full)
-    local f = { loot = Game.lootFingerprint(), lootScale = Game.lootScale() }
+    local f = { loot = Game.lootFingerprint(), lootScale = Game.lootScale(), lootRule = Game.lootRuleFingerprint() }
     if full then
         local m = Game.manifest()
         f.game, f.mods, f.map = m.game, m.mods .. "|" .. m.layout, tostring(getWorld():getMap())
@@ -298,10 +322,16 @@ local function registerPartitions()
                     if not m then m = ItemPickerJava.getLootModifier(item) modifiers[item] = m end
                     return m
                 end,
-                -- The multiplier the fingerprint holds (to 0.05), so the tables are never further
-                -- than 0.025 from the game's until they are read again.
-                multiplier = tonumber(Game.lootScale()) or getSandboxOptions():getCurrentLootMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
+                -- The multiplier the fingerprint holds (Game.lootScaleOf says how far off it can be).
+                multiplier = Game.tablesMultiplier(), rollsMultiplier = sandbox("RollsMultiplier", 1) })
         end), done, failed)
+    end
+    -- RuralLooted changed: no table reads it, so nothing is built; the rule is read again and what
+    -- reads it was stopped by Index.rebuild and asks again when this is done. One step, so the
+    -- index is not ready for a frame at least, as for any other partition (the search field
+    -- notices that, or the changed epoch, and searches again).
+    S.lootRule = function(done, failed)
+        Work.add("lootRule", function() Game.readLootRule() return true end, done, failed)
     end
     -- The zones of type Region, for where the game's diminishing loot differs (World.lootZoneOf).
     S.regions = function(done, failed)
@@ -320,6 +350,9 @@ local function registerPartitions()
         end, failed)
     end
 end
+
+-- For tests: the starters as the game has them.
+Game.registerPartitions = registerPartitions
 
 -- What the index being ready means for the rest of the mod. A search, the selection, a route and
 -- a menu being filled are cancelled by Index.rebuild before the data under them is replaced; the

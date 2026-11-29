@@ -901,6 +901,19 @@ local function lootKind()
     if World.regions and #World.regions.nameless == 0 then return nil end
     return "kind"
 end
+-- The same for any figure that is a kind of room's or container's across the map, not one
+-- building's (the compare view): Search.lootNote(Search.lootKind()).
+Search.lootKind = lootKind
+
+-- Whether the game's loot is off: the tables were read at a multiplier of 0 (diminishing loot at
+-- 100%; ItemPickerJava.getActualSpawnChance multiplies every roll's chance by it), so they hold
+-- nothing, and that is why, not that nothing was found. "off": nowhere; "nameless": except maybe
+-- under a Region zone with no name, where RuralLooted can leave loot the tables cannot list
+-- (Search.lootAt says "empty" of such a building). Nil when loot is not off, or no tables were read.
+function Search.lootOff()
+    if not Loot.ready or Loot.multiplier == nil or Loot.multiplier > 0 then return nil end
+    return lootKind() and "nameless" or "off"
+end
 
 -- ALL_OF(a, b, ...) WITHIN scope: places where every part can be found, or was seen. A part
 -- is every item group it matches ("cat:tool" is any tool); a part that matches too many to
