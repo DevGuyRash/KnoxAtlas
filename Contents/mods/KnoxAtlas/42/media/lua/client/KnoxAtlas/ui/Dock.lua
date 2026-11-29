@@ -415,9 +415,10 @@ local function memoryView(sel)
         local r = row.record
         local target = Targets.container(r)
         local sub = Actions.ago(now - r.at) .. "  -  " .. t("itemsCount", tostring(r.count))
-        if extra then sub = extra .. "  -  " .. sub end
-        rows[#rows + 1] = { title = target.name, sub = sub, icon = r.mine and "map_house" or "map_lock", right = Game.distance(row.d), menu = placeMenu(target),
-            run = function() Select.target(target) Actions.centerOn(target.x, target.y) end }
+        -- What changed (or may have restocked) on a line of its own, broken to the list's width,
+        -- and when and how many under it: none of it cut (as the journal's rows).
+        rows[#rows + 1] = { title = target.name, sub = not extra and sub or nil, lines = extra and { extra, sub } or nil, icon = r.mine and "map_house" or "map_lock",
+            right = Game.distance(row.d), menu = placeMenu(target), run = function() Select.target(target) Actions.centerOn(target.x, target.y) end }
     end
     -- Reminders, due first, and the journal of changes found between visits.
     local Journal = require "KnoxAtlas/Journal"
