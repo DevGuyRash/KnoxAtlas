@@ -561,6 +561,25 @@ function Game.others(player)
     if started > 0 then Log.debug("others", { what = "another player seen", players = seen, started = started, places = Others.size(), x = math.floor(player:getX()), y = math.floor(player:getY()) }) end
 end
 
+-- Journal entries and revisit counts that could not be written, three rounds running: the span
+-- since they last were is written to a small file of its own and becomes a gap in the journal when
+-- the world is read again ("not recorded"), so the container memory is not held back for good and
+-- nothing claims there was no change. Cleared once they are written again.
+Game.Unsaved = { rows_ = {}, dirty = false }
+function Game.Unsaved.accept(row) if row.t == "gap" and type(row.since) == "number" and type(row.at) == "number" and row.since <= row.at then return row end return nil end
+function Game.Unsaved.load(rows)
+    local Journal = require "KnoxAtlas/Journal"
+    Game.Unsaved.rows_ = {}
+    for _, row in ipairs(rows or {}) do
+        if Game.Unsaved.accept(row) then
+            Game.Unsaved.rows_[#Game.Unsaved.rows_ + 1] = row
+            Journal.gap({ why = "unsaved", since = row.since, at = row.at }, getGameTime and getGameTime():getWorldAgeHours() or row.at, Options.get("journal"))
+        end
+    end
+    Game.Unsaved.dirty = false
+end
+function Game.Unsaved.rows() return Game.Unsaved.rows_ end
+function Game.Unsaved.reset() Game.Unsaved.rows_, Game.Unsaved.dirty = {}, false end
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
 -- Data kept with the world by modules of their own, each read and written the same way:
@@ -583,9 +602,15 @@ Game.KEPT = {
         after = function(m) m.prune(getGameTime():getWorldAgeHours(), Options.get("sightingLife")) end },
     { name = "access", module = require "KnoxAtlas/Access" },
     -- Where other players were seen; a file only a multiplayer world has.
-    { name = "others", module = Others },
+    { name = "others", module = Others,
+        -- What the sightings on disk are up to: this session has seen nothing before now.
+        after = function() Others.savedAt = getGameTime():getWorldAgeHours() end },
     -- After the sightings: spans marked lost when they could not be written (Others.Lost).
     { name = "otherslost", module = Others.Lost },
+    -- After the journal: spans whose journal entries and revisit counts could not be written
+    -- (Game.markDerivedLost), said in the journal as a gap.
+    { name = "unsaved", module = Game.Unsaved,
+        after = function() Game.derivedSavedAt = getGameTime():getWorldAgeHours() end },
 }
 Route.Drafts.valid = function(row) return Places.aRoute(row) ~= nil end
 
@@ -837,8 +862,15 @@ saveDerived = function()
     end, function()
         derivedSaving = nil
         if #waits > 0 then
-            Log.warn("save", { what = "not written; the container memory waits for the next round", files = waits })
-            return
+            Game.derivedFailures = (Game.derivedFailures or 0) + 1
+            if Game.derivedFailures < 3 or not Game.markDerivedLost(waits) then
+                Log.warn("save", { what = "not written; the container memory waits for the next round", files = waits, failures = Game.derivedFailures })
+                return
+            end
+        else
+            Game.derivedFailures, Game.derivedSavedAt = 0, getGameTime():getWorldAgeHours()
+            -- Written again: a gap kept from failed rounds is no longer needed.
+            if #Game.Unsaved.rows_ > 0 and Store.save("unsaved", {}) then Game.Unsaved.rows_ = {} end
         end
         saveMemory(upTo)
     end, function()
@@ -888,6 +920,16 @@ local function stopSaving()
     saving = nil
 end
 
+function Game.markDerivedLost(files)
+    local now = getGameTime():getWorldAgeHours()
+    local rows = Game.Unsaved.rows_
+    rows[#rows + 1] = { t = "gap", since = Game.derivedSavedAt or now, at = now }
+    while #rows > 20 do table.remove(rows, 1) end
+    if not Store.save("unsaved", rows) then return false end
+    Log.warn("save", { what = "journal or revisits not written three times; the span is kept as a gap and the container memory saved", files = files, since = Game.derivedSavedAt, now = now })
+    return true
+end
+
 -- The sightings could not be written: what was seen of other players since they last were is
 -- marked lost, and that mark is written to a small file of its own (Others.Lost). True when it
 -- is on disk, so the container memory may be saved over it; false when not even that could be.
@@ -916,7 +958,7 @@ function Game.save(why)
     if Others.dirty then
         if Store.save("others", Others.rows()) then Others.dirty, Others.savedAt = false, getGameTime():getWorldAgeHours()
         elseif not Game.markOthersLost() then ready = false end
-    end
+    else Others.savedAt = getGameTime():getWorldAgeHours() end
     for _, k in ipairs(Game.KEPT) do
         if Game.DERIVED[k.name] and k.module.dirty then
             if Store.save(k.name, k.module.rows()) then k.module.dirty = false else ready = false end

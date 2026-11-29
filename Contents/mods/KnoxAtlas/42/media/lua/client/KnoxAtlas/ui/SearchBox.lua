@@ -602,7 +602,7 @@ function SearchBox:show(text, job, began)
     -- "nothing found" alone hides. A street or saved place found by name says nothing of loot.
     local itemsFound = job.facets and job.facets.kind and (job.facets.kind.item or 0) > 0
     local off = (job.lootAsked or itemsFound) and Search.lootOff() or nil
-    if off then rows[#rows + 1] = { title = t("lootOffShort"), sub = Why.lootOff(off, t) } end
+    if off then rows[#rows + 1] = { title = Why.lootOffShort(off, t), sub = Why.lootOff(off, t) } end
     -- Shown when listed places were found, and when nothing was: either may be missing some.
     if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()
@@ -677,7 +677,11 @@ function SearchBox:prerender()
     elseif self.indexEpoch and self.indexEpoch ~= require("KnoxAtlas/Index").epoch and Util.trim(text) ~= "" and text == self.lastText and not self.waiting then
         -- The index was read again (or what reads it was stopped) between two frames of this
         -- panel, too quickly to be seen not ready (the per-building loot rule takes one step):
-        -- what is shown, or was being worked out, is asked again all the same.
+        -- what is shown, or was being worked out, is asked again all the same, and a menu opened
+        -- from the old answer is closed (its entries act on what was replaced).
+        Menus.isOpenFrom(self.menuOpen, true)
+        Menus.isOpenFrom(self.rowMenu, true)
+        self.menuOpen, self.rowMenu = nil, nil
         Log.guard("search:run", self.runSearch, self, text)
     elseif text ~= self.lastText and now - self.pendingAt >= Options.get("delay") or self.waiting then
         self.waiting = false

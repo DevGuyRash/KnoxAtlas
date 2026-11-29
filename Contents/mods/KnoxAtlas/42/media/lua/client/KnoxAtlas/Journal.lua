@@ -112,7 +112,7 @@ function Journal.add(record, change, now, days)
     return first, how
 end
 
-Journal.WHY = { away = true, unrecorded = true, unsynced = true, world = true }
+Journal.WHY = { away = true, unrecorded = true, unsynced = true, world = true, unsaved = true }
 -- Less than this many world hours is not worth saying a session left a gap.
 Journal.GAP_HOURS = 1
 

@@ -1099,6 +1099,7 @@ function Actions.journalWhat(e)
     if e.kind == "gap" then
         if e.why == "away" then return t("journalGapAway") end
         if e.why == "unsynced" then return t("journalGapUnsynced") end
+        if e.why == "unsaved" then return t("journalGapUnsaved") end
         if e.why == "world" then return t("journalGapWorld") end
         return t("journalGapUnrecorded")
     end

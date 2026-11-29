@@ -234,6 +234,7 @@
   "UI_KnoxAtlas_journalOthersLost": "other players not known (old sightings dropped)",
   "UI_KnoxAtlas_journalGapAway": "not recorded: the world went on while you were away, other players included, or the game ended without saving",
   "UI_KnoxAtlas_journalGapUnrecorded": "not seen: the game ended without saving, or ran without this mod",
+  "UI_KnoxAtlas_journalGapUnsaved": "not recorded: changes found then could not be saved (the log says why)",
   "UI_KnoxAtlas_journalGapUnsynced": "not seen: its contents never arrived from the server",
   "UI_KnoxAtlas_journalGapWorld": "not compared: the world was generated differently",
   "UI_KnoxAtlas_journalWorld": "Whole world",
