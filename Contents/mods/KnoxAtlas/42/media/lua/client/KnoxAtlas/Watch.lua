@@ -220,9 +220,14 @@ local function see(container, why, fresh)
         others, otherAt = Others.near(record.x, record.y, record.building, old.at, record.at)
         if change then change.others = others end
     end
+    -- What the journal and the revisits make of this look; the new baseline's cell waits for them in the
+    -- periodic save (Memory.derived). Made from the same baseline before ("kept", "replaced", "again"):
+    -- found again after a crash that kept them but not the container memory.
+    local entered, again = nil, nil
     if change then
         local Options = require "KnoxAtlas/Options"
-        require("KnoxAtlas/Journal").add(record, change, getGameTime():getWorldAgeHours(), Options.get("journal"))
+        entered, again = require("KnoxAtlas/Journal").add(record, change, getGameTime():getWorldAgeHours(), Options.get("journal"))
+        if entered then Memory.derived(record) end
     end
     -- A revisit of loot that was taken from: evidence for the revisit model, whatever it found.
     -- Looted is known in single player; a multiplayer client is never told, and its
@@ -241,7 +246,8 @@ local function see(container, why, fresh)
             Log.debug("revisit", { key = key, found = found, outcome = others == "seen" and "another player near" or "records let go", hours = Util.round(record.at - old.at),
                 container = record.key, building = record.building, otherAt = otherAt })
         else
-            local outcome = Revisit.observe(key, record.building, record.at, found)
+            local outcome = Revisit.observe(key, record.building, record.at, found, record.key, old.at)
+            if outcome == "counted" then Memory.derived(record) end
             -- Only where the rules cannot be read is the interval guessed at.
             local rules = Restock.rules()
             if outcome == "counted" and (not rules or rules.interval == nil) then Revisit.weigh(record.at - old.at, found) end
@@ -252,7 +258,7 @@ local function see(container, why, fresh)
     if fresh or not sameAsBefore then
         Log.write(change and "I" or "D", "seen", { why = why, key = key, fresh = fresh, container = Snap.container(container), room = record.room, building = record.building,
             hoursSince = old and (record.at - old.at), change = change and { added = change.added, removed = change.removed, became = change.became } or nil, rebased = rebased or nil,
-            others = others, otherAt = otherAt })
+            others = others, otherAt = otherAt, journal = again, since = again and old and old.at or nil })
     end
     return record, change
 end

@@ -55,26 +55,61 @@ local function push(e, now, days)
     return e
 end
 
+local function same(a, b)
+    for k, n in pairs(a or {}) do if (b or {})[k] ~= n then return false end end
+    for k, n in pairs(b or {}) do if (a or {})[k] ~= n then return false end end
+    return true
+end
+
+-- A change or transform is made from one baseline (`since`) of one container. Each container has one
+-- baseline at a time and the next one starts where a change was found, so the same kind, container and
+-- baseline twice means the same finding made again: the journal is written before the container memory
+-- (Game.saveSoon), so after a crash between the two the old baseline comes back and the change is found
+-- again. The same contents keep the entry as it was (found first then, the narrower interval); more or
+-- other contents replace it with the net change from that baseline to now. A saved `since` has eight
+-- decimals (Json), so baselines this close are one.
+local function again(e)
+    if not Util.num(e.since) then return nil, nil end
+    for i = #Journal.entries, 1, -1 do
+        local o = Journal.entries[i]
+        if o.kind == e.kind and o.key == e.key and Util.num(o.since) and math.abs(o.since - e.since) < 1e-6 then
+            if same(o.added, e.added) and same(o.removed, e.removed) and same(o.became, e.became) and o.others == e.others then return o, nil end
+            table.remove(Journal.entries, i)
+            return nil, o
+        end
+    end
+    return nil, nil
+end
+
+-- The entry, and "kept" or "replaced" when it was found before from the same baseline.
+local function enter(e, now, days)
+    local kept, replaced = again(e)
+    if kept then return kept, "kept" end
+    return push(e, now, days), replaced and "replaced" or nil
+end
+
 -- A change found on a visit. `record` is the container as now seen, `change` what
 -- Memory.observe found (added, removed, became, since, at). What the game turned into something
--- else by itself is a transform entry of its own; a change with nothing else in it is only that.
+-- else by itself is a transform entry of its own; a change with nothing else in it is only that. Returns the
+-- first entry, and "kept" or "replaced" when the same container's change from the same baseline was already
+-- entered (see `again`).
 function Journal.add(record, change, now, days)
     -- Most containers have no name of their own: their kind stands in.
     local name = record.name or record.type or "?"
     local became = change.became or {}
     local only = Util.isEmpty(change.added or {}) and Util.isEmpty(change.removed or {}) and not Util.isEmpty(became)
-    local first = nil
+    local first, how = nil, nil
     local others = Journal.OTHERS[change.others] and change.others or nil
     if not only then
-        first = push({ kind = "change", at = change.at, since = change.since, key = record.key, x = record.x, y = record.y, z = record.z, name = name,
+        first, how = enter({ kind = "change", at = change.at, since = change.since, key = record.key, x = record.x, y = record.y, z = record.z, name = name,
             added = change.added, removed = change.removed, gained = count(change.added), lost = count(change.removed), others = others }, now, days)
     end
     if not Util.isEmpty(became) then
-        local e = push({ kind = "transform", at = change.at, since = change.since, key = record.key, x = record.x, y = record.y, z = record.z, name = name,
+        local e, h = enter({ kind = "transform", at = change.at, since = change.since, key = record.key, x = record.x, y = record.y, z = record.z, name = name,
             became = became, turned = count(became), others = others }, now, days)
-        first = first or e
+        if not first then first, how = e, h end
     end
-    return first
+    return first, how
 end
 
 Journal.WHY = { away = true, unrecorded = true, unsynced = true, world = true }

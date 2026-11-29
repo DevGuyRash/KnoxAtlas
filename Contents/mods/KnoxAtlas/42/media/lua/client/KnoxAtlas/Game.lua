@@ -682,14 +682,34 @@ local function stopOthers()
     othersSaving = nil
     Others.dirty = true
 end
+-- The files made from what the container memory found (Watch.see): the journal's entries and the revisit
+-- counts. Saved every couple of minutes, after the sightings and before the container memory.
+Game.DERIVED = { journal = true, revisit = true }
+local derivedSaving = nil
+local function stopDerived()
+    if not derivedSaving then return end
+    Work.cancel("derivedSave")
+    derivedSaving.stop()
+    derivedSaving = nil
+end
 -- Where other players were seen goes to disk before the container memory does, and the memory
 -- waits for it: a crash then never keeps baselines newer than the sightings that say who else may
 -- have changed them (a pair over such a baseline would be taken as none seen). If the sightings
 -- could not be written, the memory waits for the next round too.
-local saveMemory
+-- The journal and the revisits go next, and the memory waits for them too. Between the two orders, this
+-- is the one that keeps the player's data: an entry or count is made from the old baseline and the new
+-- one replaces it, so with the memory first a crash between the two would keep the new baseline and lose
+-- the entry for good (nothing is left to find it from), while with the journal first it keeps the entry
+-- and the old baseline, the same change is found again, and Journal.add and Revisit.observe know it by
+-- its container and baseline and enter or count it once. The rows are taken at one moment; a cell where
+-- an entry or count was made after that moment is held back to the next round (Memory.saveJob's `upTo`),
+-- so the memory on disk never holds a baseline newer than the entries on disk made from it. A file that
+-- failed to write keeps the memory waiting for the next round; one this session cannot write at all
+-- (read-only, or unreadable rows that could not be set aside) does not, since waiting would not help it.
+local saveMemory, saveDerived
 local function saveSoon()
-    if not Store.world or not Game.loaded or Work.busy("save") or Work.busy("othersSave") then return end
-    if not Others.dirty then return saveMemory() end
+    if not Store.world or not Game.loaded or Work.busy("save") or Work.busy("othersSave") or Work.busy("derivedSave") then return end
+    if not Others.dirty then return saveDerived() end
     -- The rows are taken in steps too (Others.rowsJob), then written a row a step.
     local rstep, rout = Others.rowsJob()
     local ostep = nil
@@ -713,16 +733,73 @@ local function saveSoon()
             Log.warn("save", { what = "sightings of other players not written; the container memory waits for the next round" })
             return
         end
-        saveMemory()
+        saveDerived()
     end, function()
         othersSaving = nil
         oout.stop()
         Others.dirty = true
     end)
 end
-saveMemory = function()
+saveDerived = function()
+    if Work.busy("derivedSave") then return end
+    -- Everything made up to now is in the rows taken here (a rowsJob takes what was counted in its first
+    -- step, run here, and the rest of what it holds up to then in steps after).
+    local upTo = Memory.derivedSerial
+    local files = {}
+    for _, k in ipairs(Game.KEPT) do
+        if Game.DERIVED[k.name] and k.module.dirty then
+            local file = { name = k.name, module = k.module }
+            if k.module.rowsJob then
+                file.rowsStep, file.rowsOut = k.module.rowsJob()
+                if file.rowsStep() then file.rows, file.rowsStep = file.rowsOut.rows, nil end
+            else
+                file.rows = k.module.rows()
+            end
+            files[#files + 1] = file
+            k.module.dirty = false
+        end
+    end
+    if #files == 0 then return saveMemory(upTo) end
+    local i, step, out, waits = 1, nil, nil, {}
+    -- Given up halfway (the full save, the world starting over, a fault): the files not written are kept to write.
+    local function release()
+        if out then out.stop() end
+        for j = i, #files do files[j].module.dirty = true end
+    end
+    derivedSaving = { stop = release }
+    Work.add("derivedSave", function()
+        local file = files[i]
+        if not file then return true end
+        if file.rowsStep then
+            if file.rowsStep() then file.rows, file.rowsStep = file.rowsOut.rows, nil end
+            return false
+        end
+        if not step then
+            step, out = Store.saveJob(file.name, file.rows)
+            return false
+        end
+        if not step() then return false end
+        if not out.ok then
+            file.module.dirty = true
+            if not (Store.readOnly or Store.blocked[file.name]) then waits[#waits + 1] = file.name end
+        end
+        i, step, out = i + 1, nil, nil
+        return false
+    end, function()
+        derivedSaving = nil
+        if #waits > 0 then
+            Log.warn("save", { what = "not written; the container memory waits for the next round", files = waits })
+            return
+        end
+        saveMemory(upTo)
+    end, function()
+        derivedSaving = nil
+        release()
+    end)
+end
+saveMemory = function(upTo)
     if Work.busy("save") then return end
-    local step, result = Memory.saveJob()
+    local step, result = Memory.saveJob(upTo)
     saving = result
     Work.add("save", step, function()
         saving = nil
@@ -744,7 +821,7 @@ saveMemory = function()
                 Route.Drafts.dirty = true
             end)
         end
-        Log.debug("save", { why = "periodic", cells = result.written })
+        Log.debug("save", { why = "periodic", cells = result.written, held = result.held ~= 0 and result.held or nil, upTo = upTo })
     end, function()
         saving = nil
         result.abandon()
@@ -769,8 +846,12 @@ function Game.save(why)
     stopSaving()
     stopDrafts()
     stopOthers()
-    -- Sightings of other players before the container memory (see saveSoon).
+    stopDerived()
+    -- Sightings of other players, then the journal and the revisits, before the container memory (see saveSoon).
     if Others.dirty and Store.save("others", Others.rows()) then Others.dirty = false end
+    for _, k in ipairs(Game.KEPT) do
+        if Game.DERIVED[k.name] and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
+    end
     local cells = Memory.save()
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
@@ -885,27 +966,71 @@ function Game.packsJob(again)
     end
 end
 
+-- A mod's version folder as the manifest keeps it: without whatever leads to the mods folder it is in
+-- (getVersionDir is absolute, so that part holds the home folder, and a Steam library's place). Kept:
+-- "workshop/<item>/mods/<folder>/<version>" for one from the Workshop, "Zomboid/mods/..." for one in
+-- the player's own mods folder, "mods/..." for any other mods folder (the game's own, a -cachedir), so a
+-- mod read from another version folder, another Workshop item or a local copy is still a change. A
+-- folder with no "mods" in it keeps its last two parts, cut by Log.redact. One already in this form is
+-- given back as it is, so a manifest written by this version compares with itself.
+function Game.modFolder(dir)
+    if type(dir) ~= "string" then return "?" end
+    local parts = {}
+    for p in string.gmatch((string.gsub(dir, "\\", "/")), "[^/]+") do parts[#parts + 1] = p end
+    local at = nil
+    for i = #parts - 1, 1, -1 do
+        if string.lower(parts[i]) == "mods" then at = i break end
+    end
+    if not at then
+        local tail = {}
+        for p in string.gmatch((string.gsub(Log.redact(dir), "\\", "/")), "[^/]+") do tail[#tail + 1] = p end
+        return #tail > 0 and table.concat(tail, "/", math.max(1, #tail - 1)) or "?"
+    end
+    local rest = table.concat(parts, "/", at + 1)
+    local above = parts[at - 1]
+    if above and string.match(above, "^%d+$") and (parts[at - 2] == "108600" or (at == 3 and parts[1] == "workshop")) then
+        return "workshop/" .. above .. "/mods/" .. rest
+    end
+    if above == "Zomboid" then return "Zomboid/mods/" .. rest end
+    return "mods/" .. rest
+end
+
+-- A manifest's layout with each mod's folder as Game.modFolder has it. An entry is id:folder:version,
+-- the id up to the first colon and the version after the last (a Windows folder has a colon in it).
+function Game.portableLayout(layout)
+    if type(layout) ~= "string" then return layout end
+    local out = {}
+    for entry in string.gmatch(layout, "[^;]+") do
+        local id, dir, version = string.match(entry, "^([^:]*):(.*):([^:]*)$")
+        out[#out + 1] = id and (id .. ":" .. Game.modFolder(dir) .. ":" .. version) or entry
+    end
+    return table.concat(out, ";")
+end
+
 -- What the index was built from: the game's version, KnoxAtlas's, and the active mods in
 -- order. Compared with the last session's on load; what changed is logged and the player
 -- told once, since saved searches and remembered "could be here" may mean other things.
 function Game.manifest()
     -- `mods` is the active mods in load order (getActivatedMods: what the game loaded, not what is
-    -- subscribed); `layout` is each one's version folder and version as the game resolved them.
+    -- subscribed); `layout` is each one's version folder (Game.modFolder) and version as the game resolved them.
     local layout = {}
     for _, id in ipairs(KnoxAtlas.activeMods()) do
         local info = getModInfoByID(id)
-        layout[#layout + 1] = id .. ":" .. tostring(info and info:getVersionDir() or "?") .. ":" .. tostring(info and info:getModVersion() or "?")
+        layout[#layout + 1] = id .. ":" .. Game.modFolder(info and info:getVersionDir() or nil) .. ":" .. tostring(info and info:getModVersion() or "?")
     end
     return { game = tostring(getCore():getVersion()), atlas = KnoxAtlas.version, mods = table.concat(KnoxAtlas.activeMods(), ";"), layout = table.concat(layout, ";") }
 end
 
 -- What differs between the manifest of the last session and this one, as the names of the parts. A
 -- part the last one did not record (the layout, in a manifest from before it was kept) is not a change.
+-- A layout written with absolute folders (before 2.3.1) is compared as Game.modFolder has them.
 function Game.manifestChanges(before, now)
     local changed = {}
     if before then
         for _, k in ipairs({ "game", "atlas", "mods", "layout" }) do
-            if before[k] ~= nil and before[k] ~= now[k] then changed[#changed + 1] = k end
+            local was, is = before[k], now[k]
+            if k == "layout" then was, is = Game.portableLayout(was), Game.portableLayout(is) end
+            if was ~= nil and was ~= is then changed[#changed + 1] = k end
         end
     end
     return changed
@@ -917,13 +1042,19 @@ function Game.checkManifest()
         return type(row.game) == "string" and type(row.atlas) == "string" and type(row.mods) == "string" and (row.layout == nil or type(row.layout) == "string") and row or nil
     end) or {})[1]
     local changed = Game.manifestChanges(before, now)
+    local tell = false
+    for _, k in ipairs(changed) do if k ~= "atlas" then tell = true end end
     if #changed > 0 then
         Log.info("manifest", { what = "changed since last session", changed = changed, before = before, now = now })
-        if before.game ~= now.game or before.mods ~= now.mods or (before.layout ~= nil and before.layout ~= now.layout) then Game.tell("indexChanged") end
+        if tell then Game.tell("indexChanged") end
     end
     -- Written in the background: a first write creates files, which takes a while.
-    -- (Also once for a manifest from before the layout of the mods was kept.)
-    if not before or #changed > 0 or before.layout == nil then
+    -- (Also once for a manifest from before the layout of the mods was kept, and once for one that holds
+    -- the mods' absolute folders: the same layout, written again without what leads to the mods folders.)
+    if before and #changed == 0 and before.layout ~= nil and before.layout ~= now.layout then
+        Log.info("manifest", { what = "the same mods, written again without the folders above the mods folders" })
+    end
+    if not before or #changed > 0 or before.layout == nil or before.layout ~= now.layout then
         local step, out = Store.saveJob("manifest", { now })
         Work.add("manifestSave", step, function() if not out.ok then Log.warn("manifest", { what = "not saved" }) end end)
     end
@@ -973,6 +1104,7 @@ function Game.startOver()
     -- Nothing begun in the old history may end in the new one.
     stopDrafts()
     stopOthers()
+    stopDerived()
     for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave", "access" }) do Work.cancel(key) end
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
