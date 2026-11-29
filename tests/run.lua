@@ -2150,6 +2150,24 @@ do
         local there = Memory.find("30,30,0:crate:0", 30, 30)
         assert(there) eq(there.note, "B") eq(there.first, 1)
     end)
+    test("split screen: each player's loot window is followed apart, each look its own visit", function()
+        Memory.reset() Watch.reset()
+        local savedLoot = getPlayerLoot
+        local a, b = piece(square(60, 60), { "crate" }), piece(square(70, 70), { "fridge" })
+        local shown = { [0] = a.containers[1], [1] = b.containers[1] }
+        getPlayerLoot = function(n) return { isReallyVisible = function() return true end, isCollapsed = false, inventoryPane = { inventory = shown[n] } } end
+        local function local_(n) return { classes = { IsoPlayer = true }, isLocalPlayer = function() return true end, getPlayerNum = function() return n end,
+            isDead = function() return false end, isAsleep = function() return false end } end
+        local p0, p1 = local_(0), local_(1)
+        Watch.tick(p0) Watch.tick(p1)
+        eq(Watch.visits[0].key, "60,60,0:crate:0") eq(Watch.visits[1].key, "70,70,0:fridge:0", "player 2's look is a visit of its own")
+        eq(Watch.visit.key, "60,60,0:crate:0", "Watch.visit stays player 1's")
+        -- Player 2 closes their window: only their visit ends.
+        shown[1] = nil
+        Watch.tick(p1)
+        eq(Watch.visits[1], nil) eq(Watch.visits[0].key, "60,60,0:crate:0")
+        getPlayerLoot = savedLoot
+    end)
     test("a rotation whose put down did not happen is not taken for part of a later put down", function()
         Memory.reset() Watch.reset() Watch.moveHooked = false Watch.rotating = {}
         local itemA, itemB, made, placed = item("Moveables.Crate"), item("Moveables.Crate"), nil, nil
@@ -6768,6 +6786,43 @@ test("saving: sightings of other players reach the disk before the container mem
     Store.saveJob, Store.save, Memory.saveJob, Memory.save, Store.world, Game.loaded, Store.stamp = saved.saveJob, saved.save, saved.memJob, saved.memSave, saved.world, saved.loaded, saved.stamp
     getTimestampMs, getGameTime = nil, realGameTime
     Others.reset()
+end)
+
+test("saving: sightings that cannot be written three rounds running are marked lost and the memory is saved; not held back for good", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local Others = require "KnoxAtlas/Others"
+    local saved = { saveJob = Store.saveJob, save = Store.save, memJob = Memory.saveJob, world = Store.world, loaded = Game.loaded, stamp = Store.stamp, gt = getGameTime }
+    local order, hour = {}, 10
+    Store.stamp = function() return true end
+    Store.saveJob = function(name)
+        order[#order + 1] = name
+        local out = { ok = false, stop = function() end }
+        return function() out.ok = (name ~= "others") return true end, out
+    end
+    Store.save = function(name) order[#order + 1] = name return true end
+    Memory.saveJob = function() order[#order + 1] = "memory" return function() return true end, { written = 0, abandon = function() end } end
+    Store.world, Game.loaded, Game.othersFailures = "test", true, 0
+    getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local function run() for _ = 1, 30 do Work.tick(5, 5) end end
+    Others.reset() Others.savedAt = 8
+    local function memorySaved() for _, n in ipairs(order) do if n == "memory" then return true end end return false end
+    for round = 1, 2 do
+        order = {} Others.dirty = true hour = 10 + round
+        Game.saveSoon() run()
+        eq(memorySaved(), false, "round " .. round .. ": the memory waits")
+    end
+    eq(Others.near(0, 0, nil, 9, 11), "unseen", "nothing marked lost yet")
+    order = {} Others.dirty = true hour = 13
+    Game.saveSoon() run()
+    eq(memorySaved(), true, "the third round saves the memory")
+    -- Since the sightings were last written (hour 8) to now (13): not known, never "none seen".
+    eq(Others.near(0, 0, nil, 9, 11), "lost") eq(Others.near(0, 0, nil, 6, 7), "unseen", "before the last write: as it was")
+    Store.saveJob, Store.save, Memory.saveJob, Store.world, Game.loaded, Store.stamp, getGameTime = saved.saveJob, saved.save, saved.memJob, saved.world, saved.loaded, saved.stamp, saved.gt
+    getTimestampMs = nil
+    Others.reset() Game.othersFailures = 0
 end)
 
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
