@@ -7072,6 +7072,51 @@ test("saving: sightings marked lost start when this session last wrote them, or 
     Others.reset() Others.Lost.reset() Others.savedAt = nil
 end)
 
+test("saving: spans kept for an unwritable journal are merged past 20, never dropped; cleared by a full save that writes it; the last write is when its rows were taken", function()
+    resetIndexState()
+    local Game = require "KnoxAtlas/Game"
+    local Journal = require "KnoxAtlas/Journal"
+    local saved = { gt = getGameTime, save = Store.save, saveJob = Store.saveJob, memJob = Memory.saveJob, memSave = Memory.save, world = Store.world, loaded = Game.loaded, stamp = Store.stamp }
+    local hour = 100
+    getGameTime = function() return { getWorldAgeHours = function() return hour end } end
+    local clock3 = 0
+    getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
+    local ok, why = pcall(function()
+        Store.stamp = function() return true end
+        local written = {}
+        Store.save = function(name, rows) written[name] = rows return true end
+        -- 25 failed sessions' spans, one hour each, 1..2, 3..4, ... 49..50.
+        Game.Unsaved.reset()
+        for i = 1, 25 do
+            Game.derivedSavedAt, hour = 2 * i - 1, 2 * i
+            eq(Game.markDerivedLost({ "journal" }), true)
+        end
+        local rows = Game.Unsaved.rows_
+        eq(#rows, 20)
+        -- The oldest six made one (1..12), the rest as they were: every hour lost is still covered.
+        eq(rows[1].since, 1) eq(rows[1].at, 12) eq(rows[2].since, 13) eq(rows[20].at, 50)
+        -- A full save that writes the journal: the spans go, and the file is written empty.
+        Store.world, Game.loaded = "test", true
+        Memory.save = function() return 0 end
+        Journal.dirty = true hour = 60
+        Game.save("test")
+        eq(#Game.Unsaved.rows_, 0) eq(written.unsaved and #written.unsaved, 0, "the kept spans cleared on disk")
+        -- The time of the last write is when the rows were taken, not when the write finished.
+        Store.saveJob = function(name, rows)
+            local out = { ok = false, stop = function() end }
+            return function() hour = hour + 0.5 out.ok = true return true end, out -- time passes while it is written
+        end
+        Memory.saveJob = function() return function() return true end, { written = 0, abandon = function() end } end
+        hour = 70 Journal.dirty = true
+        Game.saveSoon() for _ = 1, 40 do Work.tick(5, 5) end
+        eq(Game.derivedSavedAt, 70, "taken at 70, written after")
+    end)
+    Store.save, Store.saveJob, Memory.saveJob, Memory.save, Store.world, Game.loaded, Store.stamp, getGameTime = saved.save, saved.saveJob, saved.memJob, saved.memSave, saved.world, saved.loaded, saved.stamp, saved.gt
+    getTimestampMs = nil
+    Journal.reset() Game.Unsaved.reset() Game.derivedFailures = 0
+    if not ok then error(why, 0) end
+end)
+
 -- A partition's builder leaves what is there alone until its last step (no half-built partition is visible).
 test("partitions: items, recipes and buildings are built aside and put in place whole", function()
     index()

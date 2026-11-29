@@ -819,6 +819,8 @@ saveDerived = function()
     -- Everything made up to now is in the rows taken here (a rowsJob takes what was counted in its first
     -- step, run here, and the rest of what it holds up to then in steps after).
     local upTo = Memory.derivedSerial
+    -- What the rows taken now cover: a change after this is in the next round's (and its cell waits).
+    local takenAt = getGameTime():getWorldAgeHours()
     local files = {}
     for _, k in ipairs(Game.KEPT) do
         if Game.DERIVED[k.name] and k.module.dirty then
@@ -868,7 +870,7 @@ saveDerived = function()
                 return
             end
         else
-            Game.derivedFailures, Game.derivedSavedAt = 0, getGameTime():getWorldAgeHours()
+            Game.derivedFailures, Game.derivedSavedAt = 0, takenAt
             -- Written again: a gap kept from failed rounds is no longer needed.
             if #Game.Unsaved.rows_ > 0 and Store.save("unsaved", {}) then Game.Unsaved.rows_ = {} end
         end
@@ -924,7 +926,11 @@ function Game.markDerivedLost(files)
     local now = getGameTime():getWorldAgeHours()
     local rows = Game.Unsaved.rows_
     rows[#rows + 1] = { t = "gap", since = Game.derivedSavedAt or now, at = now }
-    while #rows > 20 do table.remove(rows, 1) end
+    -- At most 20 spans: the two oldest are made one that covers both, never dropped.
+    while #rows > 20 do
+        rows[1] = { t = "gap", since = math.min(rows[1].since, rows[2].since), at = math.max(rows[1].at, rows[2].at) }
+        table.remove(rows, 2)
+    end
     if not Store.save("unsaved", rows) then return false end
     Log.warn("save", { what = "journal or revisits not written three times; the span is kept as a gap and the container memory saved", files = files, since = Game.derivedSavedAt, now = now })
     return true
@@ -959,10 +965,16 @@ function Game.save(why)
         if Store.save("others", Others.rows()) then Others.dirty, Others.savedAt = false, getGameTime():getWorldAgeHours()
         elseif not Game.markOthersLost() then ready = false end
     else Others.savedAt = getGameTime():getWorldAgeHours() end
+    local derivedOk = true
     for _, k in ipairs(Game.KEPT) do
         if Game.DERIVED[k.name] and k.module.dirty then
-            if Store.save(k.name, k.module.rows()) then k.module.dirty = false else ready = false end
+            if Store.save(k.name, k.module.rows()) then k.module.dirty = false else ready, derivedOk = false, false end
         end
+    end
+    if derivedOk then
+        Game.derivedFailures, Game.derivedSavedAt = 0, getGameTime():getWorldAgeHours()
+        -- Written: spans kept from failed rounds are no longer needed (written with the rest below).
+        if #Game.Unsaved.rows_ > 0 then Game.Unsaved.rows_, Game.Unsaved.dirty = {}, true end
     end
     local cells = 0
     if ready then cells = Memory.save()
