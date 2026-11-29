@@ -99,6 +99,8 @@ function SearchBox:close()
     self.entry:setText("")
     self.entry:unfocus()
     self.lastText, self.shownFor, self.chooseWhenReady, self.shown = "", nil, false, nil
+    -- Whatever is typed next while the index is read says so again (showWaiting).
+    self.waiting, self.waitingStuck = false, nil
     self.menuOpen = nil
     Work.cancel("search")
     self.list:setRows({})
@@ -260,6 +262,20 @@ local function why(result, parts)
     local evidence = Why.evidence(result, t, agoText)
     if evidence then parts[#parts + 1] = evidence end
     return parts
+end
+
+-- The index is not ready for `text`: the field says so ("Reading the map...", or that the
+-- roads could not be read when `stuck`), and nothing of an older answer stays under it, as
+-- if it were this one's: not its chips (made for other words) or a menu one of them opened,
+-- not its results for the bar to count, and Enter waits for the answer (shownFor).
+function SearchBox:showWaiting(text, stuck)
+    self.waiting, self.waitingStuck = true, stuck
+    self.lastText, self.shownFor, self.shown = text, nil, nil
+    if stuck then self.list:setRows({ { title = t("roadsMissing") } })
+    else self.list:setRows({ { title = t("gettingReady") } }) end
+    self.chips:setChips({})
+    if self.menuOpen and Menus.isOpen() then Menus.last:setVisible(false) end
+    self.menuOpen = nil
 end
 
 -- What an empty field shows: how to start, and + Filter.
@@ -620,11 +636,12 @@ function SearchBox:prerender()
         -- Not ready because the roads could not be read, and nothing being built: that is said,
         -- not shown as still getting ready.
         local stuck = Index.failed.roads and not Index.busy()
-        if Util.trim(text) ~= "" and (not self.waiting or self.waitingStuck ~= stuck) then
-            self.waiting, self.waitingStuck = true, stuck
-            self.lastText = text
-            if stuck then self.list:setRows({ { title = t("roadsMissing") } })
-            else self.list:setRows({ { title = t("gettingReady") } }) end
+        if Util.trim(text) ~= "" then
+            if not self.waiting or self.waitingStuck ~= stuck then self:showWaiting(text, stuck) end
+        elseif text ~= self.lastText then
+            -- Emptied while waiting: how to start, not the answer the words before had.
+            self.waiting, self.lastText = false, text
+            self:showStart(text)
         end
     elseif self.packsSeen and self.packsSeen ~= require("KnoxAtlas/Packs").version and Util.trim(text) ~= "" and text == self.lastText then
         -- A source was turned off, put first or read again: what it gave is not shown as it was.

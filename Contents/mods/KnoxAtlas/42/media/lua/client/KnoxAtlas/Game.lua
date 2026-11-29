@@ -307,7 +307,8 @@ local function registerPartitions()
     S.regions = function(done, failed)
         Work.add("regions", lazily(function() return World.regionsBuilder(getWorld():getMetaGrid():getZones()) end), function()
             local R = World.regions
-            Log.info("regions", { known = R ~= nil, zones = R and R.n or 0, nameless = R and #R.nameless or 0 })
+            -- partial: the game's list kept changing while it was read (World.REGION_RESTARTS).
+            Log.info("regions", { known = R ~= nil, zones = R and R.n or 0, nameless = R and #R.nameless or 0, partial = R and R.partial or nil, restarts = R and R.restarts or nil })
             done()
         end, failed)
     end
@@ -489,7 +490,7 @@ function Game.lookAtWays(player, now)
     local x, y = player:getX(), player:getY()
     if lastLook and Util.dist(x, y, lastLook.x, lastLook.y) < Game.AGAIN_TILES and now - lastLook.at < Game.AGAIN_MS then return end
     lastLook = { x = x, y = y, at = now }
-    Work.add("access", Watch.waysJob(player), nil, function() Log.warn("access", { what = "look at ways in failed", x = math.floor(x), y = math.floor(y) }) end)
+    Work.routine("access", Watch.waysJob(player), nil, function() Log.warn("access", { what = "look at ways in failed", x = math.floor(x), y = math.floor(y) }) end)
 end
 
 -- Other players this client has loaded (RSP-05), noted as where and when someone else was
@@ -695,7 +696,7 @@ local function saveSoon()
     local ostep = nil
     local oout = { ok = false, stop = function() end }
     Others.dirty, othersSaving = false, oout
-    Work.add("othersSave", function()
+    Work.routine("othersSave", function()
         if not ostep then
             if not rstep() then return false end
             local s, o = Store.saveJob("others", rout.rows)
@@ -724,7 +725,7 @@ saveMemory = function()
     if Work.busy("save") then return end
     local step, result = Memory.saveJob()
     saving = result
-    Work.add("save", step, function()
+    Work.routine("save", step, function()
         saving = nil
         savePrefs()
         -- The world's age, so a crash after this loses at most a couple of minutes of what the
@@ -734,7 +735,7 @@ saveMemory = function()
         if Route.Drafts.dirty and not Work.busy("draftsSave") then
             local dstep, dout = Store.saveJob("drafts", Route.Drafts.rows())
             Route.Drafts.dirty, draftsSaving = false, dout
-            Work.add("draftsSave", dstep, function()
+            Work.routine("draftsSave", dstep, function()
                 draftsSaving = nil
                 if not dout.ok then Route.Drafts.dirty = true return end
                 if Route.Drafts.fromPrefs then Route.Drafts.fromPrefs = nil end
@@ -974,6 +975,8 @@ function Game.startOver()
     stopDrafts()
     stopOthers()
     for _, key in ipairs({ "survey", "tidy", "save", "select", "search", "route", "pickAll", "packs", "packSave", "access" }) do Work.cancel(key) end
+    -- The new history is looked at at once, not when the old look's AGAIN_MS is up.
+    lastLook = nil
     if Game.onStartOver then Game.onStartOver() end
     for _, k in ipairs(Game.KEPT) do k.module.reset() end
     Watch.reset()

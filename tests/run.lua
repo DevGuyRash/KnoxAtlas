@@ -1746,6 +1746,99 @@ test("access: kept with the world whole, and a damaged row is not taken", functi
     Access.reset()
     eq(Access.count, 0) eq(Access.value("1000,0,1010,10:b-1"), nil)
 end)
+test("access: the building let go is always the one seen longest ago, and finding it does not look at every one kept", function()
+    local most = Access.MOST
+    local function way(x) return { x = x, y = 0, z = 0, edge = "N", code = "C" } end
+    -- Work counted by the Lua machine itself: instructions, in tens.
+    local function cost(n)
+        Access.reset()
+        Access.MOST = n
+        for i = 1, n do Access.see(tostring(i * 10) .. ",0," .. tostring(i * 10 + 5) .. ",5", { way(i * 10) }, i) end
+        local count = 0
+        debug.sethook(function() count = count + 1 end, "", 10)
+        local _, let = Access.see("99990,0,99995,5", { way(99990) }, n + 1)
+        debug.sethook()
+        eq(let, "10,0,15,5", "the first seen goes")
+        return count
+    end
+    local small, large = cost(20), cost(2000)
+    -- A hundred times as many kept: a scan of them all would cost about a hundred times as much.
+    assert(large < 3 * small, "with 2000 kept " .. large .. "0 instructions, with 20 " .. small .. "0")
+    -- Against the rule worked out by hand at every step: seen again, seen anew past the limit, and
+    -- loaded, the one let go is the earliest seen (then the smallest id), whatever came before.
+    Access.reset()
+    Access.MOST = 50
+    math.randomseed(11)
+    local at, now = {}, 0
+    for step = 1, 2000 do
+        if step % 7 == 0 then now = now + 1 end
+        local k = math.random(1, 120)
+        local id = tostring(k * 10) .. ",0," .. tostring(k * 10 + 5) .. ",5"
+        local want = nil
+        if not at[id] and Access.count >= Access.MOST then
+            for other, t in pairs(at) do
+                local w = want and at[want]
+                if not want or t < w or (t == w and other < want) then want = other end
+            end
+        end
+        local _, let = Access.see(id, { way(k * 10) }, now)
+        eq(let, want, "step " .. step)
+        if let then at[let] = nil end
+        at[id] = math.max(at[id] or 0, math.floor(now * 10))
+    end
+    eq(Access.count, 50)
+    -- Read back, then past a lower limit: the earliest go first, as before.
+    local rows = Access.rows()
+    Access.MOST = 10
+    Access.load(rows)
+    local left = {}
+    for id in pairs(Access.byId) do left[#left + 1] = id end
+    eq(#left, 10)
+    table.sort(rows, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.id > b.id end)
+    for i = 1, 10 do eq(Access.byId[rows[i].id] ~= nil, true, "one of the ten seen last: " .. rows[i].id) end
+    Access.MOST = most
+    Access.reset()
+end)
+test("buildings near a point are found a bounded number of the map's grid entries a step, the same ones as in one go", function()
+    local savedB, savedC = World.buildings, World.cells
+    -- 900 small buildings 10 tiles apart in a 300 by 300 square: nine cells of 100 tiles.
+    local list, cells = {}, {}
+    for i = 0, 29 do
+        for j = 0, 29 do
+            local b = { index = #list + 1, id = "b" .. i .. "," .. j, x = i * 10, y = j * 10, x2 = i * 10 + 4, y2 = j * 10 + 4 }
+            list[#list + 1] = b
+            local key = math.floor(b.x / 100) .. "," .. math.floor(b.y / 100)
+            cells[key] = cells[key] or {}
+            table.insert(cells[key], b.index)
+        end
+    end
+    -- Every read of a building counted.
+    local reads = 0
+    World.cells = cells
+    World.buildings = setmetatable({}, { __index = function(_, k) reads = reads + 1 return list[k] end })
+    local got = {}
+    local step = World.nearJob(150, 150, 60, 25, function(b, d) got[#got + 1] = b.id .. "=" .. d end)
+    local most, steps = 0, 0
+    repeat
+        reads = 0
+        local done = step()
+        steps = steps + 1
+        if reads > most then most = reads end
+    until done
+    eq(most <= 25, true, "a step read " .. most) eq(steps > 4, true, "in several steps: " .. steps)
+    -- By hand: a box within 60 tiles of (150, 150), as the distance from the point to the box.
+    local want = {}
+    for _, b in ipairs(list) do
+        local dx, dy = math.max(b.x - 150, 0, 150 - b.x2), math.max(b.y - 150, 0, 150 - b.y2)
+        local d = math.sqrt(dx * dx + dy * dy)
+        if d <= 60 then want[#want + 1] = b.id .. "=" .. d end
+    end
+    table.sort(got) table.sort(want)
+    eq(#got, #want) eq(table.concat(got, ";"), table.concat(want, ";"))
+    local near = World.near(150, 150, 60)
+    eq(#near, #want) eq(near[1].d, 0, "nearest first") eq(near[#near].d <= 60, true)
+    World.buildings, World.cells = savedB, savedC
+end)
 
 -- Zombies the player saw (NAV-05) ----------------------------------------------------------------------
 local Sightings = require "KnoxAtlas/Sightings"
@@ -2245,6 +2338,49 @@ do
         bin.list = {}
         now = now + 250 Watch.rechecks()
         local r = Memory.find("3,4,0:garbage:0", 3, 4) eq(r.count, 0) eq(r.change, nil) eq(Watch.recheck, nil)
+    end)
+    test("a look at the ways in asks the game about a bounded number of squares a step, however many ways a building has", function()
+        local Access = require "KnoxAtlas/Access"
+        local savedCell, savedB, savedC = getCell, World.buildings, World.cells
+        Access.reset()
+        -- A building of 35 by 35 tiles at (85, 85) with all 64 ways it may keep: doors seen closed
+        -- on its north wall (y = 85) and west wall (x = 85), within reach of a player at (100, 100).
+        local id = "85,85,120,120"
+        local ways = {}
+        for i = 0, 31 do
+            ways[#ways + 1] = { x = 85 + i, y = 85, z = 0, edge = "N", code = "C" }
+            ways[#ways + 1] = { x = 85, y = 86 + i, z = 0, edge = "W", code = "C" }
+        end
+        eq((Access.see(id, ways, 10)), 64)
+        World.buildings = { { index = 1, id = id, x = 85, y = 85, x2 = 120, y2 = 120, title = "Shop", rooms = {} } }
+        World.cells = { ["0,0"] = { 1 }, ["1,0"] = { 1 }, ["0,1"] = { 1 }, ["1,1"] = { 1 } }
+        -- Every square is loaded and in sight, and holds no door or window now.
+        local calls = 0
+        local cell = { getGridSquare = function(_, x, y, z)
+            calls = calls + 1
+            local sq = { getX = function() return x end, getY = function() return y end, getZ = function() return z end }
+            sq.isCanSee = function() calls = calls + 1 return true end
+            sq.getSpecialObjects = function() calls = calls + 1 return java({}) end
+            return sq
+        end }
+        getCell = function() return cell end
+        local who = { getPlayerNum = function() return 0 end, getX = function() return 100.5 end, getY = function() return 100.5 end }
+        local step = Watch.waysJob(who)
+        local most, steps = 0, 0
+        repeat
+            calls = 0
+            local done = step()
+            steps = steps + 1
+            if calls > most then most = calls end
+        until done
+        -- A scan step asks about STEP (48) squares, two calls each: no step of the look asks more. A
+        -- probe asks about two squares, one in sight, and what is on one (four calls): all 64 at once was 256.
+        assert(most <= 2 * Watch.STEP, "a step made " .. most .. " calls")
+        -- Loaded, in sight, nothing on the edge: every way seen removed, so the building has ways through.
+        local s = Access.summary(id)
+        eq(s.n, 64) eq(s.codes.X, 64) eq(Access.value(id), "open")
+        getCell, World.buildings, World.cells = savedCell, savedB, savedC
+        Access.reset()
     end)
     for k, v in pairs(saved) do _G[k] = v end
     getTimestampMs, isClient, getGameTime, instanceof = saved.getTimestampMs, saved.isClient, saved.getGameTime, saved.instanceof
@@ -6627,6 +6763,65 @@ do
         World.zonesAt = nil
         town2()
     end)
+    test("a pattern is charged for its work: a step with a slow one costs about what a step without one does", function()
+        local Regex = require "KnoxAtlas/Regex"
+        index()
+        local list = {}
+        for i = 1, 60 do
+            local n = "north something long avenue road " .. i
+            list[i] = { name = n, lower = n, width = 6, pts = { 0, i * 10, 3000, i * 10 }, cum = { 0, 3000 }, length = 3000 }
+        end
+        streetsOf(list)
+        -- Work counted by the Lua machine itself: instructions, in hundreds.
+        local count = 0
+        local function counting(on) if on then debug.sethook(function() count = count + 1 end, "", 100) else debug.sethook() end end
+        local env = { known = function() return true end, knownBuilding = function() return true end }
+        local function worst(text)
+            local job = Search.job("kind:street " .. text, 0, 0, 100, env)
+            local most, steps = 0, 0
+            repeat
+                count = 0
+                counting(true)
+                local done = job.step()
+                counting(false)
+                steps = steps + 1
+                if count > most then most = count end
+            until done
+            return most, steps, job
+        end
+        -- The same streets and nothing matching: a word, and a pattern with word edges that
+        -- reads each name for a long time (several hundred of Regex.BUDGET) and finds nothing.
+        local plain = worst("zzzq")
+        local pattern = "\\b\\w+\\s\\w+q"
+        local slow, steps, job = worst("/" .. pattern .. "/")
+        eq(job.problem, nil, "not too slow to answer") eq(job.total, 0) eq(#job.results, 0)
+        -- One test of it on one name, outside the search.
+        local r = Regex.compile(pattern)
+        count = 0
+        counting(true)
+        local hit, work = r:matches(list[1].lower)
+        counting(false)
+        local one = count
+        eq(hit, false) eq(work > 100, true, "a slow test: " .. tostring(work))
+        -- A step does at least one thing: at most a step's worth of other work and one test past
+        -- it. Charged as one record, a step judged 20 names, twenty tests.
+        assert(slow <= plain + 2 * one, "worst step " .. slow .. "00 instructions; one without a pattern " .. plain .. "00, one test " .. one .. "00")
+        assert(steps >= 60, "a name or so a step: " .. steps .. " steps")
+        town2()
+    end)
+    test("a pattern's work is what its tests took, added up in Regex.work", function()
+        local Regex = require "KnoxAtlas/Regex"
+        local before = Regex.work
+        local r = Regex.compile("zz")
+        local _, a = r:matches("abc")
+        local _, b = r:matches(string.rep("q", 40))
+        -- Every character read costs one unit at least: three, then forty.
+        eq(a >= 3, true, tostring(a)) eq(b >= 40, true, tostring(b))
+        eq(Regex.work - before, a + b)
+        -- Given up: past BUDGET, and counted.
+        local _, c = Regex.compile("[a-z]+x"):matches(string.rep("q", 2 * Regex.BUDGET))
+        eq(c > Regex.BUDGET, true, tostring(c)) eq(Regex.work - before, a + b + c)
+    end)
     test("how far off the route is a facet in four bands, composing like the others", function()
         index()
         -- The distance from the route is |y| here: a route along y = 0.
@@ -7522,6 +7717,29 @@ do
         eq(#World.regions.near[World.regions.nameless[1]], 1, "the named zone added meanwhile is paired with it")
         World.regions = nil
     end)
+    test("diminishing loot: a list of zones that keeps changing is read a few times, then finished as possibly incomplete", function()
+        -- 450 zones, one a Region zone with a name, and the game adds one every step for ever.
+        local rows = {}
+        for i = 1, 450 do rows[i] = zone(i == 300 and "Region" or "Nav", i == 300 and "A" or nil, i, 0, 1, 1) end
+        local restarts = World.regionRestarts
+        local step = World.regionsBuilder(list(rows))
+        local steps, done = 0, false
+        while not done and steps < 1000 do
+            done = step()
+            steps = steps + 1
+            rows[#rows + 1] = zone("Nav", nil, 0, 0, 1, 1)
+        end
+        eq(done, true, "finished, in " .. steps .. " steps")
+        eq(World.regionRestarts - restarts, World.REGION_RESTARTS, "started again only so often")
+        eq(World.regions.partial, true, "and says it may have missed a zone") eq(World.regions.n, 1)
+        -- No Region zone with no name was read, but one may have been missed: never "not under one".
+        eq(World.lootZoneOf({ x = 0, y = 0, x2 = 5, y2 = 5 }), "partly")
+        -- A read of a list that holds still is whole, and says so.
+        step = World.regionsBuilder(list({ zone("Region", "A", 0, 0, 10, 10) }))
+        while not step() do end
+        eq(World.regions.partial, nil) eq(World.lootZoneOf({ x = 0, y = 0, x2 = 5, y2 = 5 }), "regional")
+        World.regions = nil
+    end)
     test("diminishing loot: a square's region is the first Region zone at it, as the game reads it", function()
         local function z(kind, name) return { getType = function() return kind end, getName = function() return name end } end
         local saved = World.zonesAt
@@ -7530,6 +7748,181 @@ do
         World.zonesAt = function() return list({ z("Region", "WestPoint"), z("Region", nil) }) end
         eq(World.regionAt(5, 5), "westpoint")
         World.zonesAt = saved
+    end)
+end
+
+-- The access look as Game starts it: what its end says in the log, and when it comes round again.
+do
+    local Game = require "KnoxAtlas/Game"
+    local Work = require "KnoxAtlas/Work"
+    local Watch = require "KnoxAtlas/Watch"
+    local saved = { waysJob = Watch.waysJob, ready = World.ready, clock = getTimestampMs, queue = Work.queue, front = Work.front,
+        loaded = Game.loaded, save = Game.save, load = Game.load, startOver = Store.startOver, sink = Log.sink, age = getGameTime }
+    local clock, lines = 0, {}
+    local function setUp()
+        getTimestampMs = function() clock = clock + 0.25 return clock end
+        getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+        Work.queue, Work.front, World.ready = {}, {}, true
+        Watch.waysJob = function() return function() return true end end
+        Log.sink = function(text) lines[#lines + 1] = Json.decode(text) end
+    end
+    local function tearDown()
+        Watch.waysJob, World.ready, getTimestampMs, Work.queue, Work.front = saved.waysJob, saved.ready, saved.clock, saved.queue, saved.front
+        Game.loaded, Game.save, Game.load, Store.startOver, Log.sink, getGameTime = saved.loaded, saved.save, saved.load, saved.startOver, saved.sink, saved.age
+    end
+    local player = { getX = function() return 500.5 end, getY = function() return 700.5 end, isDead = function() return false end }
+    local function ended(name)
+        for i = #lines, 1, -1 do if lines[i].ev == "work" and lines[i].job == name then return lines[i].lv end end
+        return nil
+    end
+    local function run() for _ = 1, 20 do Work.tick(3, 3) end end
+    test("a look at the ways in that comes round every few seconds ends in the log at debug; work done once, at info", function()
+        setUp()
+        lines = {}
+        Game.lookAtWays(player, 1000)
+        eq(Work.busy("access"), true, "looked at")
+        run()
+        eq(ended("access"), "D")
+        -- The periodic save, as the tick asks for it: sightings of other players, then the memory.
+        local Others = require "KnoxAtlas/Others"
+        local world, dirty = Store.world, Others.dirty
+        Store.world, Game.loaded, Others.dirty = "test-routine", true, true
+        Game.saveSoon()
+        run()
+        eq(ended("othersSave"), "D") eq(ended("save"), "D")
+        Store.world, Others.dirty = world, dirty
+        Work.add("once", function() return true end, nil, nil)
+        run()
+        eq(ended("once"), "I")
+        tearDown()
+    end)
+    test("starting over looks at the ways in again at once, not when the old look's time is up", function()
+        setUp()
+        Game.lookAtWays(player, 50000)
+        run()
+        -- A second later, in the same place: not yet (AGAIN_MS, AGAIN_TILES).
+        Game.lookAtWays(player, 51000)
+        eq(Work.busy("access"), false, "the timer holds")
+        Game.loaded = true
+        Game.save, Game.load = function() end, function() end
+        Store.startOver = function() return true end
+        eq(Game.startOver(), true)
+        Game.lookAtWays(player, 52000)
+        eq(Work.busy("access"), true, "the new history is looked at")
+        run()
+        tearDown()
+    end)
+end
+
+-- The search field while the index is being read: drawn with stand-ins for the game's panels (the
+-- ISUI base classes and the objects under the field). Each answers only the methods the field
+-- calls, which do nothing, and nil for anything else, as a missing field is in the game; what is
+-- checked is what the field puts in its list and its chips, frame after frame.
+do
+    UIFont = UIFont or { Small = 1, Medium = 2, Large = 3 }
+    getTextManager = getTextManager or function() return { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, x) return #x * 7 end } end
+    getText = getText or function(k) return k end
+    local function none() return nil end
+    -- An object with these methods doing nothing, and these fields.
+    local function stand(methods, fields)
+        local o = fields or {}
+        for _, name in ipairs(methods) do if o[name] == nil then o[name] = none end end
+        return o
+    end
+    local PANEL = { "setWidth", "setX", "setY", "setHeight", "setVisible", "isVisible", "isMouseOver", "bringToTop", "drawTextureScaledAspect" }
+    local function class()
+        local c = stand(PANEL, {})
+        c.__index = c
+        function c:derive(name) local d = setmetatable({ Type = name }, { __index = self }) d.__index = d return d end
+        return c
+    end
+    for _, name in ipairs({ "ISPanelJoypad", "ISPanel", "ISTextEntryBox" }) do
+        package.preload["ISUI/" .. name] = function() _G[name] = _G[name] or class() end
+    end
+    local routeEnv, tripEnv = Route.env, Trip.env
+    local SearchBox = require "KnoxAtlas/ui/SearchBox"
+    Route.env, Trip.env = routeEnv, tripEnv
+    local Game = require "KnoxAtlas/Game"
+    local Menus = require "KnoxAtlas/ui/Menus"
+    local typed, focused = "axe", true
+    local function newBox()
+        return setmetatable({
+            x = 0, y = 10, width = 460, height = 30, getBottom = function() return 40 end,
+            map = { width = 1200, height = 900 }, backgroundColor = { a = 1 }, pendingText = "axe", pendingAt = 0, lastText = "axe", shownFor = "axe",
+            entry = stand({ "setHeight", "setWidth", "unfocus" }, { getInternalText = function() return typed end, isFocused = function() return focused end,
+                setText = function(_, text) typed = text end }),
+            list = stand({ "setY", "setWidth", "setHeight", "clamp" }, { rows = {}, total = 0, setRows = function(self, rows) self.rows = rows end }),
+            chips = stand({ "setWidth" }, { all = {}, height = 20, setChips = function(self, chips) self.all = chips end }),
+            panel = stand(PANEL, {}), bar = stand(PANEL, { height = 0, setChips = none }),
+        }, { __index = SearchBox })
+    end
+    -- The answer for "axe", with its chips (+ Filter and what it can be narrowed to).
+    local function answered(box)
+        local job = Search.job("axe", 0, 0, 20, { now = 10 })
+        while not job.step() do end
+        box.shown = job.results
+        box.list:setRows({ { title = "Axe", result = { title = "Axe" } } })
+        box:showChips(job, "axe")
+        eq(#box.chips.all > 1, true, "the answer has chips")
+    end
+    local saved = { ready = Game.ready, clock = getTimestampMs, texture = getTexture, panel = ISPanelJoypad.prerender, last = Menus.last }
+    local faults = {}
+    local function frame(box)
+        local sink = Log.sink
+        Log.sink = function(text) if string.find(text, '"ev":"fault"', 1, true) then faults[#faults + 1] = text end end
+        box:prerender()
+        Log.sink = sink
+        eq(#faults, 0, faults[1])
+    end
+    local function setUp()
+        getTimestampMs, getTexture = function() return 1000 end, function() return nil end
+        ISPanelJoypad.prerender = function() end
+        typed, focused, faults = "axe", true, {}
+    end
+    local function tearDown()
+        Game.ready, getTimestampMs, getTexture, ISPanelJoypad.prerender, Menus.last = saved.ready, saved.clock, saved.texture, saved.panel, saved.last
+    end
+    local READING = getText("UI_KnoxAtlas_gettingReady")
+    test("while the map is being read, nothing of the last answer stays under the field: no chips, no results, no menu of a chip", function()
+        setUp()
+        local box = newBox()
+        answered(box)
+        -- A chip's menu is open when the index is read again (a partition changed); the player types on.
+        local menu = { visible = true, isVisible = function(self) return self.visible end, setVisible = function(self, v) self.visible = v end }
+        Menus.last, box.menuOpen = menu, true
+        Game.ready = false
+        typed = "axe cat:tool"
+        frame(box)
+        eq(#box.list.rows, 1) eq(box.list.rows[1].title, READING)
+        eq(#box.chips.all, 0, "no chips of the last answer") eq(box.shown, nil, "its results are not counted as shown")
+        eq(box.shownFor, nil, "Enter waits for the answer to what the field says")
+        eq(menu.visible, false, "the chip's menu is closed") eq(box.menuOpen, nil)
+        -- Frames go by: still only that.
+        frame(box) frame(box)
+        eq(box.list.rows[1].title, READING) eq(#box.chips.all, 0)
+        tearDown()
+    end)
+    test("while the map is being read, a field closed and typed in again, or emptied, shows what is true of it", function()
+        setUp()
+        local box = newBox()
+        Game.ready = false
+        frame(box)
+        eq(box.list.rows[1].title, READING)
+        -- Closed (Escape, a result taken), then typed in again: still being read.
+        box:close()
+        typed = "nails"
+        frame(box)
+        eq(#box.list.rows, 1) eq(box.list.rows[1].title, READING) eq(#box.chips.all, 0, "no chips made for the empty field")
+        -- An answer on show, then the index read again and the field emptied before the next frame.
+        box = newBox()
+        Game.ready = true
+        answered(box)
+        Game.ready = false
+        typed = ""
+        frame(box)
+        eq(box.list.rows[1].title, getText("UI_KnoxAtlas_searchStart"), "how to start, not the answer for axe")
+        eq(#box.chips.all, 1, "+ Filter alone") eq(box.chips.all[1].text, getText("UI_KnoxAtlas_flt_add"))
+        tearDown()
     end)
 end
 
