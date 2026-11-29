@@ -6948,8 +6948,10 @@ test("saving: sightings that cannot be written three rounds running are marked l
     local clock3 = 0
     getTimestampMs = function() clock3 = clock3 + 1 return clock3 end
     local function run() for _ = 1, 30 do Work.tick(5, 5) end end
-    Others.reset() Others.savedAt = 8
+    local ok, why = pcall(function()
+    Others.reset() Others.Lost.reset() Others.savedAt = 8
     local function memorySaved() for _, n in ipairs(order) do if n == "memory" then return true end end return false end
+    local function wrote(name) for _, n in ipairs(order) do if n == name then return true end end return false end
     for round = 1, 2 do
         order = {} Others.dirty = true hour = 10 + round
         Game.saveSoon() run()
@@ -6959,11 +6961,21 @@ test("saving: sightings that cannot be written three rounds running are marked l
     order = {} Others.dirty = true hour = 13
     Game.saveSoon() run()
     eq(memorySaved(), true, "the third round saves the memory")
-    -- Since the sightings were last written (hour 8) to now (13): not known, never "none seen".
-    eq(Others.near(0, 0, nil, 9, 11), "lost") eq(Others.near(0, 0, nil, 6, 7), "unseen", "before the last write: as it was")
+    eq(wrote("otherslost"), true, "after the lost mark was written")
+    -- In this session the sightings in memory are whole: nothing is lost here. The mark, from 8
+    -- (the last write) to 13, is for a restart.
+    eq(Others.near(0, 0, nil, 9, 11), "unseen")
+    eq(Others.Lost.spans[1], 8) eq(Others.Lost.spans[2], 13)
+    -- The sightings written at last: the mark goes.
+    Store.saveJob = function(name) order[#order + 1] = name local out = { ok = false, stop = function() end } return function() out.ok = true return true end, out end
+    order = {} Others.dirty = true hour = 14
+    Game.saveSoon() run()
+    eq(#Others.Lost.spans, 0, "cleared once they are written")
+    end)
     Store.saveJob, Store.save, Memory.saveJob, Store.world, Game.loaded, Store.stamp, getGameTime = saved.saveJob, saved.save, saved.memJob, saved.world, saved.loaded, saved.stamp, saved.gt
     getTimestampMs = nil
-    Others.reset() Game.othersFailures = 0
+    Others.reset() Others.Lost.reset() Game.othersFailures = 0
+    if not ok then error(why, 0) end
 end)
 
 test("saving: the lost mark for sightings that could not be written is on disk, and back after a restart", function()
@@ -7066,8 +7078,8 @@ test("saving: sightings marked lost start when this session last wrote them, or 
     for _, k in ipairs(Game.KEPT) do if k.name == "others" and k.after then k.after(Others) end end
     hour = 60
     eq(Game.markOthersLost(), true)
-    eq(Others.near(0, 0, nil, 10, 20), "unseen", "earlier sessions' time is as it was on disk")
-    eq(Others.near(0, 0, nil, 52, 58), "lost", "this session's, since it began")
+    -- The mark (for a restart) covers this session since it began (50), not earlier sessions' time.
+    eq(Others.Lost.spans[1], 50, "since the session began, never hour 0") eq(Others.Lost.spans[2], 60)
     Store.save, getGameTime = saved.save, saved.gt
     Others.reset() Others.Lost.reset() Others.savedAt = nil
 end)
@@ -7114,6 +7126,40 @@ test("saving: spans kept for an unwritable journal are merged past 20, never dro
     Store.save, Store.saveJob, Memory.saveJob, Memory.save, Store.world, Game.loaded, Store.stamp, getGameTime = saved.save, saved.saveJob, saved.memJob, saved.memSave, saved.world, saved.loaded, saved.stamp, saved.gt
     getTimestampMs = nil
     Journal.reset() Game.Unsaved.reset() Game.derivedFailures = 0
+    if not ok then error(why, 0) end
+end)
+
+test("saving: an unsaved gap is shown from its own file, never written into the journal (an older version would set it aside); earlier sessions' spans stay; revisits alone leave no gap", function()
+    local Game = require "KnoxAtlas/Game"
+    local Journal = require "KnoxAtlas/Journal"
+    local saved = { gt = getGameTime, save = Store.save }
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    local wrote = {}
+    Store.save = function(name, rows) wrote[name] = rows return true end
+    local ok, why = pcall(function()
+        Journal.reset() Game.Unsaved.reset()
+        Game.Unsaved.load({ { t = "gap", since = 80, at = 90 } })
+        local gap = Journal.entries[#Journal.entries]
+        eq(gap.why, "unsaved") eq(gap.transient, true)
+        for _, row in ipairs(Journal.rows()) do assert(row.why ~= "unsaved", "not in the journal file") end
+        -- This session's span, then the journal written: only this session's goes.
+        Game.derivedSavedAt = 95
+        eq(Game.markDerivedLost({ "journal" }), true)
+        eq(#Game.Unsaved.rows_, 2)
+        Game.Unsaved.written()
+        eq(#Game.Unsaved.rows_, 1) eq(Game.Unsaved.rows_[1].since, 80, "the earlier session's span stays")
+        -- Revisit counts not written: fewer pairs counted, no journal gap.
+        wrote = {}
+        eq(Game.markDerivedLost({ "revisit" }), true)
+        eq(wrote.unsaved, nil, "no gap written for revisits alone") eq(#Game.Unsaved.rows_, 1)
+        -- Past the journal's retention (28 days by default, 672 hours), a span is let go at load.
+        getGameTime = function() return { getWorldAgeHours = function() return 1000 end } end
+        Journal.reset() Game.Unsaved.reset()
+        Game.Unsaved.load({ { t = "gap", since = 1, at = 2 } })
+        eq(#Game.Unsaved.rows_, 0)
+    end)
+    Store.save, getGameTime = saved.save, saved.gt
+    Journal.reset() Game.Unsaved.reset()
     if not ok then error(why, 0) end
 end)
 

@@ -234,7 +234,9 @@ end
 function Journal.rows()
     local rows = {}
     for _, e in ipairs(Journal.entries) do
-        rows[#rows + 1] = { t = e.kind or "change", at = e.at, since = e.since, key = e.key, x = e.x, y = e.y, z = e.z, name = e.name, added = e.added, removed = e.removed, became = e.became, why = e.why, others = e.others }
+        -- A gap shown from unsaved.txt (Game.Unsaved) is not written here: it comes back from that
+        -- file at each load, and an older version would not know its kind.
+        if not e.transient then rows[#rows + 1] = { t = e.kind or "change", at = e.at, since = e.since, key = e.key, x = e.x, y = e.y, z = e.z, name = e.name, added = e.added, removed = e.removed, became = e.became, why = e.why, others = e.others } end
     end
     for _, r in ipairs(Journal.reminders) do rows[#rows + 1] = { t = "remind", id = r.id, name = r.name, x = r.x, y = r.y, due = r.due, text = r.text, told = r.told } end
     return rows

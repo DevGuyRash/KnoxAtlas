@@ -570,15 +570,31 @@ function Game.Unsaved.accept(row) if row.t == "gap" and type(row.since) == "numb
 function Game.Unsaved.load(rows)
     local Journal = require "KnoxAtlas/Journal"
     Game.Unsaved.rows_ = {}
+    local now = getGameTime and getGameTime():getWorldAgeHours() or 0
+    local days = Options.get("journal")
     for _, row in ipairs(rows or {}) do
-        if Game.Unsaved.accept(row) then
+        -- Kept as long as the journal keeps entries (its retention, in days).
+        if Game.Unsaved.accept(row) and not (days and row.at < now - days * 24) then
+            row.loaded = true -- from an earlier session: what it covers is not in this one's journal either
             Game.Unsaved.rows_[#Game.Unsaved.rows_ + 1] = row
-            Journal.gap({ why = "unsaved", since = row.since, at = row.at }, getGameTime and getGameTime():getWorldAgeHours() or row.at, Options.get("journal"))
+            local e = Journal.gap({ why = "unsaved", since = row.since, at = row.at }, now, days)
+            if e then e.transient = true end
         end
     end
     Game.Unsaved.dirty = false
 end
-function Game.Unsaved.rows() return Game.Unsaved.rows_ end
+-- The journal was written: spans from this session are now on disk with it. Those read at load
+-- are from an earlier session's crash and stay.
+function Game.Unsaved.written()
+    local kept = {}
+    for _, row in ipairs(Game.Unsaved.rows_) do if row.loaded then kept[#kept + 1] = row end end
+    if #kept ~= #Game.Unsaved.rows_ then Game.Unsaved.rows_, Game.Unsaved.dirty = kept, true end
+end
+function Game.Unsaved.rows()
+    local out = {}
+    for _, row in ipairs(Game.Unsaved.rows_) do out[#out + 1] = { t = "gap", since = row.since, at = row.at } end
+    return out
+end
 function Game.Unsaved.reset() Game.Unsaved.rows_, Game.Unsaved.dirty = {}, false end
 -- What was kept for this world, as a job. Nothing is recorded or saved until it is all
 -- back: half a history must not be written over a whole one.
@@ -806,6 +822,7 @@ local function saveSoon()
         else
             Game.othersFailures = 0
             Others.savedAt = getGameTime():getWorldAgeHours()
+            Game.othersWritten()
         end
         saveDerived()
     end, function()
@@ -872,7 +889,8 @@ saveDerived = function()
         else
             Game.derivedFailures, Game.derivedSavedAt = 0, takenAt
             -- Written again: a gap kept from failed rounds is no longer needed.
-            if #Game.Unsaved.rows_ > 0 and Store.save("unsaved", {}) then Game.Unsaved.rows_ = {} end
+            Game.Unsaved.written()
+            if Game.Unsaved.dirty and Store.save("unsaved", Game.Unsaved.rows()) then Game.Unsaved.dirty = false end
         end
         saveMemory(upTo)
     end, function()
@@ -924,6 +942,14 @@ end
 
 function Game.markDerivedLost(files)
     local now = getGameTime():getWorldAgeHours()
+    -- Only a journal not written leaves entries missing; revisit counts not written are pairs not
+    -- counted (less evidence, never a wrong one), so they need no mark.
+    local journal = false
+    for _, f in ipairs(files or {}) do if f == "journal" then journal = true end end
+    if not journal then
+        Log.warn("save", { what = "revisits not written three times; the pairs since are not counted, the container memory saved", files = files })
+        return true
+    end
     local rows = Game.Unsaved.rows_
     rows[#rows + 1] = { t = "gap", since = Game.derivedSavedAt or now, at = now }
     -- At most 20 spans: the two oldest are made one that covers both, never dropped.
@@ -931,7 +957,7 @@ function Game.markDerivedLost(files)
         rows[1] = { t = "gap", since = math.min(rows[1].since, rows[2].since), at = math.max(rows[1].at, rows[2].at) }
         table.remove(rows, 2)
     end
-    if not Store.save("unsaved", rows) then return false end
+    if not Store.save("unsaved", Game.Unsaved.rows()) then return false end
     Log.warn("save", { what = "journal or revisits not written three times; the span is kept as a gap and the container memory saved", files = files, since = Game.derivedSavedAt, now = now })
     return true
 end
@@ -941,12 +967,22 @@ end
 -- is on disk, so the container memory may be saved over it; false when not even that could be.
 function Game.markOthersLost()
     local now = getGameTime():getWorldAgeHours()
-    Others.loseSince(Others.savedAt or 0, now)
+    -- The sightings in memory are whole: only what is on disk lacks them. The mark is for a restart
+    -- (read back into the gaps after the sightings), and is cleared once they are written.
     Others.Lost.add(Others.savedAt or 0, now)
     if not Store.save("otherslost", Others.Lost.rows()) then return false end
     Others.Lost.dirty = false
     Log.warn("save", { what = "sightings of other players not written; marked lost since the last write, the container memory saved", since = Others.savedAt, now = now })
     return true
+end
+
+-- The sightings were written: whatever was marked lost for a restart is in them now (the gaps read
+-- back from the mark at load are among them too), so the mark goes.
+function Game.othersWritten()
+    if #Others.Lost.spans > 0 then
+        Others.Lost.reset()
+        if not Store.save("otherslost", {}) then Others.Lost.dirty = true end
+    end
 end
 
 -- When the game saves or closes: everything, now.
@@ -962,19 +998,20 @@ function Game.save(why)
     -- saved over a journal entry that was not would lose the change for good.
     local ready = true
     if Others.dirty then
-        if Store.save("others", Others.rows()) then Others.dirty, Others.savedAt = false, getGameTime():getWorldAgeHours()
+        if Store.save("others", Others.rows()) then Others.dirty, Others.savedAt = false, getGameTime():getWorldAgeHours() Game.othersWritten()
         elseif not Game.markOthersLost() then ready = false end
     else Others.savedAt = getGameTime():getWorldAgeHours() end
     local derivedOk = true
     for _, k in ipairs(Game.KEPT) do
         if Game.DERIVED[k.name] and k.module.dirty then
-            if Store.save(k.name, k.module.rows()) then k.module.dirty = false else ready, derivedOk = false, false end
+            if Store.save(k.name, k.module.rows()) then k.module.dirty = false
+            elseif not (Store.readOnly or Store.blocked[k.name]) then ready, derivedOk = false, false end
         end
     end
     if derivedOk then
         Game.derivedFailures, Game.derivedSavedAt = 0, getGameTime():getWorldAgeHours()
         -- Written: spans kept from failed rounds are no longer needed (written with the rest below).
-        if #Game.Unsaved.rows_ > 0 then Game.Unsaved.rows_, Game.Unsaved.dirty = {}, true end
+        Game.Unsaved.written()
     end
     local cells = 0
     if ready then cells = Memory.save()
@@ -1227,7 +1264,8 @@ function Game.startOver()
     if not Game.loaded then return false end
     Game.save("starting over")
     if not Store.startOver(getGameTime():getWorldAgeHours()) then return false end
-    -- Nothing begun in the old history may end in the new one.
+    -- Nothing begun in the old history may end in the new one, its failed saves included.
+    Game.othersFailures, Game.derivedFailures = 0, 0
     stopDrafts()
     stopOthers()
     stopDerived()

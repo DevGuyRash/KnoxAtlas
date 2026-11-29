@@ -673,6 +673,9 @@ function SearchBox:prerender()
     elseif self.packsSeen and self.packsSeen ~= require("KnoxAtlas/Packs").version and Util.trim(text) ~= "" and text == self.lastText then
         -- A source was turned off, put first or read again: what it gave is not shown as it was.
         self.packsSeen = nil
+        Menus.isOpenFrom(self.menuOpen, true)
+        Menus.isOpenFrom(self.rowMenu, true)
+        self.menuOpen, self.rowMenu = nil, nil
         Log.guard("search:run", self.runSearch, self, text)
     elseif self.indexEpoch and self.indexEpoch ~= require("KnoxAtlas/Index").epoch and Util.trim(text) ~= "" and text == self.lastText and not self.waiting then
         -- The index was read again (or what reads it was stopped) between two frames of this
