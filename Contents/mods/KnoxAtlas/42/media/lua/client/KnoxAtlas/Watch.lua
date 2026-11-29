@@ -634,6 +634,23 @@ end
 -- not seen, so no lock is ever read (isLocked, isLockedByKey, CustomLock, isPermaLocked...).
 -- The second value says how to tell a way in: "exterior" (the object's own isExterior),
 -- "room" (exactly one side in a room) or "building" (one side in a building, the other not).
+--
+-- A window the player built is an IsoThumpable whose sprite has the WindowN or WindowW flag
+-- (IsoObject.isWindow, javap -c), kept in the square's special objects (ISBuildIsoEntity looks
+-- for it there): a frame in a wall. Its canClimbThrough refuses only a barricade (and what it
+-- refuses for any window, IsoWindow.canClimbThroughHelper); its `open` is set only by the door
+-- code (setOpen, ToggleDoorActual), and it has no broken state. So it is read as a window open,
+-- or barricaded, as a built door is told (one side in a building); one with an IsoWindow fitted
+-- on its edge (the game's "window in frame") is the window's, read from the window.
+local function windowOn(sq, north)
+    local list = sq and sq:getSpecialObjects()
+    if not list then return nil end
+    for i = 0, list:size() - 1 do
+        local o = list:get(i)
+        if instanceof(o, "IsoWindow") and o:isNorth() == north then return o end
+    end
+    return nil
+end
 local function wayCode(o)
     if instanceof(o, "IsoDoor") then
         if o:isBarricaded() then return "B", "exterior" end
@@ -650,6 +667,11 @@ local function wayCode(o)
         if o:isBarricaded() then return "B", "building" end
         if o:isOpen() then return "O", "building" end
         return "C", "building"
+    end
+    if instanceof(o, "IsoThumpable") and o:isWindow() then
+        if windowOn(o:getSquare(), o:isNorth()) then return nil, nil end
+        if o:isBarricaded() then return "b", "building" end
+        return "o", "building"
     end
     if instanceof(o, "IsoWindowFrame") and not o:hasWindow() then
         if o:isBarricaded() then return "b", "room" end
@@ -834,8 +856,14 @@ end
 -- for a square it has not loaded (RemoveItemFromSquarePacket.processClient; GameClient.delayPacket
 -- keeps it only while a split-screen player is loading that square). What does fire it without
 -- taking a way away is a double door opened or shut (doubleDoor above): not taken as removed.
--- A window taken out of a frame that stays leaves an empty frame, a way through.
+-- A window taken out of a frame that stays (the map's or one the player built) leaves an empty
+-- frame, a way through.
 local function frameOn(sq, north)
+    local special = sq:getSpecialObjects()
+    for i = 0, special:size() - 1 do
+        local o = special:get(i)
+        if instanceof(o, "IsoThumpable") and o:isWindow() and o:isNorth() == north then return o end
+    end
     if not sq:hasWindowFrame() then return nil end
     local all = sq:getObjects()
     for i = 0, all:size() - 1 do

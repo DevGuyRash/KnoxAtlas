@@ -5829,7 +5829,11 @@ do
     -- and otherwise only what it refuses for a window too; it has no isExterior (IsoWindow.isExterior is "exactly one side isInARoom").
     -- IsoDoor.toggleDoubleDoorObject opens a double door by RemoveTileObject on its middle leaves
     -- (which fires OnObjectAboutToBeRemoved) and a new door on the square beside.
-    test("access: an empty window frame is a way through; a window taken out of its frame leaves one; a double door opened is not a door taken away", function()
+    -- A window the player built (javap -c, 42.22.2): an IsoThumpable whose sprite has WindowN or
+    -- WindowW (IsoObject.isWindow), among the special objects; canClimbThrough refuses only a
+    -- barricade (and what it refuses for any window); its `open` is the door code's, never a
+    -- window's; it has no broken state; a window fitted on its edge is the game's "window in frame".
+    test("access: an empty window frame or built window is a way through; a window taken out of its frame leaves one; a double door opened is not a door taken away", function()
         scopeIndex()
         Access.reset()
         local Watch = require "KnoxAtlas/Watch"
@@ -5890,6 +5894,14 @@ do
             sq.special[#sq.special + 1] = o
             return o
         end
+        -- Asking a built window whether it is open, or for any lock, fails the test.
+        local function built(sq, north, barricaded)
+            local o = { classes = { IsoObject = true, IsoThumpable = true }, isDoor = function() return false end, isWindow = function() return true end,
+                isNorth = function() return north end, isBarricaded = function() return barricaded == true end, isOpen = function() error("a built window's open was read", 2) end,
+                isLocked = noLock, isLockedByKey = noLock, isLockedByPadlock = noLock, getLockedByCode = noLock, getSquare = function() return sq end }
+            sq.special[#sq.special + 1] = o
+            return o
+        end
         local function take(sq, o)
             for _, l in ipairs({ sq.special, sq.other }) do
                 for i = #l, 1, -1 do if l[i] == o then table.remove(l, i) end end
@@ -5909,6 +5921,17 @@ do
         squares["8,-1,0"].isCanSee = function() return false end
         -- Inside, between two rooms: an empty frame on the west edge of 5,5 (across 4,5, also a room).
         frame(squares["5,5,0"], false)
+        -- Windows the player built: on the north wall an empty one, a barricaded one and one with a
+        -- closed window fitted; one between two squares of the house (1,5 west, across 0,5); one in
+        -- a yard with no building on either side.
+        local built3 = built(squares["3,0,0"], true)
+        built(squares["5,0,0"], true, true)
+        -- (the window first among the square's objects, so the frame's reading would come last)
+        local win7 = window(squares["7,0,0"], true)
+        built(squares["7,0,0"], true)
+        built(squares["1,5,0"], false)
+        built(square(20, 20, false, true), true)
+        square(20, 19, false, true)
         -- West wall (across is x -1, outside): a double door, parts 1 to 4 at y 2 to 5, shut.
         local leaves = {}
         for i = 1, 4 do leaves[i] = door(squares["0," .. (i + 1) .. ",0"], false, i) end
@@ -5916,8 +5939,10 @@ do
         getSpecificPlayer = function() return player end
         Work.finish(Watch.waysJob(player))
         local s = Access.summary("0,0,10,10")
-        eq(s.n, 7, "frames at 2,0 and 4,0, the window at 6,0 (its frame is the window's), the double door's 4 parts")
-        eq(s.codes.o, 1, "the empty frame: a way through, as a window open") eq(s.codes.b, 1, "the barricaded frame") eq(s.codes.c, 1, "the window in its frame")
+        eq(s.n, 10, "frames at 2,0 and 4,0, the window at 6,0 (its frame is the window's), built windows at 3,0 and 5,0, the window at 7,0 (its built frame is the window's), the double door's 4 parts")
+        eq(s.codes.o, 2, "the empty frame and the empty built window: ways through, as a window open") eq(s.codes.b, 2, "the barricaded frame and built window")
+        eq(s.codes.c, 2, "the windows in their frames")
+        eq(Access.count, 1, "the yard's built window belongs to no building")
         eq(s.codes.C, 4) eq(s.value, "open")
         local function byKey()
             local out = {}
@@ -5925,6 +5950,8 @@ do
             return out
         end
         eq(byKey()["8,0N"], nil, "not seen from either side") eq(byKey()["5,5W"], nil, "between two rooms: no way in")
+        eq(byKey()["1,5W"], nil, "a built window inside the house: no way in")
+        eq(byKey()["3,0N"].code, "o") eq(byKey()["5,0N"].code, "b") eq(byKey()["7,0N"].code, "c")
         -- The window taken out of its frame (OnObjectAboutToBeRemoved with it still there): the
         -- frame stays, so the way is an empty frame now, not a gap.
         hour = 21
@@ -5936,6 +5963,13 @@ do
         Watch.wayRemoved(f2)
         take(squares["2,0,0"], f2)
         eq(byKey()["2,0N"].code, "x")
+        -- The same for a built one: its window taken out leaves it empty; it taken down is a gap.
+        Watch.wayRemoved(win7)
+        take(squares["7,0,0"], win7)
+        eq(byKey()["7,0N"].code, "o")
+        Watch.wayRemoved(built3)
+        take(squares["3,0,0"], built3)
+        eq(byKey()["3,0N"].code, "x")
         -- The double door opened: the game takes parts 2 and 3 off their squares (the event fires
         -- for each) and puts an open door on the square beside each. Not a door taken away, by the
         -- event or by the next look.
