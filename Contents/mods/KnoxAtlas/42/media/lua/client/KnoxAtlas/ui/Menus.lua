@@ -184,8 +184,10 @@ function Menus.open(actions, ctx, screenX, screenY, above)
     local added = Menus.fill(menu, actions, ctx)
     if added == 0 then menu:setVisible(false) return false end
     if above then menu:setSlideGoalY(screenY - menu:getHeight(), screenY - menu:getHeight()) end
+    -- Where closeAll gives a controller's focus back; the game's one menu keeps the last one's
+    -- (ISContextMenu.get does not reset it), so it is set every time.
+    menu.origin = controller() and ctx.focus or nil
     if controller() then
-        menu.origin = ctx.focus
         menu.mouseOver = 1
         setJoypadFocus(0, menu)
     end

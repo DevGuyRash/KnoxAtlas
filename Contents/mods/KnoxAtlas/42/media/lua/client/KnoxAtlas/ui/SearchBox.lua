@@ -135,12 +135,12 @@ function SearchBox:pick(result, how)
     elseif result.kind == "recipe" then
         -- A recipe is looked at from its own menu, opened where the result was: what it
         -- makes and needs, each as a search.
-        Menus.open(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
+        self:openRowMenu(Actions.recipeMenu(result.recipe, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
         return
     elseif result.kind == "model" then
         -- A vehicle model is looked at from its own menu, opened where the result was.
-        Menus.open(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
+        self:openRowMenu(Actions.modelMenu(result, function(text) self.entry:setText(text) self.entry:focus() end), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
         return
     elseif result.kind == "container" then
@@ -167,14 +167,14 @@ function SearchBox:pick(result, how)
     elseif result.kind == "setting" then
         -- A setting is changed from its own menu, opened where the result was.
         local list = self.list
-        Menus.open(Actions.settingMenu(result.setting), { surface = "results", focus = list }, getMouseX(), getMouseY())
+        self:openRowMenu(Actions.settingMenu(result.setting), { surface = "results", focus = list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
         return
     elseif result.kind == "listed" then
         Select.target(Targets.listed(result.listed))
         Actions.centerOn(result.x, result.y)
     elseif result.kind == "source" then
-        Menus.open(Actions.sourceMenu(result.source), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
+        self:openRowMenu(Actions.sourceMenu(result.source), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
         return
     elseif result.kind == "route" and Game.loaded then
@@ -264,10 +264,18 @@ local function why(result, parts)
     return parts
 end
 
+-- A menu of a result, or of what picking one opens: which opening it was is kept (rowMenu), so
+-- that only it is closed once the results it came from are no longer shown (showWaiting).
+function SearchBox:openRowMenu(actions, ctx, sx, sy)
+    local ok = Menus.open(actions, ctx, sx, sy, nil)
+    if ok then self.rowMenu = Menus.opened end
+    return ok
+end
+
 -- The index is not ready for `text`: the field says so ("Reading the map...", or that the
 -- roads could not be read when `stuck`), and nothing of an older answer stays under it, as
--- if it were this one's: not its chips (made for other words) or a menu one of them opened,
--- not its results for the bar to count, and Enter waits for the answer (shownFor).
+-- if it were this one's: not its chips (made for other words), a menu one of them or one of its
+-- results opened, not its results for the bar to count, and Enter waits for the answer (shownFor).
 function SearchBox:showWaiting(text, stuck)
     self.waiting, self.waitingStuck = true, stuck
     self.lastText, self.shownFor, self.shown = text, nil, nil
@@ -275,7 +283,8 @@ function SearchBox:showWaiting(text, stuck)
     else self.list:setRows({ { title = t("gettingReady") } }) end
     self.chips:setChips({})
     Menus.isOpenFrom(self.menuOpen, true)
-    self.menuOpen = nil
+    Menus.isOpenFrom(self.rowMenu, true)
+    self.menuOpen, self.rowMenu = nil, nil
 end
 
 -- What an empty field shows: how to start, and + Filter.
@@ -443,7 +452,7 @@ function SearchBox:show(text, job, began)
             end,
             menu = function(_, sx, sy, list)
                 if self.entry:getInternalText() ~= text then return end
-                Menus.open(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
+                self:openRowMenu(Actions.place, { surface = "results", target = target, x = target.x, y = target.y, focus = list }, sx, sy)
             end }
         problem = nil
     end
@@ -465,7 +474,7 @@ function SearchBox:show(text, job, began)
     for _, result in ipairs(results) do
         local row = { title = result.title, result = result, run = function() self:pick(result, "mouse") end }
         -- Every result's menu ends with "Why this result": all of its reasons, evidence and age.
-        local function open(actions, ctx, sx, sy) return Menus.open(Actions.withWhy(actions, result), ctx, sx, sy) end
+        local function open(actions, ctx, sx, sy) return self:openRowMenu(Actions.withWhy(actions, result), ctx, sx, sy) end
         -- A saved search or collection is opened, not picked.
         local entry = Picked.entry(result)
         if entry then
@@ -645,7 +654,8 @@ function SearchBox:prerender()
             -- An Enter pressed for those words is not for whatever is typed next.
             self.waiting, self.lastText, self.chooseWhenReady = false, text, false
             Menus.isOpenFrom(self.menuOpen, true)
-            self.menuOpen = nil
+            Menus.isOpenFrom(self.rowMenu, true)
+            self.menuOpen, self.rowMenu = nil, nil
             self:showStart(text)
         end
     elseif self.packsSeen and self.packsSeen ~= require("KnoxAtlas/Packs").version and Util.trim(text) ~= "" and text == self.lastText then

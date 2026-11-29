@@ -7974,6 +7974,56 @@ do
         eq(shared.visible, true, "the map's menu stays") eq(shared.closed, 0)
         tearDown()
     end)
+    test("while the map is being read, a result's menu goes with the results, and only that menu", function()
+        setUp()
+        local function waitingWith(other)
+            local box = newBox()
+            Game.ready = true
+            -- A saved place to find; what earlier tests left of the index has no axe.
+            local places = Places.list
+            Places.list = { { name = "Tool Shed", x = 5, y = 5, id = 901 } }
+            local job = Search.job("shed", 0, 0, 20, { now = 10 })
+            while not job.step() do end
+            Places.list = places
+            -- Distances are shown in the game's units (getCore): not what is looked at here.
+            local distance = Game.distance
+            Game.distance = function(d) return tostring(d) end
+            box:show("shed", job, 0)
+            Game.distance = distance
+            -- The first result's right-click menu, as its row opens it.
+            local row = nil
+            for _, r in ipairs(box.list.rows) do if r.result and r.menu then row = r break end end
+            assert(row, "a result with a menu: " .. #job.results .. " results")
+            row.menu(row, 10, 10, box.list)
+            eq(shared.visible, true, "the result's menu is open")
+            if other then other() end
+            Game.ready = false
+            typed = "axe cat:tool"
+            shared.closed = 0
+            frame(box)
+            return box
+        end
+        local box = waitingWith(nil)
+        eq(box.list.rows[1].title, READING) eq(shared.visible, false, "the result's menu is closed") eq(shared.closed, 1)
+        box = waitingWith(gameMenu)
+        eq(shared.visible, true, "the game's menu opened since stays") eq(shared.closed, 0)
+        tearDown()
+    end)
+    test("a menu opened with the mouse gives a controller's focus to nothing it kept from an earlier menu", function()
+        setUp()
+        JoypadState = { players = { {} } }
+        local mouseLast = false
+        wasMouseActiveMoreRecentlyThanJoypad = function() return mouseLast end
+        local focus = {}
+        setJoypadFocus = function() end
+        Menus.open({}, { surface = "results", focus = focus }, 1, 1, nil)
+        eq(shared.origin, focus, "a controller's menu goes back where it came from")
+        mouseLast = true
+        Menus.open({}, { surface = "map" }, 1, 1, nil)
+        eq(shared.origin, nil, "opened with the mouse: no focus to give back")
+        wasMouseActiveMoreRecentlyThanJoypad, setJoypadFocus = nil, nil
+        tearDown()
+    end)
     test("an Enter pressed while the map is being read is not taken for words typed after the field was emptied", function()
         setUp()
         local box = newBox()
