@@ -51,6 +51,24 @@ function Travel.context(script, towing, loadKg)
     return script .. tow .. ((loadKg or 0) >= 100 and "|heavy" or "")
 end
 
+-- The class of the road under a vehicle, from the speed Roads.speed gives its street (width 13 and over 22, 8 to 12 16,
+-- 5 to 7 12, narrower 8): the same four classes the router prices roads by. nil for any other number: not a class.
+Travel.ROAD_SPEEDS = { [22] = "wide", [16] = "main", [12] = "ordinary", [8] = "narrow" }
+function Travel.roadClass(speed) return Travel.ROAD_SPEEDS[speed] end
+
+-- A fuel sample is of a road class when that class carries at least this share of the distance driven for it, the
+-- stretches with no road found or a look cut short counting against it: a mixed run is not of any class.
+Travel.ROAD_SHARE = 0.8
+
+-- The class that carries ROAD_SHARE of `total` tiles, from `byRoad` (class to tiles), or nil.
+function Travel.dominantRoad(byRoad, total)
+    if not total or total <= 0 then return nil end
+    for class, tiles in pairs(byRoad or {}) do
+        if tiles >= total * Travel.ROAD_SHARE then return class end
+    end
+    return nil
+end
+
 function Travel.addFuel(context, perTile)
     local s = Travel.fuel[context]
     if not s then
@@ -65,16 +83,24 @@ function Travel.addFuel(context, perTile)
     return s
 end
 
--- Fuel per tile for a context, from the closest context with enough samples: the full
--- context, else the vehicle alone; nil when neither has any.
-function Travel.fuelFor(script, towing, loadKg)
-    local full = Travel.fuel[Travel.context(script, towing, loadKg)]
-    if full and full.n >= Travel.MIN then return full, "context" end
+-- Fuel per tile from the narrowest scope with enough samples (TEL-05): the vehicle context on the class of road under
+-- the vehicle (`road`, a name of Travel.ROAD_SPEEDS, nil when the road is not known: then that scope is not asked), else
+-- the full context on any road, else the vehicle alone; nil when none has any. Returns the statistics, the scope they are
+-- of ("road", "context" or "vehicle") and, when a road class was asked, how many drives that class has in this context
+-- (0 for none): what a line that says "too few drives on this road yet" counts.
+function Travel.fuelFor(script, towing, loadKg, road)
+    local context = Travel.context(script, towing, loadKg)
+    local own = road and Travel.RoadFuel.get(context, road) or nil
+    local roadN = road and (own and own.n or 0) or nil
+    -- The road class stands alone only with enough drives for a spread to be shown; with fewer the wider scope speaks.
+    if own and own.n >= Travel.MIN then return own, "road", roadN end
+    local full = Travel.fuel[context]
+    if full and full.n >= Travel.MIN then return full, "context", roadN end
     -- The vehicle alone stands in only when nothing is towed: towing costs more.
     local plain = not towing and Travel.fuel[script] or nil
-    if plain and plain.n >= 1 then return plain, "vehicle" end
-    if full and full.n >= 1 then return full, "context" end
-    return nil
+    if plain and plain.n >= 1 then return plain, "vehicle", roadN end
+    if full and full.n >= 1 then return full, "context", roadN end
+    return nil, nil, roadN
 end
 
 -- How far a full or partial tank goes: an estimate and, with enough samples, a range
@@ -318,5 +344,51 @@ function Travel.Road.olderRan()
     return waiting.trip
 end
 function Travel.Road.reset() Travel.Road.load({}) end
+
+-- Fuel per tile of a vehicle context on one class of road (TEL-05), the same statistic as Travel.fuel's and learned beside
+-- it from the same drives: a drive on a class of road counts in its context and in the class. Kept in a file of its own
+-- ("roadfuel", Game.KEPT) a row each, `{ t = "fuel", key = context .. "|road:" .. class, n, mean, m2 }`, which an older
+-- version does not know and leaves alone, so what it keeps of the contexts is untouched by these (and never crowded out
+-- of its own limit by them). At most ROAD_CONTEXTS of them: past that a new one is not learned, as for Travel.CONTEXTS.
+Travel.ROAD_CONTEXTS = 400
+Travel.RoadFuel = { stats = {}, dirty = false }
+local RoadFuel = Travel.RoadFuel
+function RoadFuel.key(context, class) return context .. "|road:" .. class end
+function RoadFuel.get(context, class) return RoadFuel.stats[RoadFuel.key(context, class)] end
+function RoadFuel.add(context, class, perTile)
+    local key = RoadFuel.key(context, class)
+    local s = RoadFuel.stats[key]
+    if not s then
+        local n = 0
+        for _ in pairs(RoadFuel.stats) do n = n + 1 end
+        if n >= Travel.ROAD_CONTEXTS then return nil end
+        s = Travel.new()
+        RoadFuel.stats[key] = s
+    end
+    Travel.add(s, perTile)
+    RoadFuel.dirty = true
+    return s
+end
+function RoadFuel.accept(row)
+    if row.t == "fuel" and type(row.key) == "string" and string.find(row.key, "|road:", 1, true) and ok(row) and row.mean >= 0 then return row end
+    return nil
+end
+function RoadFuel.load(rows)
+    RoadFuel.stats = {}
+    local n = 0
+    for _, row in ipairs(rows or {}) do
+        if RoadFuel.accept(row) and n < Travel.ROAD_CONTEXTS then
+            RoadFuel.stats[row.key] = { n = row.n, mean = row.mean, m2 = row.m2 }
+            n = n + 1
+        end
+    end
+    RoadFuel.dirty = false
+end
+function RoadFuel.rows()
+    local rows = {}
+    for key, s in pairs(RoadFuel.stats) do rows[#rows + 1] = { t = "fuel", key = key, n = s.n, mean = s.mean, m2 = s.m2 } end
+    return rows
+end
+function RoadFuel.reset() RoadFuel.load({}) end
 
 return Travel

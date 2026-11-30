@@ -100,6 +100,8 @@ end
 -- `env` = { say(key, ...), ago(world age in hours) = how long ago as text, chance(value) = the
 -- word of a chance (Loot.word), source(id) = the name of a source }.
 local SEEABLE = { item = true, model = true }
+-- What the game defines and no place holds: found by name, with nothing known of where (Defs).
+local DEFINED = { fluid = true, trait = true, profession = true, skill = true }
 
 -- How many whole days before `now` (real seconds) a source's date was: the manifest's `updated`,
 -- "2026-11-20" or an ISO date-time ("2026-11-20T08:00:00Z", of which the date is read and the time
@@ -176,6 +178,7 @@ function Why.lines(result, env)
     elseif #reasons == 0 then
         out[#out + 1] = say("why_matchedNone")
     end
+    if DEFINED[result.kind] then out[#out + 1] = say("why_definedNoPlace", say("kind_" .. result.kind)) end
     local loot = Why.loot(result.loot, say)
     if loot then out[#out + 1] = loot end
     local v = result.listed

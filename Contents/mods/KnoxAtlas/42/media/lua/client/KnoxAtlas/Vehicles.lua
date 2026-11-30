@@ -7,7 +7,15 @@ local Util = require "KnoxAtlas/Util"
 local Travel = require "KnoxAtlas/Travel"
 local Roads = require "KnoxAtlas/Roads"
 local Fuel = require "KnoxAtlas/Fuel"
-local Vehicles = { fuel = {}, sample = nil }
+local Vehicles = { fuel = {}, sample = nil,
+    -- The class of the road under the car now (Travel.roadClass), as the last look at it found it; nil when the player is
+    -- not driving, no road was found, or the look was cut short (Roads.UNDER_CAP): the road is then not known.
+    road = nil }
+
+-- A fuel run begun: from what the tank holds now, with the distance driven on each class of road kept beside the whole.
+local function newRun(v, fuel, context)
+    return { v = v, fuel = fuel, d = 0, context = context, still = 0, byRoad = {} }
+end
 
 local function title(v)
     local script = v:getScript()
@@ -81,6 +89,7 @@ function Vehicles.tick(player, now)
     local last = Vehicles.sample
     local driving = v ~= nil and v:getDriver() == player
     Vehicles.sample = { x = x, y = y, t = now, v = v, driving = driving, speed = getGameSpeed() }
+    if not driving then Vehicles.road = nil end
     if not last or last.v ~= v or last.speed ~= 1 or getGameSpeed() ~= 1 then Vehicles.run = nil return end
     local dt = (now - last.t) / 1000
     if dt <= 0 or dt > 3 then Vehicles.run = nil return end
@@ -95,6 +104,8 @@ function Vehicles.tick(player, now)
             -- them, so a sample's distance counts for REFERENCE_SPEED / Roads.speed of the road under the car, and
             -- as it is off any road. Walking is plain distance, as the estimate counts it.
             local sample, skip = rate, false
+            -- Found again below; where no road is found, or the look is cut short, the road is not known.
+            if slot == "drive" then Vehicles.road = nil end
             if slot == "drive" and Roads.ready then
                 local edge, seg, capped = Roads.under(x, y, 12, Vehicles.hint)
                 if capped then
@@ -115,6 +126,7 @@ function Vehicles.tick(player, now)
                     -- A full look found it: confirmed, so the next look may start and end there.
                     Vehicles.hint = { edge = edge, seg = seg, confirmed = true }
                     sample = rate * Roads.REFERENCE_SPEED / Roads.speed(edge.street)
+                    Vehicles.road = Travel.roadClass(Roads.speed(edge.street))
                 else
                     Vehicles.hint = nil
                 end
@@ -141,7 +153,7 @@ function Vehicles.tick(player, now)
     -- What it tows is part of the context: another trailer is another context.
     local context = Travel.context(v:getScriptName(), state.towing and state.trailer or false, state.load)
     if not run or run.v ~= v or fuel > run.fuel + 0.01 or run.context ~= context then
-        Vehicles.run = { v = v, fuel = fuel, d = 0, context = context, still = 0 }
+        Vehicles.run = newRun(v, fuel, context)
         return
     end
     -- Fuel gone while standing still (taken out, a leak), added up over the run, is not
@@ -149,19 +161,26 @@ function Vehicles.tick(player, now)
     if moved < 0.2 then run.stillLoss = (run.stillLoss or 0) + math.max(0, (run.last or run.fuel) - fuel) end
     if (run.stillLoss or 0) > 0.01 then
         Log.info("vehicle", { what = "fuel gone standing still", used = run.stillLoss, why = "not learned: a leak or siphon is not driving" })
-        Vehicles.run = { v = v, fuel = fuel, d = 0, context = context, still = 0 }
+        Vehicles.run = newRun(v, fuel, context)
         return
     end
     run.last = fuel
     run.d = run.d + moved
+    -- Where it was driven: the class of the road found at the last look (none found is not counted for any class).
+    if Vehicles.road then run.byRoad[Vehicles.road] = (run.byRoad[Vehicles.road] or 0) + moved end
     -- Enough distance and fuel that the gauge's steps do not decide the answer.
     if run.d >= 250 and run.fuel - fuel > 0.05 then
         local per = (run.fuel - fuel) / run.d
         -- Towing or loaded samples stay in their own context; the vehicle alone learns only
         -- from driving alone.
         local s = Travel.addFuel(context, per)
-        Log.info("vehicle", { what = "fuel learned", context = context, tiles = Util.round(run.d), used = run.fuel - fuel, perTile = per, samples = s and s.n, mean = s and s.mean })
-        Vehicles.run = { v = v, fuel = fuel, d = 0, context = context, still = 0 }
+        -- Also in the class of road it was driven on, when one road class carried most of it (Travel.ROAD_SHARE); a run over
+        -- several classes, or over stretches where no road was found, is of the vehicle context only.
+        local class = Travel.dominantRoad(run.byRoad, run.d)
+        local r = class and Travel.RoadFuel.add(context, class, per) or nil
+        Log.info("vehicle", { what = "fuel learned", context = context, tiles = Util.round(run.d), used = run.fuel - fuel, perTile = per, samples = s and s.n, mean = s and s.mean,
+            road = class or "mixed or not known", roadSamples = r and r.n })
+        Vehicles.run = newRun(v, fuel, context)
         Route.paceDirty = true
     end
 end
@@ -180,7 +199,10 @@ function Vehicles.assess(player, tiles)
     local input = { tiles = tiles, tank = fuel, capacity = capacity, min = Travel.MIN, towing = state.towing or false, n = 0,
         -- A leg still being worked out is a placeholder: the distance is not final.
         working = Route.working() }
-    local s, from = Travel.fuelFor(script, towing, state.load)
+    -- The class of road under the car now, when it is known: its own drives speak once there are enough (TEL-05).
+    local road = Vehicles.road
+    local s, from, roadN = Travel.fuelFor(script, towing, state.load, road)
+    input.road, input.roadN = road, roadN
     if s and s.mean > 0 then
         input.n, input.mean, input.from = s.n, s.mean, from
         input.sd = s.n >= Travel.MIN and Travel.sd(s) or nil
@@ -204,7 +226,7 @@ function Vehicles.stamp(player)
     local v = player and player:getVehicle()
     if not v then return "" end
     local fuel, capacity = tank(v)
-    return tostring(v:getKeyId()) .. ":" .. ((fuel and capacity and capacity > 0) and tostring(Util.round(fuel / capacity * 100)) or "?")
+    return tostring(v:getKeyId()) .. ":" .. ((fuel and capacity and capacity > 0) and tostring(Util.round(fuel / capacity * 100)) or "?") .. ":" .. (Vehicles.road or "?")
 end
 
 -- The distance still to go on the route, in tiles: what is left while it is followed, else all of it.

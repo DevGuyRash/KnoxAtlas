@@ -13,6 +13,7 @@ local Query = require "KnoxAtlas/Query"
 local Regex = require "KnoxAtlas/Regex"
 local Recipes = require "KnoxAtlas/Recipes"
 local Models = require "KnoxAtlas/Models"
+local Defs = require "KnoxAtlas/Defs"
 local Access = require "KnoxAtlas/Access"
 local Search = {}
 
@@ -286,6 +287,17 @@ local function recipeRecord(entry, env)
         -- Free to anyone, learned from a book or magazine, or not yet: the player's own state.
         state = function() return env.recipeState and env.recipeState(entry.script) or nil end }
     return otherRecord("recipe", entry.lower, extra, entry.idList, nil, entry.more)
+end
+
+-- What a definition of the game that is none of the above (a fluid, trait, profession or skill: Defs) offers the query
+-- model: its name and its ID, as the game gives it ("base:athletic" is also found as "athletic"). It has no place, and
+-- its evidence is the game's definition. The ID list is made once and kept on the entry.
+local function defRecord(entry)
+    if not entry.idList then
+        local short = string.match(entry.lid, ":(.+)$")
+        entry.idList = short and { entry.lid, short } or { entry.lid }
+    end
+    return otherRecord(entry.kind, entry.lower, { id = entry.idList, evidence = EVIDENCE.definition }, entry.idList, nil, nil)
 end
 
 -- Item types that can spawn in rooms like each in: value, as a step function that fills
@@ -793,6 +805,36 @@ function Search.job(text, x, y, limit, env)
                     count(job.facets.mod, entry.moduleName)
                 end, record)
                 if full() then break end
+            end
+            return false
+        end
+    end
+    -- Fluids, traits, professions and skills (Defs): definitions of the game like a recipe, found whether or not any
+    -- is known of where, since none is in a place. The kinds are those the query allows (kind:trait looks at traits only).
+    local defKinds = {}
+    for _, kind in ipairs(Defs.KINDS) do
+        if looks(kind) then
+            defKinds[#defKinds + 1] = kind
+            -- Not read yet, a registry that gave no list, or an entry that would not read is not "none".
+            if Defs.missing(kind) then job.defsMissing = true end
+        end
+    end
+    if #defKinds > 0 then
+        local d, n = 1, 1
+        phases[#phases + 1] = function()
+            for _ = 1, batch do
+                local kind = defKinds[d]
+                if not kind then return true end
+                local entry = Defs.list[kind][n]
+                if not entry then
+                    d, n = d + 1, 1
+                else
+                    n = n + 1
+                    local record = defRecord(entry)
+                    local ok, score, why = Query.eval(tree, record)
+                    take(kind, ok, (score or 5 + #entry.lower / 100) + 0.7, why, function() return { title = entry.name, def = entry } end, nil, record)
+                    if full() then break end
+                end
             end
             return false
         end
