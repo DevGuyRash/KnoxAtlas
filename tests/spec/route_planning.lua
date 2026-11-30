@@ -381,6 +381,18 @@ test("undo of a stop marked reached by hand reopens it; a stop the trip reached 
     Route.addArea(350, 350, 10, false)
     eq(Route.undoLast(), true) eq(stopNamed("A").done, true, "undo of another change leaves that arrival")
 end)
+test("a stop marked reached by hand stays an edit through undo of another change and through redo", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 }) Route.addStop({ name = "B", x = 200, y = 100 }, "last")
+    -- Arrived A, then another edit; undo the edit, then undo Arrived: A is open again.
+    eq(Route.setDone(stopNamed("A"), true), true)
+    Route.addArea(350, 350, 10, false)
+    eq(Route.undoLast(), true) eq(stopNamed("A").done, true, "undo of the area leaves Arrived")
+    eq(Route.undoLast(), true) eq(stopNamed("A").done, nil, "undo of Arrived reopens A")
+    -- Arrived A, undo, redo, undo: open again, not kept as progress.
+    eq(Route.redoLast(), true) eq(stopNamed("A").done, true)
+    eq(Route.undoLast(), true) eq(stopNamed("A").done, nil, "redo of Arrived did not make it trip progress")
+end)
 test("review: undo after loading another route does not mark that route's stops reached", function()
     files = {} Store.open(1) Places.load()
     town2() px, py = 0, 100
