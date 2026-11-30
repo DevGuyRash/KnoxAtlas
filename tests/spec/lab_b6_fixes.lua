@@ -136,6 +136,34 @@ test("1 leg and 2 legs, in the singular and the plural", function()
     assert(not string.find(one .. many, "(s)", 1, true))
 end)
 
+test("Ask.tell wraps its text as Ask.confirm does", function()
+    screenWidth = 1600
+    Ask.tell("test.tell", REPORTED)
+    assert(made.width <= 650, "the dialog is " .. made.width)
+    eq((string.gsub(made.text, "%s+", " ")), REPORTED)
+end)
+
+test("Ask.choose wraps its text and keeps its buttons inside the screen, a long label cut", function()
+    screenWidth = 1600
+    Theme.small = UIFont.Small
+    local panel
+    local realPanel, realButton = ISPanel, ISButton
+    ISPanel = { new = function(_, x, y, w, h)
+        panel = setmetatable({ width = w, x = x, buttons = {} }, { __index = function() return function() end end })
+        return panel
+    end }
+    ISButton = { new = function(_, x, y, w, h, label) local b = setmetatable({ bw = w, label = label }, { __index = function() return function() end end }) b.x = x panel.buttons[#panel.buttons + 1] = b return b end }
+    local ok, why = pcall(function()
+        Ask.choose("test.choose", REPORTED, "Keep the route and " .. string.rep("long ", 40), function() end, "Second", function() end)
+        -- Worked out by hand: a line takes at most 640 px, the panel adds 32; three buttons and 40 px of padding fit the same.
+        assert(panel.width <= 640 + 32, "the panel is " .. panel.width)
+        for _, b in ipairs(panel.buttons) do assert(b.x >= 0 and b.x + b.bw <= panel.width, "a button is outside the panel") end
+        assert(string.find(panel.buttons[1].label, "...", 1, true), "the long label was cut")
+    end)
+    ISPanel, ISButton = realPanel, realButton
+    if not ok then error(why, 0) end
+end)
+
 -- 2. The stop's row ----------------------------------------------------------------------------------------------------------
 local Dock = require "KnoxAtlas/ui/Dock"
 local Rows = require "KnoxAtlas/ui/Rows"

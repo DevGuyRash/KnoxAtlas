@@ -37,7 +37,7 @@ end
 function Ask.tell(intent, text)
     Log.info("ask", { intent = intent, told = text })
     local w, h = 380, 120
-    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, text, false, nil, nil, 0)
+    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, Ask.wrap(text), false, nil, nil, 0)
     box:initialise()
     box:addToUIManager()
     box:setAlwaysOnTop(true)
@@ -50,13 +50,15 @@ end
 function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
-    local lines = {}
-    for line in string.gmatch(string.gsub(text, "\\n", "\n") .. "\n", "(.-)\n") do lines[#lines + 1] = line end
     local font = Theme.small
+    -- Lines broken to fit the screen in the font they are drawn in; the buttons too: a label is cut to the room a third of the row has.
+    local lines = {}
+    for line in string.gmatch(Ask.wrap(text, nil, font) .. "\n", "(.-)\n") do lines[#lines + 1] = line end
     local tm = getTextManager()
     local w = 0
     for _, line in ipairs(lines) do w = math.max(w, tm:MeasureStringX(font, line)) end
-    local buttons = { firstLabel, secondLabel, getText("UI_Cancel") }
+    local labelMax = math.floor((Ask.maxTextWidth() - 8) / 3) - 24
+    local buttons = { Theme.fit(firstLabel, labelMax, font), Theme.fit(secondLabel, labelMax, font), Theme.fit(getText("UI_Cancel"), labelMax, font) }
     local bw = 0
     for _, label in ipairs(buttons) do bw = math.max(bw, tm:MeasureStringX(font, label) + 24) end
     w = math.max(w + 32, bw * 3 + 40)
@@ -103,8 +105,9 @@ end
 -- sentence starts a line and a sentence longer than `width` is broken between its words
 -- (Theme.wrap; in the dialog's own font, UIFont.Small, which is the one it measures with).
 -- A word wider than the width alone is cut with "...", not left to widen the dialog.
-function Ask.wrap(text, width)
+function Ask.wrap(text, width, font)
     width = width or Ask.maxTextWidth()
+    font = font or UIFont.Small
     local lines = {}
     -- The text's own line breaks ("\\n" as the game writes them) stay; a sentence ends at . ? or !
     -- followed by a space and a capital letter or a digit.
@@ -114,7 +117,7 @@ function Ask.wrap(text, width)
             local s, e = string.find(rest, "[%.%?!]%s+[%u%d]")
             local sentence
             if s then sentence, rest = string.sub(rest, 1, s), string.sub(rest, e) else sentence, rest = rest, "" end
-            for _, line in ipairs(Theme.wrap(sentence, width, UIFont.Small)) do lines[#lines + 1] = Theme.fit(line, width, UIFont.Small) end
+            for _, line in ipairs(Theme.wrap(sentence, width, font)) do lines[#lines + 1] = Theme.fit(line, width, font) end
         end
     end
     return table.concat(lines, "\n")
