@@ -85,6 +85,14 @@ function Fuel.scope(a, say)
     end
     local pct = math.floor((sc.baseShare or 0) * 100 + 0.5)
     local share = tostring(pct) .. "%"
+    -- Where the share at the any-road rate rounds to all of it, the classes with enough drives hold next to nothing: the row does not
+    -- claim road pricing for them.
+    if pct >= 100 then
+        if #sc.fell > 0 then
+            return { line = say("fuelScopeFew", names(sc.fell)), why = say("fuelWhyScopeFew", names(sc.fell), share, tostring(sc.need)) }
+        end
+        return { line = say("fuelScopeAnyRoad"), why = say("fuelWhyScopeAnyRoad", tostring(sc.need)) }
+    end
     if #sc.fell == 0 then
         if pct <= 0 then
             return { line = say("fuelScopeRoad", names(sc.used)), why = say("fuelWhyScopeRoad", names(sc.used), tostring(sc.need)) }
@@ -93,7 +101,7 @@ function Fuel.scope(a, say)
     elseif #sc.used == 0 then
         return { line = say("fuelScopeFew", names(sc.fell)), why = say("fuelWhyScopeFew", names(sc.fell), share, tostring(sc.need)) }
     end
-    return { line = say("fuelScopeMixed", names(sc.used), names(sc.fell)), why = say("fuelWhyScopeMixed", names(sc.used), names(sc.fell), share, tostring(sc.need)) }
+    return { line = say("fuelScopeMixed", names(sc.used), names(sc.fell), share), why = say("fuelWhyScopeMixed", names(sc.used), names(sc.fell), share, tostring(sc.need)) }
 end
 
 -- What to say. `say(key, ...)` is the translation, `distance(tiles)` how a distance is written.

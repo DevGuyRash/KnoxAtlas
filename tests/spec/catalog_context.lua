@@ -672,6 +672,17 @@ test("the verdict follows the roads still ahead, not the one under the car: 100 
     end)
 end)
 
+test("the scope line claims road pricing only where roads carry the price", function()
+    local function scope(sc) return Fuel.scope({ from = "context", scope = sc }, say) end
+    local used, fell = { { class = "wide", drives = 3 } }, { { class = "narrow", drives = 1 } }
+    eq(scope({ used = used, fell = {}, baseShare = 0.996, need = 3 }).line, "fuelScopeAnyRoad()", "100% at the any-road rate: no road pricing is claimed")
+    eq(scope({ used = used, fell = fell, baseShare = 0.996, need = 3 }).line, "fuelScopeFew(roadClass_narrow())", "classes that fell back, the used ones next to nothing")
+    eq(scope({ used = used, fell = {}, baseShare = 0.994, need = 3 }).line, "fuelScopeRest(roadClass_wide(),99%)", "99% is still said as it is")
+    eq(scope({ used = used, fell = fell, baseShare = 0.4, need = 3 }).line, "fuelScopeMixed(roadClass_wide(),roadClass_narrow(),40%)", "the mixed line says the share too")
+    eq(words("fuelScopeMixed", "wide", "narrow", "40%"), "Priced by the roads ahead: drives on wide roads, 40% of it on any road (narrow)")
+    eq(words("fuelScopeAnyRoad"), "Priced at the rate of any road: next to none of the way is on a class with enough drives")
+end)
+
 test("the priced route is worked out again only when what it rests on changes: not on every frame the panel draws", function()
     driving(function()
         world() Travel.load({}) Travel.RoadFuel.reset()
