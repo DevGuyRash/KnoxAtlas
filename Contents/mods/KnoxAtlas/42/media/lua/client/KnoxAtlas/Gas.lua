@@ -14,31 +14,44 @@
 -- dry" (FuelStationGasInfinite) makes every pump known to have fuel.
 --
 -- Only what is left of the route counts: the line from where the player is on the leg being
--- followed (Route.remainingLine) to the end. A station is measured against that line, how far off
--- it (`off`) and how far along it (`ahead`); one behind the player is left out. With the range
--- the tank reaches (Fuel.assess `reach`), each station says whether it lies past the low end.
+-- followed (Route.lineStepper) to the end. Every station of the world that lies near it is measured
+-- against that line, how far off it (`off`) and how far along it (`ahead`); one behind the player is
+-- left out; the nearest along the route are kept (Gas.LIMIT), so stations behind or off to the side
+-- never take the places of those ahead.
 --
--- It is a job in steps: the distance of each station from the route (as Search does for `along`),
--- the survivors measured against the line left to go, then the nearest few looked at square by
--- square. A step is a count of units (one station measured, 8 segments, one square looked at) so
--- a step costs about the same wherever it lands. If the route changes while it works it starts
--- again; Gas.valid says whether a finished answer is still for the route as it is.
+-- It is a job in steps, each a count of units, a unit being about 300 Lua VM instructions (counted with
+-- debug.sethook: 16 points taken in about 2,400, 16 blocks' boxes about 350, a block of 32 segments
+-- measured about 1,800), so a step costs about the same wherever it lands and none grows with the
+-- length of the line (tests/spec/route_fuel_dusk.lua counts the busiest step at 800, 4,000 and 12,000 points):
+--   the line is taken in a few points at a time, with its length so far and a box for every block of
+--   32 segments;
+--   a station is measured by the distance to every block's box, then exactly in the nearest block and
+--   in each block whose box is nearer than the best found (as Route.along does), a block a step at most;
+--   the shortlist keeps the nearest few along the route as it goes;
+--   then the shortlist is looked at square by square.
+-- Nothing is measured while a leg is still being worked out (the line is a placeholder). If the route
+-- changes while it works it starts again; Gas.publish says whether a finished answer is still for the
+-- route as it is, and moves it on to where the player has got to and the tank as it is now.
 local Names = require "KnoxAtlas/Names"
 local World = require "KnoxAtlas/World"
 local Util = require "KnoxAtlas/Util"
 local Gas = {
     -- The game and the route, set by Game.lua: the square at x, y, z (nil when not loaded), whether
-    -- every pump has fuel, how far a point is from the whole route (and the work that took), the
-    -- line still to go as flat points, and a number that changes when the route does.
-    env = { square = function() return nil end, infinite = function() return false end, along = function() return nil end,
-        line = function() return {} end, version = function() return nil end },
+    -- every pump has fuel, the line still to go taken a table of points at a time, a text that changes
+    -- when the route or its legs do, how far along the leg being followed the player is, whether a leg
+    -- is still being worked out, and where the player is.
+    env = { square = function() return nil end, infinite = function() return false end,
+        lineStepper = function() return function() return nil end end, version = function() return nil end,
+        progress = function() return 0 end, busy = function() return false end, position = function() return 0, 0 end },
     PROP = "fuelAmount",
     SCAN = 6,       -- tiles round a station's building that are looked at for pumps
     REACH = 1500,   -- tiles from the route beyond which a station is not offered
     LIMIT = 8,      -- stations offered
-    REFINE = 12,    -- stations nearest the route (by the whole route) that are measured against the line left to go
     UNITS = 40,     -- units of work a step
-    COST = { station = 1, along = 1, alongWork = 16, segments = 8, square = 1 },
+    BLOCK = 32,     -- segments of the line to a block
+    CHUNK = 16,     -- points of the line taken in at a time
+    BOXES = 16,     -- blocks whose boxes are compared in a unit
+    COST = { station = 1, chunk = 8, measure = 6, square = 1 },
 }
 
 local function stationRooms()
@@ -69,169 +82,239 @@ function Gas.pumpsOn(square, found)
     end
 end
 
--- How far past the end of the tank's reach a station lies: nil when it is within it, "low" past the
--- low end of the range (it may not be reached), "range" past even the high end, "estimate" past the
--- one estimate there is when there is no range. `reach` = { lo, est, hi } tiles, or nil (not known).
-function Gas.past(ahead, reach)
+-- Whether a station is past what the tank reaches. `lower` is the least way to it there can be (the
+-- straight line from the vehicle, or the way along the route to the nearest point, whichever is
+-- more); `estimate` that way and then a straight line from the route to the station (the road from
+-- the route is not worked out). `reach` = { lo, est, hi } tiles, or nil (not known). "range": even the
+-- most the tank reaches falls short of the least way; "low": the estimate is past the least the tank
+-- reaches (it may not be reached); "estimate": the same where there is only one estimate and no range.
+function Gas.past(lower, estimate, reach)
     if not reach then return nil end
-    if reach.hi and ahead > reach.hi then return "range" end
+    if reach.hi and lower > reach.hi then return "range" end
     if reach.lo then
-        if ahead > reach.lo then return "low" end
+        if estimate > reach.lo then return "low" end
         return nil
     end
-    if reach.est and ahead > reach.est then return "estimate" end
+    if reach.est and (lower > reach.est or estimate > reach.est) then return "estimate" end
     return nil
 end
 
--- The job: Gas.job(known, reach) returns the step function and a table that fills in. `known(b)` says
--- whether the player knows the building (an undiscovered place is not offered). When the step
--- returns true, out.list is { { building, off (tiles from the route still to go), ahead (tiles
--- along it), past, loaded, squares, skipped, pumps = { {x, y, level} } } } nearest along the route
--- first, at most Gas.LIMIT, out.found how many of the nearest Gas.REFINE were within reach and ahead, out.within how many were within reach of the whole route, out.behind how many
--- lay behind, and out.version the route's number when the answer was begun.
-function Gas.job(known, reach)
-    local out = { list = {}, found = 0, within = 0, behind = 0, restarts = 0 }
+-- A station's flag against the tank as it is now and the vehicle where it is now.
+local function flag(s, reach)
+    local x, y = Gas.env.position()
+    local straight = Util.dist(x, y, s.building.cx, s.building.cy)
+    return Gas.past(math.max(s.ahead, straight), s.ahead + s.off, reach)
+end
+
+-- The job: Gas.job(known) returns the step function and a table that fills in. `known(b)` says whether
+-- the player knows the building (an undiscovered place is not offered). When the step returns true,
+-- out.list is { { building, off (tiles from the route still to go), ahead (tiles along it), loaded,
+-- squares, skipped, pumps = { {x, y, level} } } } nearest along the route first, at most Gas.LIMIT,
+-- out.found how many were within reach and ahead, out.behind how many lay behind, out.version the
+-- route's number and out.progress how far along the leg the player was when it was begun.
+function Gas.job(known)
+    local out = { list = {}, found = 0, behind = 0, restarts = 0 }
     local C = Gas.COST
-    local rooms, r, i, seen, near, phase, look, sx, sy, line, cum, k, c
+    local st
     local function begin()
-        out.list, out.found, out.within, out.behind, out.version = {}, 0, 0, 0, Gas.env.version()
-        rooms, r, i, seen, near, phase, look, sx, sy = stationRooms(), 1, 1, {}, {}, "measure", 0, nil, nil
-        line, cum, k, c = nil, nil, 1, 1
+        out.list, out.found, out.behind, out.version, out.progress = {}, 0, 0, Gas.env.version(), Gas.env.progress()
+        st = { phase = "line", feed = Gas.env.lineStepper(), pts = {}, cum = { 0 }, n = 0, nb = 0, bx1 = {}, by1 = {}, bx2 = {}, by2 = {},
+            rooms = stationRooms(), r = 1, i = 1, seen = {}, short = {}, look = 1 }
     end
     begin()
-    local function measure(units)
-        while units < Gas.UNITS do
-            local list = rooms[r] and World.byRoom[rooms[r]]
-            if not rooms[r] then
-                phase = "line"
-                return units
-            end
-            if not list or not list[i] then r, i = r + 1, 1
+
+    -- The line, a few points at a time, with the length so far and the box of each block of segments.
+    local function addPoint(x, y)
+        local n = st.n + 1
+        st.n = n
+        st.pts[n * 2 - 1], st.pts[n * 2] = x, y
+        if n == 1 then st.minx, st.maxx, st.miny, st.maxy = x, x, y, y
+        else
+            st.minx, st.maxx, st.miny, st.maxy = math.min(st.minx, x), math.max(st.maxx, x), math.min(st.miny, y), math.max(st.maxy, y)
+            local ax, ay = st.pts[n * 2 - 3], st.pts[n * 2 - 2]
+            st.cum[n] = st.cum[n - 1] + Util.dist(ax, ay, x, y)
+            local b = math.floor((n - 2) / Gas.BLOCK) + 1
+            if b > st.nb then
+                st.nb = b
+                st.bx1[b], st.by1[b], st.bx2[b], st.by2[b] = math.min(ax, x), math.min(ay, y), math.max(ax, x), math.max(ay, y)
             else
-                local index = list[i]
-                i = i + 1
-                if not seen[index] then
-                    seen[index] = true
-                    local b = World.buildings[index]
-                    units = units + C.station
-                    if b and (not known or known(b)) then
-                        local d, work = Gas.env.along(b.cx, b.cy)
-                        units = units + C.along + math.floor((work or 0) / C.alongWork)
-                        if d and d <= Gas.REACH then near[#near + 1] = { building = b, off = d, loaded = false, pumps = {}, squares = 0, skipped = 0 } end
+                st.bx1[b], st.by1[b] = math.min(st.bx1[b], x), math.min(st.by1[b], y)
+                st.bx2[b], st.by2[b] = math.max(st.bx2[b], x), math.max(st.by2[b], y)
+            end
+        end
+    end
+    local function takeLine(units)
+        while units < Gas.UNITS do
+            local chunk = st.feed(Gas.CHUNK)
+            if not chunk then st.phase = "stations" return units end
+            for k = 1, #chunk, 2 do addPoint(chunk[k], chunk[k + 1]) end
+            units = units + C.chunk
+        end
+        return units
+    end
+
+    -- A station against the line: the nearest point of it (`best`), how far along that is, and whether
+    -- the station lies behind the start of the line, on the side away from where it goes.
+    local function measure(c, blk)
+        local pts, first, last = st.pts, (blk - 1) * Gas.BLOCK + 1, math.min(blk * Gas.BLOCK, st.n - 1)
+        local px, py = c.b.cx, c.b.cy
+        for p = first, last do
+            local ax, ay, bx, by = pts[p * 2 - 1], pts[p * 2], pts[p * 2 + 1], pts[p * 2 + 2]
+            local d, _, _, t = Util.project(px, py, ax, ay, bx, by)
+            if not c.best or d < c.best then
+                c.best, c.aheadAt = d, st.cum[p] + t * (st.cum[p + 1] - st.cum[p])
+                c.drop = p == 1 and t == 0 and ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) < 0
+            end
+        end
+    end
+    local function boxDist(blk, px, py)
+        local dx = math.max(st.bx1[blk] - px, 0, px - st.bx2[blk])
+        local dy = math.max(st.by1[blk] - py, 0, py - st.by2[blk])
+        return math.sqrt(dx * dx + dy * dy)
+    end
+    -- A measured station goes into the shortlist, the nearest along the route first.
+    local function keep(c)
+        if not c.best or c.best > Gas.REACH then return end
+        if c.drop then out.behind = out.behind + 1 return end
+        out.found = out.found + 1
+        local entry = { building = c.b, off = c.best, ahead = c.aheadAt, loaded = false, pumps = {}, squares = 0, skipped = 0 }
+        local short = st.short
+        local at = #short + 1
+        while at > 1 and (short[at - 1].ahead > entry.ahead or (short[at - 1].ahead == entry.ahead and tostring(short[at - 1].building.id) > tostring(entry.building.id))) do at = at - 1 end
+        if at > Gas.LIMIT then return end
+        table.insert(short, at, entry)
+        if #short > Gas.LIMIT then short[#short] = nil end
+    end
+    local function advance(units)
+        local c = st.cur
+        local px, py = c.b.cx, c.b.cy
+        if c.phase == "a" then
+            local last = math.min(c.k + Gas.BOXES - 1, st.nb)
+            for blk = c.k, last do
+                local d = boxDist(blk, px, py)
+                c.dist[blk] = d
+                if not c.min or d < c.min then c.min, c.minb = d, blk end
+            end
+            units, c.k = units + 1, last + 1
+            if c.k > st.nb then c.phase = "b" end
+        elseif c.phase == "b" then
+            measure(c, c.minb)
+            units, c.phase, c.k = units + C.measure, "c", 1
+        else
+            local scanned = 0
+            while c.k <= st.nb and units < Gas.UNITS do
+                local blk = c.k
+                c.k = blk + 1
+                scanned = scanned + 1
+                if blk ~= c.minb and c.dist[blk] < c.best then
+                    measure(c, blk)
+                    units = units + C.measure
+                end
+                if scanned >= Gas.BOXES then units, scanned = units + 1, 0 end
+            end
+            if c.k > st.nb then keep(c) st.cur = nil end
+        end
+        return units
+    end
+    local function stations(units)
+        while units < Gas.UNITS do
+            if st.cur then units = advance(units)
+            else
+                local list = st.rooms[st.r] and World.byRoom[st.rooms[st.r]]
+                if not st.rooms[st.r] then
+                    out.list, st.phase, st.look = st.short, "look", 1
+                    return units
+                end
+                if not list or not list[st.i] then st.r, st.i = st.r + 1, 1
+                else
+                    local index = list[st.i]
+                    st.i = st.i + 1
+                    if not st.seen[index] then
+                        st.seen[index] = true
+                        local b = World.buildings[index]
+                        units = units + C.station
+                        -- Not near the line at all: left out at once, by the box of the whole line.
+                        if b and st.n > 0 and (not known or known(b)) and b.cx >= st.minx - Gas.REACH and b.cx <= st.maxx + Gas.REACH
+                            and b.cy >= st.miny - Gas.REACH and b.cy <= st.maxy + Gas.REACH then
+                            local c = { b = b, phase = "a", k = 1, dist = {} }
+                            if st.nb == 0 then
+                                -- A line of one point: how far it is from that.
+                                c.best, c.aheadAt, c.drop = Util.dist(b.cx, b.cy, st.pts[1], st.pts[2]), 0, false
+                                keep(c)
+                            else st.cur = c end
+                        end
                     end
                 end
             end
         end
         return units
     end
-    -- The line left to go and the length along it to each point.
-    local function prepare(units)
-        -- The nearest few by the whole route are the ones measured against what is left (Gas.REFINE).
-        table.sort(near, function(a, b)
-            if a.off ~= b.off then return a.off < b.off end
-            return tostring(a.building.id) < tostring(b.building.id)
-        end)
-        out.within = #near
-        for n = #near, Gas.REFINE + 1, -1 do near[n] = nil end
-        line = Gas.env.line() or {}
-        cum = { 0 }
-        for p = 2, #line / 2 do cum[p] = cum[p - 1] + Util.dist(line[p * 2 - 3], line[p * 2 - 2], line[p * 2 - 1], line[p * 2]) end
-        units = units + math.floor((#line / 2) / C.segments)
-        phase, c, k = "refine", 1, 1
-        for _, s in ipairs(near) do s.best = nil end
-        return units
-    end
-    -- Each survivor against the line: the nearest point of it, how far along that is, and whether
-    -- the station lies behind the start of it.
-    local function refine(units)
-        local points = #line / 2
-        while units < Gas.UNITS do
-            local s = near[c]
-            if not s then
-                local kept = {}
-                for _, n in ipairs(near) do
-                    if n.drop then out.behind = out.behind + 1
-                    elseif n.best and n.best <= Gas.REACH then
-                        n.off, n.ahead = n.best, n.aheadAt
-                        n.past = Gas.past(n.ahead, reach)
-                        kept[#kept + 1] = n
-                    end
-                end
-                table.sort(kept, function(a, b)
-                    if a.ahead ~= b.ahead then return a.ahead < b.ahead end
-                    return tostring(a.building.id) < tostring(b.building.id)
-                end)
-                out.found = #kept
-                for n = 1, math.min(#kept, Gas.LIMIT) do out.list[n] = kept[n] end
-                phase, look = "look", 1
-                return units
-            end
-            if points < 2 then
-                -- A route with no line left (a single point): nothing is ahead.
-                s.drop = false
-                c = c + 1
-            else
-                local px, py = s.building.cx, s.building.cy
-                local last = math.min(k + C.segments - 1, points - 1)
-                for p = k, last do
-                    local ax, ay, bx, by = line[p * 2 - 1], line[p * 2], line[p * 2 + 1], line[p * 2 + 2]
-                    local d, _, _, t = Util.project(px, py, ax, ay, bx, by)
-                    if not s.best or d < s.best then
-                        s.best, s.aheadAt = d, cum[p] + t * (cum[p + 1] - cum[p])
-                        -- Behind: nearest to the very start of the line, on the side away from where it goes.
-                        s.drop = p == 1 and t == 0 and ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) < 0
-                    end
-                end
-                units = units + 1
-                k = last + 1
-                if k >= points then k, c = 1, c + 1 end
-            end
-        end
-        return units
-    end
+
     local function scan(units)
         while units < Gas.UNITS do
-            local s = out.list[look]
-            if not s then phase = "done" return units end
+            local s = out.list[st.look]
+            if not s then st.phase = "done" return units end
             local b = s.building
-            if not sx then
+            if not st.sx then
                 -- A station whose middle is not on a loaded square is not looked at: its pumps are not known.
                 units = units + C.square
-                if Gas.env.square(math.floor(b.cx), math.floor(b.cy), 0) == nil then look = look + 1
-                else s.loaded, sx, sy = true, b.x - Gas.SCAN, b.y - Gas.SCAN end
+                if Gas.env.square(math.floor(b.cx), math.floor(b.cy), 0) == nil then st.look = st.look + 1
+                else s.loaded, st.sx, st.sy = true, b.x - Gas.SCAN, b.y - Gas.SCAN end
             else
-                local square = Gas.env.square(sx, sy, 0)
+                local square = Gas.env.square(st.sx, st.sy, 0)
                 units = units + C.square
                 s.squares = s.squares + 1
                 -- A square that is not there (outside what is loaded, or empty) is counted, not passed over.
                 if square then Gas.pumpsOn(square, s.pumps) else s.skipped = s.skipped + 1 end
-                sx = sx + 1
-                if sx >= b.x2 + Gas.SCAN then
-                    sx, sy = b.x - Gas.SCAN, sy + 1
-                    if sy >= b.y2 + Gas.SCAN then sx, sy, look = nil, nil, look + 1 end
+                st.sx = st.sx + 1
+                if st.sx >= b.x2 + Gas.SCAN then
+                    st.sx, st.sy = b.x - Gas.SCAN, st.sy + 1
+                    if st.sy >= b.y2 + Gas.SCAN then st.sx, st.sy, st.look = nil, nil, st.look + 1 end
                 end
             end
         end
         return units
     end
     local function step()
+        -- A leg still being worked out is a placeholder line: nothing is measured on it yet.
+        if Gas.env.busy() then out.working = true return false end
+        out.working = nil
         -- The route changed under it: what was measured is of the old one.
         if out.version ~= Gas.env.version() then
             out.restarts = out.restarts + 1
             begin()
         end
-        if phase == "measure" then measure(0)
-        elseif phase == "line" then prepare(0)
-        elseif phase == "refine" then refine(0)
-        elseif phase == "look" then scan(0) end
-        if phase == "look" and not out.list[look] then phase = "done" end
-        return phase == "done"
+        if st.phase == "line" then takeLine(0)
+        elseif st.phase == "stations" then stations(0)
+        elseif st.phase == "look" then scan(0) end
+        if st.phase == "look" and not out.list[st.look] then st.phase = "done" end
+        return st.phase == "done"
     end
     return step, out
 end
 
--- Whether a finished answer is still for the route as it is.
+-- Whether a finished answer is still for the route as it is (its legs worked out, none changed).
 function Gas.valid(out) return out.version == Gas.env.version() end
+
+-- A finished answer made current, to be shown: nil and why ("working": a leg is being worked out;
+-- "stale": the route changed since) when it cannot be, else true. The player has moved on since it was
+-- begun: each station's way ahead is less by what has been driven, and one now behind is dropped. Each
+-- one's flag against the tank is made again from the tank as it is now (`reach`, nil when not known).
+function Gas.publish(out, reach)
+    if Gas.env.busy() then return nil, "working" end
+    if not Gas.valid(out) then return nil, "stale" end
+    local moved = (Gas.env.progress() or 0) - (out.progress or 0)
+    if moved ~= 0 then
+        local kept = {}
+        for _, s in ipairs(out.list) do
+            s.ahead = s.ahead - moved
+            if s.ahead < 0 then out.behind = out.behind + 1 else kept[#kept + 1] = s end
+        end
+        out.list, out.progress = kept, out.progress + moved
+    end
+    for _, s in ipairs(out.list) do s.past = flag(s, reach) end
+    return true
+end
 
 -- What is known of a station's pumps, counted: { pumps = n, fuel = with fuel, empty, unknown }.
 -- Where the sandbox says pumps never run dry every pump seen has fuel.

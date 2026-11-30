@@ -140,7 +140,9 @@ function Vehicles.assess(player, tiles)
     local script = v:getScriptName()
     -- What it tows is part of the context.
     local towing = state.towing and state.trailer or false
-    local input = { tiles = tiles, tank = fuel, capacity = capacity, min = Travel.MIN, towing = state.towing or false, n = 0 }
+    local input = { tiles = tiles, tank = fuel, capacity = capacity, min = Travel.MIN, towing = state.towing or false, n = 0,
+        -- A leg still being worked out is a placeholder: the distance is not final.
+        working = Route.working() }
     local s, from = Travel.fuelFor(script, towing, state.load)
     if s and s.mean > 0 then
         input.n, input.mean, input.from = s.n, s.mean, from
@@ -152,7 +154,7 @@ function Vehicles.assess(player, tiles)
         input.n = own and own.n or 0
         -- From before the statistics were kept: one figure, no spread, and never for towing.
         local per = Vehicles.fuel[script]
-        if not state.towing and per and per > 0 then input.n, input.mean, input.from = 1, per, "legacy" end
+        if not state.towing and per and per > 0 then input.n, input.mean, input.from = nil, per, "legacy" end
     else
         input.n = s.n
     end

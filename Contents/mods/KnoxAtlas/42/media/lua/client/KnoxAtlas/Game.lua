@@ -1353,7 +1353,9 @@ Dusk.env = { read = function() return Game.daylight() end }
 Gas.env = {
     square = function(x, y, z) local cell = getCell() return cell and cell:getGridSquare(x, y, z) or nil end,
     infinite = function() return SandboxVars ~= nil and SandboxVars.FuelStationGasInfinite == true end,
-    along = Route.along, line = function() return Route.remainingLine() end, version = function() return Route.version end }
+    lineStepper = Route.lineStepper, progress = Route.progress, busy = Route.working, position = Game.position,
+    -- The route and its legs: a leg finished by Route.calculate bumps only legSerial.
+    version = function() return tostring(Route.version) .. ":" .. tostring(Route.legSerial or 0) end }
 
 Snap.extra.route = function() return Route.summary() end
 Snap.extra.trip = function()

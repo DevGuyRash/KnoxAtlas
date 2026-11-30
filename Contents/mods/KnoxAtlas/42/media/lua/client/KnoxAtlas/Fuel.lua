@@ -11,13 +11,14 @@
 -- With fewer drives there is one estimate and no range, so a tank that is not empty is never
 -- "may not reach": the estimate is shown as one, with how many drives it rests on, and a tank
 -- below it is "unsure". An empty tank with distance to go is short on any rate above nothing.
--- No learned rate is "unlearned", never a guess; no readable tank is "noTank".
+-- No learned rate is "unlearned", never a guess; no readable tank is "noTank". While a leg of the
+-- route is still being worked out the distance is a placeholder: "working", no verdict at all.
 local Fuel = {}
 
 -- The lowest the fuel per tile is taken at, as a share of the mean (Travel.range's floor).
 Fuel.FLOOR = 0.25
 
--- input = { tiles, tank, capacity, n, mean, sd, min, from, other, towing }
+-- input = { tiles, tank, capacity, n, mean, sd, min, from, other, towing, working }
 --   tiles     distance still to go, in tiles (nil or 0: nothing to say)
 --   tank      what the tank holds now (nil: cannot be read), capacity what it can hold (or nil)
 --   n, mean, sd   the learned rate (fuel per tile), how many drives it rests on, and its spread
@@ -25,12 +26,15 @@ Fuel.FLOOR = 0.25
 --   from      "context", "vehicle" or "legacy": where the rate was learned
 --   other     true when it was learned without the load the vehicle carries now
 --   towing    true when the vehicle tows something now
+--   working   true when a leg of the route is still being worked out
+--   (n is nil for a rate kept from an older version: how many drives it came from is not known)
 -- Returns { state, need = { lo, est, hi }, reach = { lo, est, hi } (tiles the tank goes at the
 -- high, mean and low rate), tank, capacity, tiles, n, min, from, other, towing, mean }.
 function Fuel.assess(input)
-    local a = { tank = input.tank, capacity = input.capacity, tiles = input.tiles, n = input.n or 0, min = input.min or 3,
+    local a = { tank = input.tank, capacity = input.capacity, tiles = input.tiles, n = input.n, min = input.min or 3,
         from = input.from, other = input.other, towing = input.towing, mean = input.mean }
     if not input.tiles or input.tiles <= 0 then a.state = "noRoute" return a end
+    if input.working then a.state = "working" return a end
     if input.tank == nil then a.state = "noTank" return a end
     if not input.mean or input.mean <= 0 then a.state = "unlearned" return a end
     local est = input.tiles * input.mean
@@ -79,11 +83,17 @@ function Fuel.lines(a, say, distance)
         why[#why + 1] = lines[1]
         return out
     end
+    if a.state == "working" then
+        out.title = say("fuelTitleWorking")
+        lines[1] = say("fuelWorking")
+        why[#why + 1] = lines[1]
+        return out
+    end
     local have = amount(a, a.tank, say)
     if a.state == "unlearned" then
         out.title = say("fuelTitleUnlearned")
-        if a.towing then lines[1] = say("fuelUnlearnedTow", tostring(a.n), tostring(a.min))
-        else lines[1] = say("fuelUnlearned", tostring(a.n), tostring(a.min)) end
+        if a.towing then lines[1] = say("fuelUnlearnedTow", tostring(a.n or 0), tostring(a.min))
+        else lines[1] = say("fuelUnlearned", tostring(a.n or 0), tostring(a.min)) end
         lines[2] = say("fuelRowTank", have)
         why[#why + 1] = lines[1]
         why[#why + 1] = say("fuelWhyLearn", tostring(a.min))
@@ -97,7 +107,8 @@ function Fuel.lines(a, say, distance)
     else out.title = say("fuelTitleEstimate") end
     lines[1] = say("fuelRow", needText, have)
     -- With no range (too few drives) the one estimate says how many drives it rests on.
-    if not n.lo then lines[#lines + 1] = say("fuelNoRange", tostring(a.n), tostring(a.min)) end
+    -- (A rate from an older version has no count of drives to say: the line about it says what it is.)
+    if not n.lo and a.from ~= "legacy" then lines[#lines + 1] = say("fuelNoRange", tostring(a.n or 0), tostring(a.min)) end
     if a.other then lines[#lines + 1] = say("fuelOtherLoad") end
     if a.from == "legacy" then lines[#lines + 1] = say("fuelLegacy") end
     if a.state == "short" then out.tone = "bad" elseif a.state == "unsure" then out.tone = "maybe" end
@@ -108,7 +119,7 @@ function Fuel.lines(a, say, distance)
     elseif a.state == "short" then why[#why + 1] = say("fuelWhyShort", amount(a, n.lo, say))
     elseif a.state == "unsure" and n.lo then why[#why + 1] = say("fuelWhyUnsure", amount(a, n.lo, say), amount(a, n.hi, say))
     elseif a.state == "fits" then why[#why + 1] = say("fuelWhyFits", amount(a, n.hi, say))
-    else why[#why + 1] = say("fuelWhyOneEstimate", tostring(a.n), tostring(a.min)) end
+    elseif a.from ~= "legacy" then why[#why + 1] = say("fuelWhyOneEstimate", tostring(a.n or 0), tostring(a.min)) end
     if a.other then why[#why + 1] = say("fuelWhyOther") end
     if a.from == "legacy" then why[#why + 1] = say("fuelWhyLegacy") end
     why[#why + 1] = say("fuelWhyRange")

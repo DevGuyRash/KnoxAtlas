@@ -634,34 +634,46 @@ end
 -- stations of the kind the game names for one, near the route still to go (not road already
 -- driven), nearest along it first, how far along each is against what the tank reaches, and what is
 -- known of their pumps (Gas); each can be added as a stop the way any place is. The answer is for
--- the route as it was when it began: if the route changed since, it is not shown.
-local function gasJob(ctx)
+-- the route as it was when it began: if the route changed since, it is not shown; it is moved on to
+-- where the player has got to and the tank as it is now when it is.
+local function currentReach()
     local player = Game.player()
     local a = player and Vehicles.assess(player, Vehicles.tilesToGo())
-    return Gas.job(Game.discovered(), a and a.reach or nil)
+    return a and a.reach or nil
+end
+local function gasJob(ctx) return Gas.job(Game.discovered()) end
+-- One line of an information row is as long as the menu allows: a sentence is broken to fit.
+local function infoRows(prefix, text, rows)
+    for _, piece in ipairs(Theme.wrap(text, 420)) do rows[#rows + 1] = { id = prefix .. tostring(#rows), info = true, label = piece } end
 end
 local function gasChildren(ctx, out)
     local rows, logged = {}, {}
-    if not Gas.valid(out) then
-        Log.info("vehicle", { what = "gas stations along the route", withheld = "the route changed while they were looked for", restarts = out.restarts })
-        return { { id = "stale", info = true, label = t("gasStale") } }
+    local ok, why = Gas.publish(out, currentReach())
+    if not ok then
+        Log.info("vehicle", { what = "gas stations along the route", withheld = why == "working" and "a leg of the route is still being worked out" or "the route changed while they were looked for", restarts = out.restarts })
+        if why == "working" then return { { id = why, info = true, label = t("gasWorking") } } end
+        return { { id = why, info = true, label = t("gasStale") } }
     end
     for i, station in ipairs(out.list) do
         local target = Targets.building(station.building)
         local count = Gas.count(station)
         logged[i] = { name = target.name, id = station.building.id, off = Util.round(station.off), ahead = Util.round(station.ahead), past = station.past, loaded = station.loaded, squares = station.squares,
             skipped = station.skipped, pumps = count.pumps, fuel = count.fuel, empty = count.empty, unknown = count.unknown }
-        local choices = { { id = "show", label = t("gasShow"), run = function() if Actions.centerOn then Actions.centerOn(target.x, target.y) end return "shown" end } }
+        -- The row says which, how far ahead and whether the tank reaches; how far off the route and what is
+        -- known of the pumps are information rows inside it.
+        local choices = {}
+        infoRows("off", t("gasOff", Game.distance(station.off)), choices)
+        infoRows("pumps", Gas.pumpsText(station, t), choices)
+        choices[#choices + 1] = { id = "show", label = t("gasShow"), run = function() if Actions.centerOn then Actions.centerOn(target.x, target.y) end return "shown" end }
         for _, where in ipairs({ "best", "next", "last" }) do
             choices[#choices + 1] = { id = "stop." .. where, label = t("gasAdd", t("stop_" .. where)), run = function() return addTo(target, where) end }
         end
-        rows[#rows + 1] = { id = "gas" .. tostring(i), icon = target.icon,
-            label = t("gasRow", target.name, Gas.aheadText(station, t, Game.distance), Game.distance(station.off), Gas.pumpsText(station, t)),
+        rows[#rows + 1] = { id = "gas" .. tostring(i), icon = target.icon, label = t("gasRow", target.name, Gas.aheadText(station, t, Game.distance)),
             children = function() return choices end }
     end
     if #rows == 0 then rows[1] = { id = "none", info = true, label = t("gasNone", Game.distance(Gas.REACH)) } end
-    rows[#rows + 1] = { id = "note", info = true, label = t("gasNote") }
-    Log.info("vehicle", { what = "gas stations along the route", within = out.within, found = out.found, listed = #out.list, behind = out.behind, restarts = out.restarts, reach = Gas.REACH, stations = logged,
+    infoRows("note", t("gasNote"), rows)
+    Log.info("vehicle", { what = "gas stations along the route", found = out.found, listed = #out.list, behind = out.behind, restarts = out.restarts, reach = Gas.REACH, stations = logged,
         why = "stations are buildings with a gas station room, measured against the route still to go and left out when behind; a pump's fuel is known only where its level is kept, never asked for" })
     return rows
 end
