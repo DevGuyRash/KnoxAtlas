@@ -15,8 +15,14 @@ local Vehicles = { fuel = {}, sample = nil,
     road = nil, roadAt = nil,
     -- The number of the drive: a new one begins when the car moves after the player left it or after it stood still for STOP
     -- seconds (`stood` is how long it has). A fuel sample is of the drive it ends in; a road class counts drives, not samples.
-    driveNo = 0, stood = nil }
-Vehicles.STOP = 20
+    driveNo = 0, stood = nil,
+    -- The priced route of the last call of assess and what it was made for, so that a call that finds the same asks nothing again.
+    priced = nil }
+-- A stop is a pause of two minutes of the clock at the normal game speed, which is about half an hour of game time on the default
+-- day of 90 minutes (a day is 24 game hours in 90 real minutes, so a real second is 16 game seconds). A refuel, a look through a
+-- building, a talk are that long; a red light, a queue or a stop to look at the map are not, and one trip with a few of those is
+-- one drive. (Time at other game speeds is not counted: nothing is learned there.)
+Vehicles.STOP = 120
 
 -- A fuel run begun: from what the tank holds now, with the distance driven on each class of road kept beside the whole.
 local function newRun(v, fuel, context)
@@ -105,7 +111,11 @@ function Vehicles.tick(player, now)
     if rate > 60 then Vehicles.run, Vehicles.road, Vehicles.roadAt = nil, nil, nil return end -- teleport
     if driving then
         if rate > 0.6 then
-            if (Vehicles.stood or Vehicles.STOP) >= Vehicles.STOP then Vehicles.driveNo = Vehicles.driveNo + 1 end
+            if (Vehicles.stood or Vehicles.STOP) >= Vehicles.STOP then
+                -- A new drive does not go on from the distance of the last: a run begun in it counts only what is driven in it.
+                Vehicles.driveNo = Vehicles.driveNo + 1
+                Vehicles.run = nil
+            end
             Vehicles.stood = 0
         else
             Vehicles.stood = (Vehicles.stood or 0) + dt
@@ -195,13 +205,30 @@ function Vehicles.tick(player, now)
         -- of it unknown, is of the vehicle context only.
         local class = Travel.dominantRoad(run.byRoad, run.d)
         local r, gone = nil, nil
-        if class then r, gone = Travel.RoadFuel.add(context, class, per, Vehicles.driveNo) end
+        if class then r, gone = Travel.RoadFuel.add(context, class, run.fuel - fuel, run.d, Vehicles.driveNo) end
         Log.info("vehicle", { what = "fuel learned", context = context, tiles = Util.round(run.d), used = run.fuel - fuel, perTile = per, samples = s and s.n, mean = s and s.mean,
-            road = class or "mixed or not known", roadSamples = r and r.n, roadDrives = r and r.drives, drive = Vehicles.driveNo })
+            road = class or "mixed or not known", roadDrives = r and r.n, drive = Vehicles.driveNo })
         if gone then Log.info("vehicle", { what = "road fuel statistics let go", key = gone, why = "the store holds " .. Travel.ROAD_CONTEXTS .. " and this is the least recently learned" }) end
         Vehicles.run = newRun(v, fuel, context)
         Route.paceDirty = true
     end
+end
+
+-- The rest of the route priced by its roads (Travel.priceRoute over Route.mix), or nil. Asked for every frame the panels draw, so it
+-- is worked out again only when what it rests on changed: the route (its version, its legs and whether they are weighed), the
+-- distance to go to within 5 tiles, the fuel statistics (Travel.version, bumped by every sample and load) and the context.
+function Vehicles.price(context, base, from, tiles)
+    local c = Vehicles.priced
+    local legs, done = Route.legs, not Route.working()
+    local at = math.floor((tiles or 0) / 5)
+    if c and c.version == Route.version and c.fuel == Travel.version and c.context == context and c.from == from and c.leg1 == legs[1]
+        and c.count == #legs and c.done == done and c.at == at then
+        return c.result
+    end
+    local result = nil
+    if done and tiles and tiles > 0 then result = Travel.priceRoute(context, base, Route.mix(Travel.roadClass, tiles)) end
+    Vehicles.priced = { version = Route.version, fuel = Travel.version, context = context, from = from, leg1 = legs[1], count = #legs, done = done, at = at, result = result }
+    return result
 end
 
 -- What the rest of the route needs in fuel against what the tank of the vehicle the player is in
@@ -225,8 +252,7 @@ function Vehicles.assess(player, tiles)
         -- The rest of the route priced by its own roads (TEL-05): each class of road at its own rate once it has enough separate
         -- drives, the context's rate for the rest; the weights are the distance still to go on each class. Where the route has
         -- not been worked out into legs there is no mix, and the context's rate stands.
-        local mix = Route.mix(function(street) return Travel.roadClass(Roads.speed(street)) end)
-        local priced = Travel.priceRoute(Travel.context(script, towing, state.load), s, mix)
+        local priced = Vehicles.price(Travel.context(script, towing, state.load), s, from, tiles)
         if priced then
             input.mean, input.sd, input.scope = priced.mean, priced.sd, priced
         end

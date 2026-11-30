@@ -69,11 +69,12 @@ end
 Fuel.amount = amount
 
 -- Which drives the rate of an estimate rests on, where the route ahead was priced by its roads (Travel.priceRoute: `a.scope` =
--- { used, fell, fellShare, need }): { line, why }. The classes of road that have enough separate drives are priced at their
--- own rate and the rest at the rate of any road (with what is on no road): the line says which, the sentence says the share and the
--- number of drives asked. Nil where there was no mix to price by, or the route has no stretch on a class (nothing is claimed of a
--- scope that was not tried: the rate is the context's on any road, as it was before the classes of road), and for a rate kept
--- from before the statistics were told apart by road.
+-- { used, fell, baseShare, need }): { line, why }. The classes of road that have enough separate drives are priced at their own
+-- rate; the rest of the route, the classes that have not and what is on no road found (straight legs, the gaps), at the rate of any
+-- road. The line says which classes are which and, when part of the route is at the any-road rate, how much; the sentence says the
+-- share and the number of drives asked. Nil where there was no mix to price by, or nothing of the route lies on a class (nothing is
+-- claimed of a scope that was not tried: the rate is the context's on any road), and for a rate kept from before the statistics
+-- were told apart by road.
 function Fuel.scope(a, say)
     local sc = a.scope
     if not sc or a.from == "legacy" or (#sc.used == 0 and #sc.fell == 0) then return nil end
@@ -82,9 +83,13 @@ function Fuel.scope(a, say)
         for i, e in ipairs(list) do out[i] = say("roadClass_" .. e.class) end
         return table.concat(out, ", ")
     end
-    local share = tostring(math.floor((sc.fellShare or 0) * 100 + 0.5)) .. "%"
+    local pct = math.floor((sc.baseShare or 0) * 100 + 0.5)
+    local share = tostring(pct) .. "%"
     if #sc.fell == 0 then
-        return { line = say("fuelScopeRoad", names(sc.used)), why = say("fuelWhyScopeRoad", names(sc.used), tostring(sc.need)) }
+        if pct <= 0 then
+            return { line = say("fuelScopeRoad", names(sc.used)), why = say("fuelWhyScopeRoad", names(sc.used), tostring(sc.need)) }
+        end
+        return { line = say("fuelScopeRest", names(sc.used), share), why = say("fuelWhyScopeRest", names(sc.used), tostring(sc.need), share) }
     elseif #sc.used == 0 then
         return { line = say("fuelScopeFew", names(sc.fell)), why = say("fuelWhyScopeFew", names(sc.fell), share, tostring(sc.need)) }
     end

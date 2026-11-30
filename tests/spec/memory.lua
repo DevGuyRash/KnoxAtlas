@@ -67,7 +67,7 @@ local BUDGET = {
     access = 570,      -- Access.MOST buildings with six ways each
     revisit = 680,     -- Revisit.MOST_GROUPS groups and the counted pairs
     definitions = 3000, -- fluids, traits, professions and skills: Defs.FLAT as tables and Defs.TEXT as text of each kind, every table searched once
-    roadfuel = 240,    -- Travel.ROAD_CONTEXTS fuel statistics, one per vehicle context and class of road
+    roadfuel = 350,    -- Travel.ROAD_CONTEXTS fuel statistics, one per vehicle context and class of road
 }
 local TOTAL = 0
 local measured = {}
@@ -321,7 +321,7 @@ end)
 test("the fuel statistics of each road class at their limit", function()
     Travel.RoadFuel.reset()
     local size = measure(function()
-        for i = 1, Travel.ROAD_CONTEXTS do Travel.RoadFuel.add("Base.Vehicle" .. i .. "|tow:Base.Trailer|heavy", ({ "wide", "main", "ordinary", "narrow" })[i % 4 + 1], 0.001 * i) end
+        for i = 1, Travel.ROAD_CONTEXTS do Travel.RoadFuel.add("Base.Vehicle" .. i .. "|tow:Base.Trailer|heavy", ({ "wide", "main", "ordinary", "narrow" })[i % 4 + 1], 0.001 * i, 1, 1) end
         return Travel.RoadFuel.stats
     end)
     eq(#Travel.RoadFuel.rows(), Travel.ROAD_CONTEXTS)

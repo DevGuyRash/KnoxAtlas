@@ -28,6 +28,7 @@ local Travel = require "KnoxAtlas/Travel"
 local Fuel = require "KnoxAtlas/Fuel"
 local Vehicles = require "KnoxAtlas/Vehicles"
 local Why = require "KnoxAtlas/Why"
+local Store = require "KnoxAtlas/Store"
 T.quietLog()
 local list = T.list
 
@@ -290,51 +291,79 @@ test("a sample is of a road class only when one class carries four fifths of the
     eq(Travel.dominantRoad({}, 250), nil) eq(Travel.dominantRoad({ wide = 10 }, 0), nil) eq(Travel.dominantRoad(nil, 250), nil)
 end)
 
--- A route as the router makes a leg: its points, the roads that span them, and the length along the line at each point as
--- Route.weigh keeps it.
+-- A route as the router makes a leg: its points, the roads that span them, the length along the line at each point and the tiles on
+-- each road speed, as Route.weigh keeps them (wide is speed 22, narrow 8: Roads.speed).
 local wideStreet, narrowStreet = { name = "Wide", width = 13 }, { name = "Narrow", width = 4 }
 local function leg(wide, narrow, extra)
-    local pts, cum, roads = { 0, 100, wide, 100, wide + narrow, 100 }, { 0, wide, wide + narrow }, {}
-    if wide > 0 then roads[#roads + 1] = { street = wideStreet, from = 1, to = 2 } end
-    if narrow > 0 then roads[#roads + 1] = { street = narrowStreet, from = 2, to = 3 } end
+    local pts, cum, roads, sp = { 0, 100, wide, 100, wide + narrow, 100 }, { 0, wide, wide + narrow }, {}, {}
+    if wide > 0 then roads[#roads + 1] = { street = wideStreet, from = 1, to = 2 } sp[22] = wide end
+    if narrow > 0 then roads[#roads + 1] = { street = narrowStreet, from = 2, to = 3 } sp[8] = narrow end
     local l = { pts = pts, roads = roads, length = wide + narrow, startGap = 0, endGap = 0 }
-    l.timed = { pts = pts, roads = roads, cum = cum, done = true }
+    l.timed = { pts = pts, roads = roads, cum = cum, sp = sp, done = true }
     for k, v in pairs(extra or {}) do l[k] = v end
     return l
 end
-local function classOf(street) return Travel.roadClass(Roads.speed(street)) end
+local function sum(by) local n = 0 for _, v in pairs(by) do n = n + v end return n end
 
-test("what is left of a route is counted by the class of road it is on, from the legs as they were weighed, less what is driven", function()
+test("Route.weigh adds up the tiles of a leg on each road speed in the steps that walk it", function()
+    local pts = { 0, 0, 10, 0, 30, 0, 60, 0 }
+    local l = { pts = pts, roads = { { street = wideStreet, from = 1, to = 3 }, { street = narrowStreet, from = 3, to = 4 } }, length = 60, startGap = 0, endGap = 0 }
+    while not Route.weigh(l, 1) do end
+    eq(l.timed.sp[22], 30, "the two segments of the wide road: 10 and 20") eq(l.timed.sp[8], 30) eq(l.timed.sp[12], nil)
+end)
+
+test("what is left of a route is counted by the class of road it is on, and always comes to the distance it is applied to", function()
     Route.clear()
     Route.legs = { leg(100, 900) }
-    local mix = Route.mix(classOf)
+    local mix = Route.mix(Travel.roadClass, 1000)
     eq(mix.total, 1000) eq(mix.by.wide, 100) eq(mix.by.narrow, 900)
     -- Driven 50 tiles of the leg being followed (Route.progress: its `at` while the plan is active): 50 wide and 900 narrow are left.
     local plan = Route.plan
     Route.plan = { active = true }
     Route.legs[1].at = 50
-    mix = Route.mix(classOf)
+    mix = Route.mix(Travel.roadClass, 950)
     eq(mix.total, 950) eq(mix.by.wide, 50) eq(mix.by.narrow, 900)
     Route.legs[1].at = 550
-    mix = Route.mix(classOf)
+    mix = Route.mix(Travel.roadClass, 450)
     eq(mix.total, 450) eq(mix.by.wide, nil, "all of the wide road is behind") eq(mix.by.narrow, 450)
     Route.plan = plan
-    -- A straight line (a direct leg) and the gaps are in the total and in no class; a leg not weighed yet gives no mix at all.
+    -- A straight line (a direct leg) and the gaps are in the total and in no class: 1000 + 200 + 100 on a road and 15 of gaps.
     Route.legs = { leg(100, 900), { pts = { 0, 0, 200, 0 }, roads = {}, direct = true, length = 200, startGap = 0, endGap = 0 }, leg(0, 100, { startGap = 10, endGap = 5 }) }
-    mix = Route.mix(classOf)
-    eq(mix.total, 1000 + 200 + 100 + 15) eq(mix.by.wide, 100) eq(mix.by.narrow, 1000)
+    mix = Route.mix(Travel.roadClass, 1315)
+    eq(mix.total, 1315) eq(mix.by.wide, 100) eq(mix.by.narrow, 1000) eq(sum(mix.by) <= mix.total, true)
+    -- Whatever the distance applied is, the classes never come to more than it: past it they are scaled down (550 of 1100 on a road).
+    mix = Route.mix(Travel.roadClass, 550)
+    eq(mix.total, 550) near(mix.by.wide, 50, 1e-9) near(mix.by.narrow, 500, 1e-9) near(sum(mix.by), 550, 1e-9)
     Route.legs[3].timed.done = false
-    eq(Route.mix(classOf), nil, "a leg still being weighed: not known")
+    eq(Route.mix(Travel.roadClass, 1315), nil, "a leg still being weighed: not known")
+    Route.clear()
+end)
+
+test("a connector already driven: the mix is made for the distance navigation counts, not the leg's own gaps", function()
+    -- The first leg is a connector of 1000 tiles to its stop with no road; the car is 100 from it (Trip's remaining shrinks to the
+    -- distance to the stop once the road's end is reached, while the leg's progress stops). Another leg: a connector of 1000 and
+    -- 1000 tiles of a narrow road. 100 + 1000 + 1000 = 2100 are left; 1000 are on a narrow road, 1100 on none.
+    Route.clear()
+    Route.legs = { leg(0, 0, { endGap = 1000 }), leg(0, 1000, { startGap = 1000 }) }
+    local mix = Route.mix(Travel.roadClass, 2100)
+    eq(mix.total, 2100) eq(mix.by.narrow, 1000) eq(sum(mix.by), 1000)
+    -- Narrow roads at 0.01 a tile with three drives, any road 0.001: 1100 * 0.001 + 1000 * 0.01 = 11.1, not the 8.4 of weighing the
+    -- connector's full 2000 against the 2100 (900 * 0.001 + 1000 * 0.01 would be 10.9; the old mix made 0.476 of 2100 narrow: 8.4).
+    Travel.load({}) Travel.RoadFuel.reset()
+    local base = { n = 6, mean = 0.001, m2 = 5e-6 }
+    for i = 1, 3 do Travel.RoadFuel.add("Car", "narrow", 0.01 + (i - 2) * 0.001, 1, i) end
+    local p = Travel.priceRoute("Car", base, mix)
+    near(p.mean * mix.total, 11.1, 1e-9) near(p.baseShare, 1100 / 2100, 1e-12)
     Route.clear()
 end)
 
 -- A context with six drives on any road at 0.004 a tile, spread 0.001 (sum of squares 5 * 0.001^2); a class is added with drives of
--- three values mean +- d, whose spread is d.
+-- three values mean +- d, whose spread is d: a drive is one sample of one tile here.
 local function seed(drivesOf)
     Travel.load({}) Travel.RoadFuel.reset()
     Travel.fuel["Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
     for class, v in pairs(drivesOf or {}) do
-        for i = 1, v.drives do Travel.RoadFuel.add("Car", class, v.mean + (i - 2) * v.d, i) end
+        for i = 1, v.drives do Travel.RoadFuel.add("Car", class, v.mean + (i - 2) * v.d, 1, i) end
     end
 end
 
@@ -344,16 +373,17 @@ test("the rest of the route is priced by its own roads: each class at its own ra
     -- shares: (100 * 0.0001 + 900 * 0.001) / 1000 = 0.00091.
     seed({ wide = { drives = 3, mean = 0.001, d = 0.0001 }, narrow = { drives = 3, mean = 0.01, d = 0.001 } })
     local p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100, narrow = 900 }, total = 1000 })
-    near(p.mean, 0.0091, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 2) eq(#p.fell, 0) eq(p.need, 3)
+    near(p.mean, 0.0091, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 2) eq(#p.fell, 0) eq(p.need, 3) near(p.baseShare, 0, 1e-12)
     eq(p.used[1].class, "wide") eq(p.used[2].class, "narrow") eq(p.used[1].drives, 3)
     -- A class with too few separate drives is priced at the context's 0.004: narrow with two drives: (100 * 0.001 + 900 * 0.004) / 1000 = 0.0037;
     -- its spread is the context's 0.001 for those 900: (100 * 0.0001 + 900 * 0.001) / 1000 again.
     seed({ wide = { drives = 3, mean = 0.001, d = 0.0001 }, narrow = { drives = 2, mean = 0.01, d = 0.001 } })
     p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100, narrow = 900 }, total = 1000 })
-    near(p.mean, 0.0037, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 1) eq(p.fell[1].class, "narrow") eq(p.fell[1].drives, 2) near(p.fellShare, 0.9, 1e-12)
-    -- Stretches on no road found are the context's rate too: 100 wide of 1000, the other 900 on none: 0.0001 + 0.0036 = 0.0037.
+    near(p.mean, 0.0037, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 1) eq(p.fell[1].class, "narrow") eq(p.fell[1].drives, 2) near(p.baseShare, 0.9, 1e-12)
+    -- Stretches on no road found are the context's rate too: 100 wide of 1000, the other 900 on none: 0.0001 + 0.0036 = 0.0037. The share
+    -- priced at that rate is 0.9, though no class fell back.
     p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100 }, total = 1000 })
-    near(p.mean, 0.0037, 1e-12) eq(#p.fell, 0)
+    near(p.mean, 0.0037, 1e-12) eq(#p.fell, 0) near(p.baseShare, 0.9, 1e-12, "the rest is at the any-road rate and is said")
     -- No mix, no weighing: nothing to say, the context's rate stands.
     eq(Travel.priceRoute("Car", Travel.fuel["Car"], nil), nil) eq(Travel.priceRoute("Car", Travel.fuel["Car"], { by = {}, total = 0 }), nil)
     -- A context with too few drives for a spread gives none where it stands in; a class used alone keeps its own.
@@ -364,19 +394,30 @@ test("the rest of the route is priced by its own roads: each class at its own ra
     near(p.mean, 0.001, 1e-12) near(p.sd, 0.0001, 1e-12)
 end)
 
-test("a class counts separate drives, not samples: three samples of one drive are one drive", function()
-    Travel.RoadFuel.reset()
+test("the statistic of a class is made of drives: the samples of one drive are one value, so a long drive does not outweigh two short ones", function()
     local R = Travel.RoadFuel
-    for _ = 1, 3 do R.add("Car", "wide", 0.001, 4) end
-    eq(R.get("Car", "wide").n, 3) eq(R.get("Car", "wide").drives, 1, "the same drive")
-    R.add("Car", "wide", 0.001, 5) eq(R.get("Car", "wide").drives, 2) eq(R.get("Car", "wide").n, 4)
-    R.add("Car", "main", 0.001, nil) R.add("Car", "main", 0.001, nil) eq(R.get("Car", "main").drives, 2, "a sample of no known drive is a drive of its own")
-    -- One long drive: three samples and no class used; the context's rate stands.
+    R.reset()
+    -- Drive 1: 48 samples of 0.25 units over 250 tiles (0.001 a tile); drives 2 and 3: one sample each of 2.5 units over 250 (0.01).
+    for _ = 1, 48 do R.add("Car", "wide", 0.25, 250, 1) end
+    local v = R.get("Car", "wide")
+    eq(v.n, 1, "48 samples of one drive are one value") near(v.mean, 0.001, 1e-12)
+    R.add("Car", "wide", 2.5, 250, 2) R.add("Car", "wide", 2.5, 250, 3)
+    v = R.get("Car", "wide")
+    -- The drive values 0.001, 0.01, 0.01: mean 0.007, deviations -0.006, 0.003, 0.003, squares 54e-6, over n - 1 = 2: 27e-6.
+    eq(v.n, 3) near(v.mean, 0.007, 1e-12) near(Travel.sd(v), math.sqrt(27e-6), 1e-9, "per sample: mean 0.00136, spread 0.00178")
+    -- The drive is its fuel over its tiles, not the mean of its samples: 1 unit over 100 tiles and 4 over 100 in one drive is 0.025.
+    R.reset()
+    R.add("Car", "main", 1, 100, 7) R.add("Car", "main", 4, 100, 7)
+    near(R.get("Car", "main").mean, 5 / 200, 1e-12) eq(R.get("Car", "main").n, 1)
+    -- A sample of no known drive is a drive of its own.
+    R.add("Car", "main", 1, 100, nil) R.add("Car", "main", 1, 100, nil)
+    eq(R.get("Car", "main").n, 3)
+    -- One long drive: three samples, one drive, so no class is used; the context's rate stands.
     Travel.load({}) R.reset()
     Travel.fuel["Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
-    for _, per in ipairs({ 0.0001, 0.0001, 0.0001 }) do R.add("Car", "wide", per, 9) end
+    for _ = 1, 3 do R.add("Car", "wide", 0.025, 250, 9) end
     local p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 1000 }, total = 1000 })
-    near(p.mean, 0.004, 1e-12, "a class with 3 samples of one drive, all alike, is not used") eq(#p.used, 0) eq(p.fell[1].drives, 1)
+    near(p.mean, 0.004, 1e-12, "a class of one drive is not used") eq(#p.used, 0) eq(p.fell[1].drives, 1)
 end)
 
 -- A car on two roads (Roads.build as the router tests do), one after the other along y = 100: Wide Rd (width 13) up to x = 1500
@@ -424,7 +465,7 @@ local function driving(fn)
     getTimestampMs = function() clock = clock + 20000 return clock end
     local ok, why = pcall(fn)
     getGameSpeed, getTimestampMs = was.speed, was.ts
-    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road, Vehicles.roadAt, Vehicles.capped, Vehicles.stood, Vehicles.driveNo = nil, nil, nil, nil, nil, nil, nil, 0
+    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road, Vehicles.roadAt, Vehicles.capped, Vehicles.stood, Vehicles.driveNo, Vehicles.priced = nil, nil, nil, nil, nil, nil, nil, 0, nil
     if not ok then error(why, 0) end
 end
 
@@ -438,7 +479,7 @@ test("fuel is learned in the class of road it was driven on, besides its context
         eq(Vehicles.road, "wide", "the road under the car, as the look of this tick found it")
         eq(Travel.fuel["Base.Car"].n, 1) near(Travel.fuel["Base.Car"].mean, 0.1 / 22, 1e-9)
         local r = Travel.RoadFuel.get("Base.Car", "wide")
-        eq(r ~= nil and r.n, 1, "and on wide roads") near(r.mean, 0.1 / 22, 1e-9) eq(r.drives, 1)
+        eq(r ~= nil and r.n, 1, "and on wide roads, as one drive") near(r.mean, 0.1 / 22, 1e-9)
         -- Half on Wide Rd and half on Narrow St: from x = 1314 the twelve steps counted end at 1380 to 1490 (six on Wide Rd) and
         -- 1512 to 1622 (six on Narrow St): 132 tiles each, neither four fifths of 264: the context learns it, no class does.
         c = car()
@@ -456,7 +497,7 @@ test("fuel is learned in the class of road it was driven on, besides its context
         -- What an older version reads, the file of the contexts, holds no class of road: it only sees contexts.
         for _, row in ipairs(Travel.rows()) do eq(string.find(row.key or "", "|road:", 1, true), nil, "no road row in travel.txt") end
         local rows = Travel.RoadFuel.rows()
-        eq(#rows, 1) eq(rows[1].key, "Base.Car|road:wide") eq(rows[1].t, "fuel") eq(rows[1].drives, 1)
+        eq(#rows, 1) eq(rows[1].key, "Base.Car|road:wide") eq(rows[1].t, "fuel") eq(rows[1].n, 1)
     end)
 end)
 
@@ -465,8 +506,8 @@ test("movement too slow to be looked at is not credited to any class: 300 tiles 
         world() Travel.load({}) Travel.RoadFuel.reset()
         local c = car()
         c.fuel, c.capacity = 100, 100
-        -- 0.5 a second is under the 0.6 the road pace and the road look start at. 600 seconds is 300 tiles; 0.0002 a second is 0.12 units;
-        -- the context learns 0.12 / 300 = 0.0004 a tile at the 500th second (250 tiles, 0.1 units), the class nothing.
+        -- 0.5 a second is under the 0.6 the road pace and the road look start at. 0.0002 units a second: the context learns
+        -- 0.0002 / 0.5 = 0.0004 a tile at the 500th second (250 tiles, 0.1 units), the class nothing.
         drive(c, 520, 100, 0.0002, 0.5)
         eq(Vehicles.road, nil, "no look was made")
         eq(Travel.fuel["Base.Car"].n, 1) near(Travel.fuel["Base.Car"].mean, 0.0002 / 0.5, 1e-9)
@@ -497,26 +538,51 @@ test("what is known of the road is cleared when the watching breaks: another gam
     end)
 end)
 
-test("a drive ends when the car stands still for a while or the player leaves it: drives are counted, not samples", function()
+test("a drive ends when the player leaves the car or it stands still for two minutes: a short stop is not a new drive", function()
     driving(function()
         world() Travel.load({}) Travel.RoadFuel.reset()
         local c = car()
-        -- One drive of 14 + 12 + 12 seconds gives three samples (the first run needs 14, each next one 12) of one drive.
         c.fuel, c.capacity = 100, 100
-        drive(c, 14, 100, 0.10) drive(c, 12, 100, 0.12) drive(c, 12, 100, 0.14)
-        eq(Travel.fuel["Base.Car"].n, 3) eq(Travel.RoadFuel.get("Base.Car", "wide").n, 3) eq(Travel.RoadFuel.get("Base.Car", "wide").drives, 1, "three samples, one drive")
+        eq(Vehicles.STOP, 120)
+        drive(c, 14, 100, 0.10)
         eq(Vehicles.driveNo, 1)
-        -- Standing 19 seconds is a pause, 20 a stop: the next movement is another drive.
-        stand(c, 19) drive(c, 1, 100, 0)
-        eq(Vehicles.driveNo, 1, "19 seconds still")
-        stand(c, 20) drive(c, 1, 100, 0)
-        eq(Vehicles.driveNo, 2, "20 seconds of standing is a stop")
+        -- Standing 119 seconds (a red light, a queue, a look at the map) is a pause: the next movement is the same drive.
+        stand(c, 119) drive(c, 1, 100, 0)
+        eq(Vehicles.driveNo, 1, "119 seconds still")
+        -- 120 seconds is a stop.
+        stand(c, 120) drive(c, 1, 100, 0)
+        eq(Vehicles.driveNo, 2, "120 seconds of standing is a stop")
+        -- Two short stops in one trip are one drive: 60 seconds twice.
+        stand(c, 60) drive(c, 1, 100, 0) stand(c, 60) drive(c, 1, 100, 0)
+        eq(Vehicles.driveNo, 2, "two stops of a minute are no new drive")
         -- Leaving the car: the player is no longer the driver.
         local out = { getVehicle = function() return nil end, getX = function() return c.x end, getY = function() return c.y end }
-        Vehicles.tick(out, c.now + 1000)
         c.now = c.now + 1000
+        Vehicles.tick(out, c.now)
         drive(c, 2, 100, 0)
         eq(Vehicles.driveNo, 3, "after leaving the car")
+    end)
+end)
+
+test("a run does not go on from one drive into the next: the distance of the last is not carried", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        local c = car()
+        c.fuel, c.capacity = 100, 100
+        -- Drive A: 14 seconds learn one sample (264 tiles), 11 more seconds are 242 tiles of a run not yet 250.
+        drive(c, 14, 100, 0.10)
+        eq(Travel.fuel["Base.Car"].n, 1)
+        drive(c, 11, 100, 0.10)
+        -- A stop of two minutes, then drive B: carried, the 242 tiles would complete a sample two seconds into it.
+        stand(c, 120)
+        drive(c, 3, 100, 0.12)
+        eq(Travel.fuel["Base.Car"].n, 1, "no sample after 2 seconds of the new drive: the 242 tiles were not carried")
+        eq(Travel.RoadFuel.get("Base.Car", "wide").n, 1)
+        -- Twelve seconds in it (264 tiles; the first tick only starts the run): its own sample, 0.12 / 22 a tile, of drive 2.
+        drive(c, 11, 100, 0.12)
+        eq(Travel.fuel["Base.Car"].n, 2)
+        local v = Travel.RoadFuel.get("Base.Car", "wide")
+        eq(v.n, 2) near(v.mean, (0.1 / 22 + 0.12 / 22) / 2, 1e-9)
     end)
 end)
 
@@ -534,8 +600,9 @@ test("the cold start: one long drive of three samples does not make a class; the
         local c = car()
         c.fuel, c.capacity = 100, 100
         drive(c, 14, 100, 0.10) drive(c, 12, 100, 0.12) drive(c, 12, 100, 0.14)
+        eq(Travel.fuel["Base.Car"].n, 8, "three samples in the context")
         local wide = Travel.RoadFuel.get("Base.Car", "wide")
-        eq(wide.n, 3) eq(wide.drives, 1)
+        eq(wide.n, 1, "and one drive in the class")
         local context = Travel.fuel["Base.Car"]
         near(context.mean, (5 * 0.01 + 3 * 0.12 / 22) / 8, 1e-9, "(0.05 + 0.0163636) / 8")
         local a = Vehicles.assess(c.driver, 1000)
@@ -543,14 +610,16 @@ test("the cold start: one long drive of three samples does not make a class; the
         eq(a.scope.used[1], nil) eq(a.scope.fell[1].class, "wide") eq(a.scope.fell[1].drives, 1)
         eq(lines(a).lines[#lines(a).lines], "fuelScopeFew(roadClass_wide())")
         eq(words("fuelScopeFew", words("roadClass_wide")), "Too few separate drives on wide roads: any road used")
-        -- The same three samples in three drives (a stop between them): the class is used.
+        -- The same three samples in three drives (a stop of two minutes between them): the class is used. Each later drive's run begins
+        -- on its first moving second, so it takes 13 seconds.
         Travel.load({}) Travel.RoadFuel.reset()
         Travel.fuel["Base.Car"] = { n = 5, mean = 0.01, m2 = 0 }
         place(c, 0, 100)
         c.fuel = 100
-        drive(c, 14, 100, 0.10) stand(c, 21) drive(c, 12, 100, 0.12) stand(c, 21) drive(c, 12, 100, 0.14)
+        Vehicles.driveNo, Vehicles.stood = 0, nil
+        drive(c, 14, 100, 0.10) stand(c, 121) drive(c, 13, 100, 0.12) stand(c, 121) drive(c, 13, 100, 0.14)
         wide = Travel.RoadFuel.get("Base.Car", "wide")
-        eq(wide.n, 3) eq(wide.drives, 3)
+        eq(wide.n, 3, "three drives")
         a = Vehicles.assess(c.driver, 1000)
         near(a.need.est, 1000 * 0.12 / 22, 1e-6, "three drives: the wide road's own rate") near(a.need.lo, 1000 * 0.10 / 22, 1e-6, "one spread under") near(a.need.hi, 1000 * 0.14 / 22, 1e-6)
         local l = lines(a)
@@ -561,15 +630,16 @@ test("the cold start: one long drive of three samples does not make a class; the
     end)
 end)
 
+local function threeDrivesOn(class, mean, d)
+    for i = 1, 3 do Travel.RoadFuel.add("Base.Car", class, mean + (i - 2) * d, 1, i) end
+end
+
 test("the verdict follows the roads still ahead, not the one under the car: 100 wide tiles and 900 narrow need 9.1 on a tank of 5", function()
     driving(function()
         world() Travel.load({}) Travel.RoadFuel.reset()
         -- Three drives each on wide roads at 0.001 a tile (spread 0.0001) and narrow at 0.01 (0.001), in a context of 0.004 (0.001).
         Travel.fuel["Base.Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
-        for i = 1, 3 do
-            Travel.RoadFuel.add("Base.Car", "wide", 0.001 + (i - 2) * 0.0001, i)
-            Travel.RoadFuel.add("Base.Car", "narrow", 0.01 + (i - 2) * 0.001, i)
-        end
+        threeDrivesOn("wide", 0.001, 0.0001) threeDrivesOn("narrow", 0.01, 0.001)
         Route.clear() Route.legs = { leg(100, 900) }
         local c = car()
         c.fuel, c.capacity = 5, 20
@@ -588,9 +658,51 @@ test("the verdict follows the roads still ahead, not the one under the car: 100 
         eq(b.state, "short") near(b.need.est, a.need.est, 1e-12) near(b.need.lo, a.need.lo, 1e-9)
         -- The panels' stamp is the vehicle and the tank, not the road: 5 of 20 is 25 per cent.
         eq(Vehicles.stamp(c.driver), "7:25")
-        -- The row says the classes: both are used.
         local l = lines(a)
         eq(l.lines[#l.lines], "fuelScopeRoad(roadClass_wide(), roadClass_narrow())")
+        -- Part of the route on no road: 2000 tiles to go with 1000 of them on the legs' roads (100 wide, 900 narrow): the other 1000 are at the any-road
+        -- rate 0.004, and the row says so with the share: 1000 / 2000 = 50%.
+        a = Vehicles.assess(c.driver, 2000)
+        near(a.need.est, 100 * 0.001 + 900 * 0.01 + 1000 * 0.004, 1e-9)
+        l = lines(a)
+        eq(l.lines[#l.lines], "fuelScopeRest(roadClass_wide(), roadClass_narrow(),50%)")
+        eq(words("fuelScopeRest", "wide, narrow", "50%"), "Priced by the roads ahead: drives on wide, narrow roads, 50% of it on any road")
+        Travel.fuel["Base.Car"] = nil
+        Route.clear()
+    end)
+end)
+
+test("the priced route is worked out again only when what it rests on changes: not on every frame the panel draws", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        Travel.fuel["Base.Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
+        threeDrivesOn("wide", 0.001, 0.0001)
+        Route.clear() Route.legs = { leg(1000, 0) }
+        local c = car()
+        local mixes, priced = 0, 0
+        local mix, price = Route.mix, Travel.priceRoute
+        Route.mix = function(...) mixes = mixes + 1 return mix(...) end
+        Travel.priceRoute = function(...) priced = priced + 1 return price(...) end
+        local ok, why = pcall(function()
+            for _ = 1, 50 do Vehicles.assess(c.driver, 1000) end
+            eq(mixes, 1, "fifty frames, one mix") eq(priced, 1)
+            for _ = 1, 10 do Vehicles.assess(c.driver, 1003) end
+            eq(mixes, 1, "within 5 tiles")
+            Vehicles.assess(c.driver, 990)
+            eq(mixes, 2, "ten tiles driven")
+            Travel.addFuel("Base.Car", 0.004)
+            Vehicles.assess(c.driver, 990)
+            eq(mixes, 3, "a sample learned")
+            Route.version = Route.version + 1
+            Vehicles.assess(c.driver, 990)
+            eq(mixes, 4, "the route changed")
+            Route.legs[1].timed.done = false
+            Route.legs[1].waiting = true
+            Vehicles.assess(c.driver, 990)
+            eq(mixes, 4, "a leg still being worked out: no mix is asked for")
+        end)
+        Route.mix, Travel.priceRoute = mix, price
+        if not ok then error(why, 0) end
         Travel.fuel["Base.Car"] = nil
         Route.clear()
     end)
@@ -623,31 +735,32 @@ end)
 test("the road classes' fuel is saved in a file of its own, rows that are only ever read as road rows, within a limit that lets the oldest go", function()
     Travel.load({}) Travel.RoadFuel.reset()
     local RoadFuel = Travel.RoadFuel
-    for i, per in ipairs({ 0.004, 0.005, 0.006 }) do RoadFuel.add("Car|tow:Trailer|heavy", "main", per, i) end
+    -- Three drives, 4, 5 and 6 units over 1000 tiles: 0.004, 0.005, 0.006.
+    for i, fuel in ipairs({ 4, 5, 6 }) do RoadFuel.add("Car|tow:Trailer|heavy", "main", fuel, 1000, i) end
     eq(RoadFuel.dirty, true)
     local rows = RoadFuel.rows()
-    eq(#rows, 1) eq(rows[1].key, "Car|tow:Trailer|heavy|road:main") eq(rows[1].n, 3) eq(rows[1].drives, 3) near(rows[1].mean, 0.005, 1e-12) near(rows[1].m2, 0.000002, 1e-12, "sum of squares: 1e-6 + 1e-6")
+    eq(#rows, 1) eq(rows[1].key, "Car|tow:Trailer|heavy|road:main") eq(rows[1].n, 3, "drives") near(rows[1].mean, 0.005, 1e-12) near(rows[1].m2, 0.000002, 1e-12, "sum of squares: 1e-6 + 1e-6")
     RoadFuel.load(rows)
-    eq(RoadFuel.dirty, false) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").n, 3) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").drives, 3)
-    -- A row with no drives (from a version that did not count them) is 0 drives: it is not used until it has some.
-    RoadFuel.load({ { t = "fuel", key = "Car|road:wide", n = 3, mean = 0.001, m2 = 0 } })
-    eq(RoadFuel.get("Car", "wide").drives, 0)
+    eq(RoadFuel.dirty, false) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").n, 3)
     eq(RoadFuel.accept({ t = "fuel", key = "Car", n = 3, mean = 0.001, m2 = 0 }), nil, "a context row of travel.txt is not a road row")
     eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = -1, m2 = 0 }), nil) eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 99, mean = 1, m2 = 0 }), nil)
-    eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = 1, m2 = 0, drives = -1 }), nil) eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = 1, m2 = 0, drives = 1.5 }), nil)
     eq(RoadFuel.accept({ t = "eta", key = "Car|road:wide", n = 3, mean = 1, m2 = 0 }), nil) eq(RoadFuel.accept({ t = "fuel", key = 5, n = 3, mean = 1, m2 = 0 }), nil)
     -- The Game keeps it with the world, in the file "roadfuel".
     local found
     for _, k in ipairs(Game.KEPT) do if k.name == "roadfuel" then found = k end end
     eq(found ~= nil and found.module, RoadFuel) eq(type(found.module.accept), "function") eq(type(found.module.reset), "function")
+    -- The drive in progress is in what is written: the file is what a later session reads.
+    RoadFuel.reset()
+    RoadFuel.add("Car", "wide", 1, 1000, 1) RoadFuel.add("Car", "wide", 3, 1000, 2)
+    eq(RoadFuel.rows()[1].n, 2) near(RoadFuel.rows()[1].mean, 0.002, 1e-12)
     -- At most ROAD_CONTEXTS: when one more is wanted the least recently learned is let go, and the add says which.
     RoadFuel.reset()
-    for i = 1, Travel.ROAD_CONTEXTS do RoadFuel.add("C" .. i, "wide", 0.001, 1) end
-    RoadFuel.add("C1", "wide", 0.002, 2)
-    local s, gone = RoadFuel.add("Extra", "wide", 0.001, 1)
+    for i = 1, Travel.ROAD_CONTEXTS do RoadFuel.add("C" .. i, "wide", 1, 1000, 1) end
+    RoadFuel.add("C1", "wide", 2, 1000, 2)
+    local s, gone = RoadFuel.add("Extra", "wide", 1, 1000, 1)
     eq(gone, "C2|road:wide", "C1 was learned again, so C2 is the oldest") eq(RoadFuel.get("C2", "wide"), nil) eq(RoadFuel.get("C1", "wide").n, 2) eq(s.n, 1)
     eq(#RoadFuel.rows(), Travel.ROAD_CONTEXTS, "still at the limit")
-    local _, none = RoadFuel.add("C3", "wide", 0.002, 2)
+    local _, none = RoadFuel.add("C3", "wide", 1, 1000, 2)
     eq(none, nil, "a context that is there lets none go")
     local big = {}
     for i = 1, Travel.ROAD_CONTEXTS + 5 do big[i] = { t = "fuel", key = "D" .. i .. "|road:wide", n = 1, mean = 0.001, m2 = 0 } end
@@ -655,6 +768,24 @@ test("the road classes' fuel is saved in a file of its own, rows that are only e
     eq(#RoadFuel.rows(), Travel.ROAD_CONTEXTS, "loading keeps no more than the limit")
     RoadFuel.reset()
     eq(#RoadFuel.rows(), 0)
+end)
+
+test("what is let go survives a save and a load: the rows are written oldest first, so the same one goes after a reload", function()
+    local RoadFuel = Travel.RoadFuel
+    RoadFuel.reset()
+    for i = 1, Travel.ROAD_CONTEXTS do RoadFuel.add("C" .. i, "wide", 1, 1000, 1) end
+    RoadFuel.add("C1", "wide", 2, 1000, 2)
+    -- Oldest first: C2 to C400, then C1 learned again.
+    local rows = RoadFuel.rows()
+    eq(rows[1].key, "C2|road:wide") eq(rows[#rows].key, "C1|road:wide") eq(rows[#rows - 1].key, "C400|road:wide")
+    Store.open(10)
+    eq(Store.save("roadfuel", rows), true)
+    local read = Store.load("roadfuel", RoadFuel.accept)
+    eq(#read, Travel.ROAD_CONTEXTS) eq(read[1].key, "C2|road:wide", "the order is kept by the file")
+    RoadFuel.load(read)
+    local _, gone = RoadFuel.add("Extra", "wide", 1, 1000, 1)
+    eq(gone, "C2|road:wide", "after the reload the oldest still goes, not an arbitrary one")
+    RoadFuel.reset()
 end)
 
 T.finish()
