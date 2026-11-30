@@ -239,8 +239,9 @@ end
 -- The player went through a way into a building, `dir` "i" (in) or "o" (out), `kind` "d" (a door)
 -- or "w" (a window, a frame, or a climb through one), at `now` (world hours). `way` is as Access.see
 -- takes it ({ x, y, z, edge, code }), the state it was in as the player went through, which can only
--- be a way through (open, broken, or gone): it is kept as seen, and the passage with it. Only the
--- latest passage of a building is kept. Returns whether it was kept.
+-- be a way through (Access.OPEN: open, broken, or gone; Watch.passage finds only open and broken ones
+-- and empty frames, since a door taken off its square leaves nothing on its edge to find): it is kept as
+-- seen, and the passage with it. Only the latest passage of a building is kept. Returns whether it was kept.
 function Access.passed(id, way, kind, dir, now)
     if (kind ~= "d" and kind ~= "w") or (dir ~= "i" and dir ~= "o") or type(way) ~= "table" or not Access.OPEN[way.code] then return false end
     local ox, oy = origin(id)
@@ -262,10 +263,14 @@ end
 --            seen were not kept and none kept is open: then whether every one was closed is not known
 --   n        ways kept; open, shut: how many of each; codes[code] = how many
 --   newest, oldest  when the latest and the earliest of them were seen (world hours)
---   since    when what the value rests on was seen: the latest open way or passage for "open", the
---            earliest of the shut ones for "closed" (all of them must hold)
---   used     the latest passage: { t (world hours), kind, dir, shut }, shut when that way was seen
---            closed or barricaded after it (a passage proves the way was open then, not now)
+--   since    when what the value rests on was seen: the latest open way seen (or, with none
+--            open now, the passage) for "open", the earliest of the shut ones for "closed" (all of
+--            them must hold)
+--   used     the latest passage: { t (world hours), kind, dir, shut, barred }: shut when that way
+--            was seen closed since (the usual reason is the player closing it behind them: it
+--            is no proof of a lock, so it stays open to them), barred when it was seen barricaded
+--            since, which a passage cannot outweigh (a barricade is put up on purpose): then the
+--            passage no longer makes the building open
 --   more     more ways were seen than are kept, so not all of them were counted
 -- Worked out when asked (Why this result); the facet asks Access.value, which keeps its answer.
 function Access.summary(id)
@@ -277,7 +282,12 @@ function Access.summary(id)
     if u then out.used = { t = u.t / 10, kind = u.kind, dir = u.dir } end
     for _, w in ipairs(parse(s)) do
         local t = w.t / 10
-        if u and w.key == u.key and Access.SHUT[w.code] and w.t > u.t then out.used.shut = true end
+        -- Seen in a state of its own at or after the passage's tenth of an hour (the passage left it open,
+        -- so a shut state with the same time was seen after it).
+        if u and w.key == u.key and w.t >= u.t then
+            if w.code == "B" or w.code == "b" then out.used.barred = true
+            elseif Access.SHUT[w.code] then out.used.shut = true end
+        end
         out.n = out.n + 1
         out.codes[w.code] = (out.codes[w.code] or 0) + 1
         if not out.newest or t > out.newest then out.newest = t end
@@ -291,8 +301,9 @@ function Access.summary(id)
         end
     end
     if out.n == 0 then return nil end
-    if out.used and (not lastOpen or out.used.t > lastOpen) then lastOpen = out.used.t end
-    if out.open > 0 or out.used then out.value, out.since = "open", lastOpen
+    local usable = out.used and not out.used.barred
+    if out.open > 0 then out.value, out.since = "open", lastOpen
+    elseif usable then out.value, out.since = "open", out.used.t
     elseif not out.more then out.value, out.since = "closed", firstForced
     else out.since = firstForced end
     return out

@@ -152,10 +152,9 @@ end
 -- kind of room's alone: the gate is that wide.
 function Why.revisitProgress(p, say)
     if not p or p.done then return nil end
-    local function of(have, need) return tostring(math.min(have, need)) end
     if not p.counts then
-        return say("revisitProgress", of(p.outcomes, p.need.outcomes), tostring(p.need.outcomes), of(p.buildings, p.need.buildings), tostring(p.need.buildings),
-            of(p.windows, p.need.windows), tostring(p.need.windows))
+        return say("revisitProgress", tostring(p.outcomes), tostring(p.need.outcomes), tostring(p.buildings), tostring(p.need.buildings),
+            tostring(p.windows), tostring(p.need.windows))
     end
     return say("revisitNoBeat")
 end
@@ -200,7 +199,8 @@ function Why.access(result, say, ago)
     local u = s.used
     if u then
         out[#out + 1] = say("why_accessUsed", a.title, say(u.kind == "d" and "way_usedDoor" or "way_usedWindow"), say(u.dir == "i" and "way_usedIn" or "way_usedOut"), ago(u.t))
-        if u.shut then out[#out + 1] = say("why_accessUsedShut") end
+        if u.barred then out[#out + 1] = say("why_accessUsedBarred")
+        elseif u.shut then out[#out + 1] = say("why_accessUsedShut") end
     end
     return out
 end

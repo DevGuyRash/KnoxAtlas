@@ -723,11 +723,13 @@ end
 
 -- The watch list, said above the player's head when a container they look into holds something on it
 -- (Watch.watchedHere): the first few names, the rest counted.
-Watch.onWatched = function(hits, record)
+Watch.onWatched = function(hits, record, pn)
     local names, more = Watched.names(hits, Items.name, 3)
     local text = table.concat(names, ", ")
     if more > 0 then text = text .. " " .. getText("UI_KnoxAtlas_andMore", tostring(more)) end
-    Game.told("watchedHere", text)
+    -- Over the head of the player who looked (split screen has up to four), not always the first.
+    local player = getSpecificPlayer(pn or 0)
+    if player then HaloTextHelper.addGoodText(player, getText("UI_KnoxAtlas_watchedHere", text)) end
 end
 
 -- The list is the player's own choice and a few rows: written as soon as it changes, not left for the

@@ -1497,6 +1497,13 @@ function Actions.unwatch(id, name)
     return "stopped watching " .. tostring(name)
 end
 
+-- The entry of one watched item in the list in "What I remember" (ui/Dock): stop telling about it.
+function Actions.unwatchEntry(id, name)
+    return { id = "unwatch", label = function() return t("watchStop") end,
+        when = function() if not Game.loaded then return false, "still loading" end return Watched.has(id), "not on the list" end,
+        run = function() return Actions.unwatch(id, name) end }
+end
+
 -- On a search result for an item: ask to be told when a container looked into holds one (Watch.watchedHere),
 -- and ask to stop. The list is shown, with a way to remove each entry, in "What I remember".
 Actions.item = {
@@ -1512,7 +1519,8 @@ Actions.item = {
             local id = watchedId(ctx.group)
             local ok, why = Watched.add(id, getGameTime():getWorldAgeHours())
             if not ok then
-                if why == "full" then Game.tell("watchFull", tostring(Watched.MOST)) end
+                if why == "full" then Game.tell("watchFull", tostring(Watched.MOST))
+                elseif why == "bad" then Game.tell("watchBad") end
                 Log.info("watched", { what = "not added", item = id, name = ctx.group.name, why = why, listed = Watched.count })
                 return false, why
             end

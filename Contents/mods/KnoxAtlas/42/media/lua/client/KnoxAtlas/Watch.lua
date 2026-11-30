@@ -431,8 +431,8 @@ end
 -- visit (`visit.told`: the visit ends when the container is closed or another is shown, so looking at
 -- the same one later is another visit). Reads only what the look found (`record.items`, the counts by
 -- ID that Memory kept), once, and asks the list, never the container's items again. Said through
--- Watch.onWatched (Game says it above the player's head).
-function Watch.watchedHere(record, visit)
+-- Watch.onWatched with the number of the player whose window it was (Game says it above that player's head).
+function Watch.watchedHere(record, visit, pn)
     if visit.told then return end
     visit.told = true
     if Watched.count == 0 then return end
@@ -445,8 +445,8 @@ function Watch.watchedHere(record, visit)
         return
     end
     local told = Watch.onWatched ~= nil
-    if told then Watch.onWatched(hits, record) end
-    Log.info("watched", { what = "on the list, seen here", key = record.key, hits = hits, told = told, listed = Watched.count })
+    if told then Watch.onWatched(hits, record, pn) end
+    Log.info("watched", { what = "on the list, seen here", key = record.key, hits = hits, told = told, listed = Watched.count, player = pn })
 end
 
 -- Called a few times a second.
@@ -485,7 +485,7 @@ function Watch.tick(player)
     local first = not visit.counted
     local record, change = see(container, first and "opened" or "still open", first)
     visit.counted, visit.items, visit.checked = true, size, now
-    if first and record then Log.guard("watched", Watch.watchedHere, record, visit) end
+    if first and record then Log.guard("watched", Watch.watchedHere, record, visit, pn) end
     if first and record and record.building then
         Memory.markBuilding(record.building, "last", record.at)
         local state = Memory.building(record.building)
@@ -772,10 +772,12 @@ end
 -- (`eachWay`, the way the look round the player finds them: the game keeps an edge element on the square
 -- with the greater coordinate, as IsoGridSquare.getEdgeElementTo takes it) that are a way into a building
 -- (Watch.wayOf, with no sight asked for) are the one passed through. It counts only if the way was a way
--- through as the player crossed (open, broken or gone: a closed or barricaded one cannot have been
--- crossed, so the square change was something else); in a vehicle, nothing counts, and the first look
--- after leaving it has no square to compare with. Ground floor only, as the ways in are. In or out is
--- whether the square the player came to is in a building.
+-- through as the player crossed (open or broken, or an empty frame: a closed or barricaded one cannot
+-- have been crossed, so the square change was something else); in a vehicle, nothing counts, and the first
+-- look after leaving it has no square to compare with. Ground floor only, as the ways in are. In or out is
+-- whether the square the player came to is in a building. Not found: a doorway whose door was taken off its
+-- square (nothing is on its edge any more; the building reads open once the gap has been seen), and the
+-- middle of an open double door (the game moves its leaves to the squares beside, IsoDoor.toggleDoubleDoorObject).
 -- Found with javap -c in 42.22.2: IsoMovingObject.getCurrentSquare is a field read, and a climb through
 -- a window is the character sliding across it (ClimbThroughWindowState.slideX and slideY), so the square
 -- changes as it does for a step. Not yet run in the game.

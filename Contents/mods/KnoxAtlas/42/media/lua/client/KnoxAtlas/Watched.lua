@@ -19,9 +19,15 @@ end
 
 function Watched.has(id) return id ~= nil and Watched.byId[id] ~= nil end
 
+-- An item ID as the game gives it (module.name); what is saved is checked with the same rule, so what is
+-- added is never set aside as unreadable when the world is loaded again.
+function Watched.valid(id)
+    return type(id) == "string" and #id <= 100 and string.match(id, "^[%w_%-]+%.[%w_%-%.]+$") ~= nil
+end
+
 -- Puts an item on the list. Returns true, or false and why: "have" (already there), "full" (MOST), "bad".
 function Watched.add(id, now)
-    if type(id) ~= "string" or id == "" then return false, "bad" end
+    if not Watched.valid(id) then return false, "bad" end
     if Watched.byId[id] then return false, "have" end
     if Watched.count >= Watched.MOST then return false, "full" end
     local e = { id = id, at = type(now) == "number" and now or 0 }
@@ -87,8 +93,7 @@ end
 
 -- A row is taken only whole: an ID in module.name form, and a time that is a number or none.
 function Watched.accept(row)
-    if type(row) ~= "table" or row.t ~= "item" or type(row.id) ~= "string" or #row.id > 100 then return nil end
-    if not string.match(row.id, "^[%w_%-]+%.[%w_%-%.]+$") then return nil end
+    if type(row) ~= "table" or row.t ~= "item" or not Watched.valid(row.id) then return nil end
     if row.at ~= nil and (type(row.at) ~= "number" or row.at ~= row.at or row.at < 0 or row.at > 1e12) then return nil end
     return row
 end

@@ -108,11 +108,41 @@ test("a passage makes a building open, says in or out and when, and outlives the
     eq(s.open, 0) eq(s.shut, 1) eq(s.value, "open", "gone through, not taken back by a closed door seen later") eq(s.used.shut, true)
     near(s.since, 50.2, 1e-9, "what the value rests on is the passage")
     eq(Access.value(SHOP), "open")
-    -- Seen shut at the very time of the passage is not "since".
+    -- Seen shut in the same tenth of an hour as the passage: the passage left it open, so that was after it.
     Access.reset()
     Access.passed(SHOP, way(105, 200, "N", "O"), "d", "i", 50.25)
     Access.see(SHOP, { way(105, 200, "N", "C") }, 50.29)
-    eq(Access.summary(SHOP).used.shut, nil)
+    eq(Access.summary(SHOP).used.shut, true)
+    eq(Access.value(SHOP), "open", "closing it behind you does not take the passage back")
+end)
+test("a way barricaded after the passage no longer makes the building open on that account", function()
+    Access.reset()
+    Access.passed(SHOP, way(105, 200, "N", "O"), "d", "i", 50.25)
+    Access.see(SHOP, { way(105, 200, "N", "B") }, 52)
+    local s = Access.summary(SHOP)
+    eq(s.used.barred, true) eq(s.used.shut, nil) eq(s.value, "closed", "its only way seen is barricaded") eq(Access.value(SHOP), "closed")
+    -- Another way seen open still makes it open, the passage or not.
+    Access.see(SHOP, { way(100, 205, "W", "o") }, 53)
+    eq(Access.value(SHOP), "open")
+    -- Barricaded and then taken down: open again, as the passage says (it is the latest state of that way).
+    Access.reset()
+    Access.passed(SHOP, way(105, 200, "N", "O"), "d", "i", 50.25)
+    Access.see(SHOP, { way(105, 200, "N", "B") }, 52)
+    Access.see(SHOP, { way(105, 200, "N", "C") }, 54)
+    s = Access.summary(SHOP)
+    eq(s.used.barred, nil) eq(s.used.shut, true) eq(s.value, "open")
+end)
+test("what an open way rests on is the sighting, not the passage, while one was seen open", function()
+    Access.reset()
+    Access.see(SHOP, { way(100, 205, "W", "s") }, 20)
+    Access.passed(SHOP, way(105, 200, "N", "O"), "d", "i", 80)
+    Access.see(SHOP, { way(105, 200, "N", "C") }, 81)
+    local s = Access.summary(SHOP)
+    eq(s.open, 1) near(s.since, 20, 1e-9, "the broken window, seen at hour 20; the passage is its own line")
+    -- With none seen open now, it rests on the passage.
+    Access.see(SHOP, { way(100, 205, "W", "c") }, 82)
+    s = Access.summary(SHOP)
+    eq(s.open, 0) near(s.since, 80, 1e-9)
 end)
 test("a passage through another door does not count as the closed one being used", function()
     Access.reset()
@@ -211,6 +241,12 @@ test("Why this result says the passage, says it was seen shut since, and does no
     eq(#out, 3)
     eq(out[1], "why_accessOpenUsed(Shop|way_doorClosed(1))")
     eq(out[3], "why_accessUsedShut()")
+    -- Barricaded since: the building is no longer open on the passage, and that is said.
+    Access.see(SHOP, { way(105, 200, "N", "B") }, 53)
+    out = lines2({ access = { title = "Shop", summary = Access.summary(SHOP) } })
+    eq(#out, 3)
+    assert(string.find(out[1], "why_accessClosed(", 1, true), out[1])
+    eq(out[3], "why_accessUsedBarred()")
     -- A window out.
     Access.reset()
     Access.passed(SHOP, way(100, 205, "W", "o"), "w", "o", 7)
@@ -229,6 +265,9 @@ test("the watch list: add, undo, a limit that keeps what is there, no duplicates
     local ok, why = Watched.add("Base.Sledgehammer", 6)
     eq(ok, false) eq(why, "have") eq(Watched.count, 1)
     eq(Watched.add("", 1), false) eq(Watched.add(nil, 1), false)
+    local bad, why2 = Watched.add("Base. Axe", 1)
+    eq(bad, false) eq(why2, "bad", "an ID that would be set aside as unreadable when the world is read again is not added")
+    eq(Watched.count, 1)
     eq(Watched.remove("Base.Axe"), false, "not on the list")
     eq(Watched.remove("Base.Sledgehammer"), true) eq(Watched.has("Base.Sledgehammer"), false) eq(Watched.count, 0)
     for i = 1, Watched.MOST do eq(Watched.add("Base.Item" .. i, i), true) end
@@ -314,9 +353,9 @@ test("progress toward a percentage counts the scope's outcomes, buildings and da
     assert(a.progress, "ten or more and no percentage: how far it is is given") eq(a.progress.outcomes, 12) eq(a.p, nil)
     eq(Why.revisitProgress(a.progress, say),
         "No percentage yet: 12 of 100 revisits counted under these rules, in 12 of 20 buildings and on 3 of 5 days")
-    -- Counts past the gate are shown as met, not as 150 of 100.
+    -- Counts past the gate are the real counts (here the buildings are what is short).
     eq(Why.revisitProgress({ counts = false, done = false, outcomes = 150, buildings = 12, windows = 3, need = Revisit.GATE }, say),
-        "No percentage yet: 100 of 100 revisits counted under these rules, in 12 of 20 buildings and on 3 of 5 days")
+        "No percentage yet: 150 of 100 revisits counted under these rules, in 12 of 20 buildings and on 3 of 5 days")
     -- The counts met but the forecasts no better than a half: said, not a count.
     eq(Why.revisitProgress({ counts = true, beats = false, done = false, outcomes = 100, buildings = 20, windows = 5, need = Revisit.GATE }, say),
         "No percentage yet: the forecasts have not yet done better than a coin toss")
@@ -591,26 +630,37 @@ do
     local step = Items.builder(java({ script("Sledgehammer", "Base.Sledgehammer"), script("Sledgehammer", "Base.Sledgehammer2"), script("Axe", "Base.Axe"),
         script("Nails", "Base.Nails") }))
     while not step() do end
-    local shown = nil
-    getPlayerLoot = function() return { isReallyVisible = function() return true end, isCollapsed = false, inventoryPane = { inventory = shown } } end
-    local looker = { classes = { IsoPlayer = true }, isLocalPlayer = function() return true end, getPlayerNum = function() return 0 end,
-        isDead = function() return false end, isAsleep = function() return false end }
-    local told = {}
-    Watch.onWatched = function(hits, record) told[#told + 1] = { hits = hits, key = record.key } end
-    -- A look: shown, then past the settling time, then looked at again some while later.
-    local function look(container, ticks)
-        shown = container
-        for _ = 1, ticks or 3 do clock = clock + 200 Watch.tick(looker) end
+    local shownTo = {}
+    getPlayerLoot = function(n) return { isReallyVisible = function() return true end, isCollapsed = false, inventoryPane = { inventory = shownTo[n] } } end
+    local function person(n)
+        return { classes = { IsoPlayer = true }, isLocalPlayer = function() return true end, getPlayerNum = function() return n end,
+            isDead = function() return false end, isAsleep = function() return false end }
     end
+    local looker, second = person(0), person(1)
+    local told = {}
+    Watch.onWatched = function(hits, record, pn) told[#told + 1] = { hits = hits, key = record.key, pn = pn } end
+    -- A look: shown, then past the settling time, then looked at again some while later.
+    local function look(container, ticks, who)
+        who = who or looker
+        shownTo[who:getPlayerNum()] = container
+        for _ = 1, ticks or 3 do clock = clock + 200 Watch.tick(who) end
+    end
+    test("split screen: the notice goes to the player whose window it was", function()
+        Memory.reset() Watch.reset() Watched.reset() told = {}
+        Watched.add("Base.Axe", 1)
+        look(holder({ "Base.Axe" }), 4, second)
+        eq(#told, 1) eq(told[1].pn, 1, "player two's window")
+        look(nil, 1, second)
+    end)
     test("a watched item in a container told once a visit, not every frame, naming every item of its name", function()
-        Memory.reset() Watch.reset() Watched.reset()
+        Memory.reset() Watch.reset() Watched.reset() told = {}
         Watched.add("Base.Sledgehammer", 1)
         local crate = holder({ "Base.Sledgehammer", "Base.Sledgehammer2", "Base.Nails" })
         recording()
         look(crate, 10)
         eq(#told, 1, "ten looks, one notice")
         eq(told[1].hits[1].id, "Base.Sledgehammer") eq(told[1].hits[1].n, 2, "both Sledgehammers") eq(#told[1].hits, 1)
-        eq(told[1].key, "60,60,0:crate:0")
+        eq(told[1].key, "60,60,0:crate:0") eq(told[1].pn, 0)
         local line = said('"what":"on the list, seen here"')
         assert(line, "logged") has(line, '"told":true')
         -- The contents change while it is open: not a new visit.
@@ -779,6 +829,18 @@ do
         has(said('"what":"not added"') or "", '"why":"full"')
         eq(say("watchFull", 50), "The watch list is full (50 items). Stop telling you about one first.")
     end)
+    test("the notice is said above the head of the player whose window it was, with the first three names and the rest counted", function()
+        local halo, players = {}, { [0] = { id = "first" }, [1] = { id = "second" } }
+        local savedPlayer, savedHalo = getSpecificPlayer, HaloTextHelper
+        getSpecificPlayer = function(n) return players[n] end
+        HaloTextHelper = { addGoodText = function(p, text) halo[#halo + 1] = p.id .. ": " .. text end }
+        local hits = { { id = "Base.Sledgehammer", n = 2 }, { id = "Base.Axe", n = 1 }, { id = "Base.Nails", n = 1 }, { id = "Base.Sledgehammer2", n = 1 } }
+        Watch.onWatched(hits, { key = "k" }, 1)
+        Watch.onWatched({ hits[2] }, { key = "k" }, 0)
+        getSpecificPlayer, HaloTextHelper = savedPlayer, savedHalo
+        eq(halo[1], "second: On your watch list: Sledgehammer x2, Axe, Nails and 1 more")
+        eq(halo[2], "first: On your watch list: Axe")
+    end)
     test("the list is shown in What I remember, each entry with a way to stop, and a change redraws it", function()
         Watched.reset() told = {}
         local lookup = { ["Base.Axe"] = { name = "Axe", types = { "Base.Axe" } } }
@@ -797,7 +859,10 @@ do
         local axe, unknown = view.rows[at + 1], view.rows[at + 2]
         eq(axe.title, "Axe") eq(axe.sub, "added 3 h ago") eq(unknown.title, "mod.Unknown", "an item the game does not list is shown by its ID") eq(unknown.sub, "added just now")
         axe.menu(nil, 0, 0, nil)
-        eq(#opened.actions, 1) eq(opened.actions[1].label, "Stop telling me")
+        eq(#opened.actions, 1) eq(opened.actions[1].label(), "Stop telling me") eq(opened.actions[1].when(), true)
+        Game.loaded = false
+        eq(opened.actions[1].when(), false, "not while the world is loading")
+        Game.loaded = true
         local before = Watched.version
         eq(Menus.run(opened.actions[1], opened.ctx), true)
         eq(Watched.has("Base.Axe"), false) eq(Watched.has("mod.Unknown"), true)
