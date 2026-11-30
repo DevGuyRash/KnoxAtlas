@@ -280,7 +280,7 @@ local function buildingRows(b, rows, sel)
         if loot then
             local tag = Why.lootTag(contents.loot, t)
             if tag then rows[#rows + 1] = { title = t("lootHere", tag), color = Theme.dim, explain = { loot } }
-            else for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end end
+            else rows[#rows + 1] = { title = loot, color = Theme.dim, wrap = true } end
         end
         -- Loot off: nothing listed because nothing spawns (Search.lootOff), said as that.
         local off = Search.lootOff()
@@ -338,7 +338,7 @@ local function targetView(sel)
     elseif target.kind == "saved" then
         local place = target.ref
         -- A long note on as many lines as it takes.
-        for _, line in ipairs(Theme.wrap(place.note or "", 360)) do rows[#rows + 1] = { title = line, color = Theme.text } end
+        if string.find(place.note or "", "%S") then rows[#rows + 1] = { title = place.note, color = Theme.text, wrap = true } end
         local facts = {}
         if place.folder then facts[#facts + 1] = t("inFolder", place.folder) end
         if place.tags then facts[#facts + 1] = table.concat(place.tags, ", ") end

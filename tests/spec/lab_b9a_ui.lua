@@ -390,6 +390,62 @@ for _, size in ipairs({ "normal", "large" }) do
         end
     end)
 end
+-- The loot explanation (where the building's loot is not the tables') and a saved place's note were also broken at a fixed 360 px.
+-- Each sentence written out by hand; the explanation's words are a stand-in for Why.loot, since only how it is laid out is checked here.
+local LOOT = "Loot here is not the tables': the game spawns nothing in this building because it is all in a region with no name"
+local NOTE = "Back door is barricaded from inside; the generator in the garage still had fuel on the third day, keys on the hook"
+local function lootRows(large)
+    Theme.apply(large, false)
+    local Why = require "KnoxAtlas/Why"
+    local saved = { loot = Why.loot, tag = Why.lootTag, building = Memory.building, progress = Memory.progress, inb = Memory.inBuilding }
+    Why.loot = function() return LOOT end
+    Why.lootTag = function() return nil end
+    Memory.building = function() return {} end
+    Memory.progress = function() return nil end
+    Memory.inBuilding = function() return {} end
+    local ok, view = pcall(Dock.targetView, { target = { kind = "building", ref = { id = 1, x = 0, y = 0, x2 = 9, y2 = 9 }, x = 5, y = 5, name = "House" },
+        contents = { loot = { zone = "empty" } } })
+    Why.loot, Why.lootTag, Memory.building, Memory.progress, Memory.inBuilding = saved.loot, saved.tag, saved.building, saved.progress, saved.inb
+    assert(ok, view)
+    return view.rows
+end
+local function noteRows(large)
+    Theme.apply(large, false)
+    return Dock.targetView({ target = { kind = "saved", ref = { x = 10, y = 10, z = 0, name = "Camp", note = NOTE }, x = 10, y = 10, name = "Camp" } }).rows
+end
+
+for _, size in ipairs({ "normal", "large" }) do
+    for what, case in pairs({ loot = { LOOT, lootRows }, note = { NOTE, noteRows } }) do
+        test("the " .. what .. " line is broken at the dock's narrowest width at " .. size .. " text, none cut", function()
+            local said, rows = case[1], case[2](size == "large")
+            assert(Theme.width(said) > ROOM[size], "wider than one line: " .. said)
+            local lines, found = {}, 0
+            for _, row in ipairs(rows) do
+                if row.title and row.title ~= "" and string.find(said, row.title, 1, true) then
+                    found = found + 1
+                    for _, line in ipairs(drawn(row)) do lines[#lines + 1] = line end
+                end
+            end
+            eq(found, 1, "one row on the card")
+            assert(#lines >= 2, "on several lines")
+            for _, line in ipairs(lines) do
+                assert(Theme.width(line) <= ROOM[size], "a line wider than the room: " .. line)
+                assert(not string.find(line, "...", 1, true), "a line cut: " .. line)
+            end
+            eq((string.gsub(table.concat(lines, " "), "%s+", " ")), said, "every word drawn, in order")
+        end)
+    end
+end
+
+test("a saved place with no note, or only spaces, has no empty note row", function()
+    for _, note in ipairs({ false, "", "   " }) do
+        Theme.apply(false, false)
+        local view = Dock.targetView({ target = { kind = "saved", ref = { x = 10, y = 10, z = 0, name = "Camp", note = note or nil }, x = 10, y = 10, name = "Camp" } })
+        for _, row in ipairs(view.rows) do
+            assert(not (row.wrap and not string.find(row.title or "", "%S")), "an empty note row")
+        end
+    end
+end)
 Theme.apply(false, false)
 
 -- 3. Every state a chip or the filter menu can show has its words --------------------------------------------------------------
