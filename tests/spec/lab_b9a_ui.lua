@@ -690,7 +690,7 @@ test("the late press of the Return that entered a name is eaten: the replace que
     dispatch(Keyboard.KEY_RETURN, "press")           -- GameKeyboard sees the same press a frame later
     held[Keyboard.KEY_RETURN] = nil
     dispatch(Keyboard.KEY_RETURN, "release")
-    question:update()                                -- a frame: the UI manager calls each element's update
+    question:update()                                -- a UI tick: the UI manager calls each element's update (at most every 100 ms)
     eq(replaced, 0, "not answered by the key that entered the name")
     eq(question.visible, true)
     eq(#mapGot, 0) eq(#gameGot, 0)

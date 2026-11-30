@@ -38,7 +38,10 @@ function Ask.text(intent, title, default, fn, empty, longest)
     -- key that entered is eaten: Return, or the keypad's Enter. Which one is the key event being handled now: the entry is
     -- called from Core.updateKeyboard, which takes the events in turn with Keyboard.next and passes Keyboard.getEventKey to the
     -- entry (javap), so getEventKey is that key while this runs. The keys held now would not do: a key let go before its event
-    -- is handled is held by no one, and eating a key that was not pressed swallows its next press.
+    -- is handled is held by no one, and eating a key that was not pressed swallows its next press. One case is left: a tap so
+    -- short that the game's snapshot never sees it down leaves the key eaten (the eating is cleared only by a release the
+    -- snapshot sees), so the next press of that key does nothing and has to be made again; the game does the same with the
+    -- Escape it eats for a text entry (Core.updateKeyboardAux), and it fails safe: no answer is given by it.
     box.entry.onCommandEntered = function()
         if not box.yes.enable then return end
         local key = Keyboard.getEventKey()
@@ -163,7 +166,8 @@ end
 -- does not answer it too; both halves of those keys are kept from the map and the game. Other keys are left to them.
 -- A key already held down when the question opens is not taken until it has been let go: the game's snapshot of the keys
 -- runs a frame behind its events, so the press of the key that asked can arrive after the question is up. Its letting go
--- is looked for each frame in the live state (the element's update, which the UI manager calls every frame), since the
+-- is looked for in the live state at each UI tick (the element's update, which the UI manager calls at most every 100 ms:
+-- UIManager.doTick, javap), since the
 -- release of an eaten key is passed to no one (GameKeyboard.update, javap).
 function Ask.keys(box, answers)
     local down, held = {}, {}
