@@ -321,14 +321,14 @@ local function targetView(sel)
         if record.gone then rows[#rows + 1] = { title = t("containerGone"), color = Theme.bad } end
         local change, restock = Actions.changeText(record), Actions.restockText(record)
         if change then rows[#rows + 1] = { title = change, color = Theme.accent } end
-        -- A claim that says how far it is from enough runs long: broken to the list's width, none cut.
-        if restock then for _, line in ipairs(Theme.wrap(restock, 360)) do rows[#rows + 1] = { title = line } end end
+        -- A claim that says how far it is from enough runs long: broken to the list's width as it is now, none cut (Rows `wrap`).
+        if restock then rows[#rows + 1] = { title = restock, wrap = true } end
         local others = Actions.othersSince(record)
         if others then rows[#rows + 1] = { title = others, color = Theme.accent } end
         local revisit, progress = Actions.revisitText(record)
         -- The forecast, its score and its bin run long: broken to the list's width as it is now, none of it cut (Rows `wrap`).
         if revisit then rows[#rows + 1] = { title = revisit, color = Theme.dim, wrap = true } end
-        if progress then for _, line in ipairs(Theme.wrap(progress, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end end
+        if progress then rows[#rows + 1] = { title = progress, color = Theme.dim, wrap = true } end
         local _, list = Actions.contentLines(Memory.itemsOf(record), 1)
         for _, item in ipairs(list) do
             local group = Items.byType[item.item]

@@ -1,7 +1,9 @@
 -- Fixes for four UI defects of game test batch 9a (42.22.2, 960 by 540; tools/trace.py rows UX-05, RSP-05, DAT-05, PRV-04). Not checked in the game.
 --  1. An edit's preview question ("Avoid this stretch if possible ...", an Ask.confirm) could not be answered from the keyboard: Return,
 --     Space and Escape did nothing. Return now answers yes and Escape no, and neither half of the key reaches the map or the game.
---  2. The card's revisit row (the forecast, its score against a coin toss and its reliability bin) was cut at the dock's width.
+--     The same for the notice with only an OK (Return) and the choice of two and a cancel (1, 2, Escape).
+--  2. The card's revisit row (the forecast, its score against a coin toss and its reliability bin) was cut at the dock's width; the
+--     restock claim and the revisit progress line on the same card were broken at a fixed 360 px, wider than its narrowest.
 --  3. A source in a newer schema showed the raw key UI_KnoxAtlas_facet_state_incompatible on its state chip; "incompatible" and
 --     "unapproved" had no text and were not in the filter menu.
 --  4. A source's retention line in its right-click menu was wider than the 960 px screen.
@@ -209,6 +211,83 @@ test("a mouse answer still works as the game's dialog does, and a key after it i
     eq(applied, 0, "the click said no; the Return released after it is the map's")
 end)
 
+-- The notice with only an OK (Ask.tell): Return or Enter is OK; Escape is not one of its keys and stays the map's.
+test("a notice is closed with Return, and Escape is left to the map", function()
+    openMap()
+    local box = Ask.tell("places.import", "Nothing to import: the file holds no places this version can read.")
+    eq(box.yesno, false, "an OK-only dialog of the game's")
+    press(Keyboard.KEY_ESCAPE)
+    eq(box.visible, true, "Escape does not close it")
+    eq(table.concat(mapGot, ","), "press:1,release:1", "Escape went to the map")
+    mapGot = {}
+    press(Keyboard.KEY_RETURN)
+    eq(box.visible, false, "Return is OK")
+    eq(#mapGot, 0) eq(#gameGot, 0)
+    openMap()
+    box = Ask.tell("places.import", "x")
+    press(Keyboard.KEY_NUMPADENTER)
+    eq(box.visible, false, "the keypad's Enter is OK too")
+end)
+
+-- The choice of two and a cancel (Ask.choose): a panel of three ISButtons. The game's seat window (ISVehicleSeatUI) takes the keys
+-- 1 to N on their release for its N seats (Keyboard.KEY_1 + i) and draws each seat's number on it; the choice does the same for its two
+-- answers, and Escape cancels. LWJGL's KEY_1 is 2 and KEY_2 is 3.
+Keyboard.KEY_1, Keyboard.KEY_2, Keyboard.KEY_3 = 2, 3, 4
+local choicePanel = { new = function(_, x, y, w, h)
+    local o = element({ x = x, y = y, width = w, height = h, children = {} })
+    function o:initialise() end
+    function o:addChild(c) self.children[#self.children + 1] = c end
+    return o
+end }
+local choiceButton = { new = function(_, x, y, w, h, label, target, onclick) return { label = label, target = target, onclick = onclick, initialise = function() end } end }
+local function choice()
+    openMap()
+    outcomes = {}
+    local got = {}
+    -- The panel and buttons only for the call (the other ui modules derive their classes from the toolkit stand-ins).
+    local savedPanel, savedButton = ISPanel, ISButton
+    ISPanel, ISButton = choicePanel, choiceButton
+    local panel = Ask.choose("places.export", "Export 3 places?", "Names and positions", function() got[#got + 1] = "first" end, "Everything", function() got[#got + 1] = "second" end)
+    ISPanel, ISButton = savedPanel, savedButton
+    return panel, got
+end
+
+test("each answer of a choice says the key that gives it, and Cancel is the game's own word", function()
+    local panel = choice()
+    eq(panel.children[1].label, "1. Names and positions")
+    eq(panel.children[2].label, "2. Everything")
+    eq(panel.children[3].label, "UI_Cancel", "the game's text for Cancel (its key, here, where only the mod's English is loaded)")
+end)
+
+test("1 and 2 give the two answers of a choice, and neither half of the key reaches the map or the game", function()
+    local panel, got = choice()
+    press(Keyboard.KEY_1)
+    eq(table.concat(got, ","), "first")
+    eq(outcomes[#outcomes], "first")
+    eq(panel.visible, false)
+    eq(#mapGot, 0) eq(#gameGot, 0)
+    panel, got = choice()
+    press(Keyboard.KEY_2)
+    eq(table.concat(got, ","), "second")
+    eq(outcomes[#outcomes], "second")
+end)
+
+test("Escape cancels a choice; 3 and Return are not its keys; half a key does not answer it", function()
+    local panel, got = choice()
+    dispatch(Keyboard.KEY_1, "release")
+    eq(#got, 0, "the release of a 1 pressed before the choice was up")
+    press(Keyboard.KEY_3)
+    press(Keyboard.KEY_RETURN)
+    eq(panel.visible, true)
+    eq(table.concat(mapGot, ","), "press:4,release:4,press:28,release:28", "left to the map")
+    mapGot = {}
+    press(Keyboard.KEY_ESCAPE)
+    eq(#got, 0)
+    eq(outcomes[#outcomes], "cancelled")
+    eq(panel.visible, false)
+    eq(#mapGot, 0, "the map did not see the Escape (it would have closed)")
+end)
+
 -- 2. The revisit row on the card --------------------------------------------------------------------------------------------------
 -- The values the batch 9a operator reported: new contents on 99 in 100 revisits like this, and of forecasts of 80 to 100 in 100, 120 of
 -- 121 came true. The rest (121 comparable revisits, a score of 0.05 against a coin toss of 0.25) are of that size.
@@ -269,6 +348,46 @@ for _, size in ipairs({ "normal", "large" }) do
             assert(string.find(all, part, 1, true), "shown: " .. part)
         end
         assert(row.height >= #lines * Theme.smallH, "the row is as tall as its lines")
+    end)
+end
+
+-- The restock claim and the revisit progress line on the same card were broken at a fixed 360 px, wider than the 326 and 322 px of
+-- room at the dock's narrowest, so each line was cut again. The sentences as the English file says them (written out by hand).
+local RESTOCK = "Restock rule not readable here; not enough revisits to say (4 of 10 needed so far)"
+local PROGRESS = "No percentage yet: 12 of 100 revisits counted under these rules, in 12 of 20 buildings and on 3 of 5 days"
+local function cardRows(large)
+    Theme.apply(large, false)
+    local saved = { restock = Actions.restockText, revisit = Actions.revisitText, gt = getGameTime }
+    Actions.restockText = function() return getText("UI_KnoxAtlas_restockSparse", "4", "10"), { state = "unknown" } end
+    Actions.revisitText = function() return getText("UI_KnoxAtlas_revisit_likely", "12"), PROGRESS end
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    local record = { x = 10, y = 10, z = 0, at = 70, count = 0, looted = true, items = {}, key = "10,10,0:crate:0" }
+    local view = Dock.targetView({ target = { kind = "container", ref = record, x = 10, y = 10, name = "Crate" } })
+    Actions.restockText, Actions.revisitText, getGameTime = saved.restock, saved.revisit, saved.gt
+    return view.rows
+end
+
+for _, size in ipairs({ "normal", "large" }) do
+    test("the restock claim and the revisit progress line are each broken at the dock's narrowest width at " .. size .. " text, none cut", function()
+        local rows = cardRows(size == "large")
+        for _, said in ipairs({ RESTOCK, PROGRESS }) do
+            assert(Theme.width(said) > ROOM[size], "wider than one line: " .. said)
+            local found = 0
+            local lines = {}
+            for _, row in ipairs(rows) do
+                -- The sentence is one row, or (as before) its pieces in rows one after another: what is drawn is what counts.
+                if string.find(said, row.title or "\0", 1, true) then
+                    found = found + 1
+                    for _, line in ipairs(drawn(row)) do lines[#lines + 1] = line end
+                end
+            end
+            assert(found > 0, "on the card: " .. said)
+            for _, line in ipairs(lines) do
+                assert(Theme.width(line) <= ROOM[size], "a line wider than the room: " .. line)
+                assert(not string.find(line, "...", 1, true), "a line cut: " .. line)
+            end
+            eq((string.gsub(table.concat(lines, " "), "%s+", " ")), said, "every word drawn, in order")
+        end
     end)
 end
 Theme.apply(false, false)

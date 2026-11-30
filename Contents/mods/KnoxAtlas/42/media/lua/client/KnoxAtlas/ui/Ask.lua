@@ -40,6 +40,9 @@ function Ask.tell(intent, text)
     local w, h = ISModalDialog.CalcSize(380, 120, shown)
     local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, shown, false, nil, nil, 0)
     box:initialise()
+    -- Return or the keypad's Enter is OK (Ask.keys).
+    local ok = { as = "ok", run = function() box:onClick(box.ok) end }
+    Ask.keys(box, { [Keyboard.KEY_RETURN] = ok, [Keyboard.KEY_NUMPADENTER] = ok })
     box:addToUIManager()
     box:setAlwaysOnTop(true)
     if JoypadState.players[1] then setJoypadFocus(0, box) end
@@ -47,7 +50,9 @@ function Ask.tell(intent, text)
 end
 
 -- Two answers and a cancel, for a choice between two ways of doing something. Lines in
--- `text` are separated by "\\n" as in the game's own dialogs.
+-- `text` are separated by "\\n" as in the game's own dialogs. From the keyboard (Ask.keys): 1 and 2 give the
+-- two answers, as the game's seat window takes 1 to N for its seats and draws each seat's number on it
+-- (ISVehicleSeatUI: Keyboard.KEY_1 + i, on the key's release), so each button says its number; Escape cancels.
 function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
@@ -61,7 +66,7 @@ function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     for _, line in ipairs(lines) do w = math.max(w, tm:MeasureStringX(font, line)) end
     -- A label is cut only when one button alone cannot fit the screen (less 40 px for the panel's edges and 24 px of padding).
     local labelMax = screen - 80 - 24
-    local buttons = { Theme.fit(firstLabel, labelMax, font), Theme.fit(secondLabel, labelMax, font), Theme.fit(getText("UI_Cancel"), labelMax, font) }
+    local buttons = { Theme.fit(Theme.t("askChoice", "1", firstLabel), labelMax, font), Theme.fit(Theme.t("askChoice", "2", secondLabel), labelMax, font), Theme.fit(getText("UI_Cancel"), labelMax, font) }
     local bw = 0
     for _, label in ipairs(buttons) do bw = math.max(bw, tm:MeasureStringX(font, label) + 24) end
     -- Three in a row where they fit the screen (the panel widens to them), else one under another.
@@ -91,6 +96,7 @@ function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
         button:initialise()
         panel:addChild(button)
     end
+    Ask.keys(panel, { [Keyboard.KEY_1] = { as = "first", run = actions[1] }, [Keyboard.KEY_2] = { as = "second", run = actions[2] }, [Keyboard.KEY_ESCAPE] = { as = "cancel", run = actions[3] } })
     panel.render = function(self)
         for i, line in ipairs(lines) do self:drawTextCentre(line, w / 2, 14 + (i - 1) * lineH, 1, 1, 1, 1, font) end
     end
@@ -129,29 +135,25 @@ function Ask.wrap(text, width, font)
     return table.concat(lines, "\n")
 end
 
--- The keyboard for a question (UX-05): Return or the keypad's Enter answers as `yes` would be clicked, Escape as `no`.
--- The game's ISModalDialog has no keys of its own (its Lua). The UI manager offers a key to every visible element that
+-- The keyboard for a question (UX-05). `answers` maps a key code to { as = what it answers (for the log), run = what
+-- clicking that answer does }: for a yes or no question Return or the keypad's Enter is yes and Escape no (Ask.confirm);
+-- OK is Return or Enter (Ask.tell); 1, 2 and Escape choose (Ask.choose). The game's ISModalDialog has no keys of its own (its Lua). The UI manager offers a key to every visible element that
 -- wants key events, the top one first; one whose isKeyConsumed says yes keeps it from those under it (the map) and from
 -- the game's OnKeyPressed (javap: UIManager.onKeyPress and onKeyRelease, UIElement.onConsumeKeyPress, GameKeyboard.update).
 -- A key answers on its release and only if it was pressed while the question was up, so the key that asked the question
--- does not answer it too; both halves of the key are kept from the map and the game. Other keys are left to them.
-function Ask.keys(box, yes, no)
+-- does not answer it too; both halves of those keys are kept from the map and the game. Other keys are left to them.
+function Ask.keys(box, answers)
     local down = {}
-    local function button(key)
-        if key == Keyboard.KEY_RETURN or key == Keyboard.KEY_NUMPADENTER then return yes end
-        if key == Keyboard.KEY_ESCAPE then return no end
-        return nil
-    end
     box:setWantKeyEvents(true)
-    box.isKeyConsumed = function(_, key) return button(key) ~= nil end
-    box.onKeyPress = function(_, key) if button(key) then down[key] = true end end
+    box.isKeyConsumed = function(_, key) return answers[key] ~= nil end
+    box.onKeyPress = function(_, key) if answers[key] then down[key] = true end end
     box.onKeyRelease = function(self, key)
-        local b = button(key)
-        if not (b and down[key]) then return end
+        local a = answers[key]
+        if not (a and down[key]) then return end
         down[key] = nil
         if not self:isVisible() then return end
-        Log.info("ask", { answered = b.internal, by = key == Keyboard.KEY_ESCAPE and "escape" or "return" })
-        self:onClick(b)
+        Log.info("ask", { answered = a.as, key = key })
+        a.run()
     end
 end
 
@@ -172,7 +174,8 @@ function Ask.confirm(intent, text, fn)
         trace:finish(ok, ok and "done" or "failed")
     end, 0)
     box:initialise()
-    Ask.keys(box, box.yes, box.no)
+    local yes, no = { as = "yes", run = function() box:onClick(box.yes) end }, { as = "no", run = function() box:onClick(box.no) end }
+    Ask.keys(box, { [Keyboard.KEY_RETURN] = yes, [Keyboard.KEY_NUMPADENTER] = yes, [Keyboard.KEY_ESCAPE] = no })
     box:addToUIManager()
     box:setAlwaysOnTop(true)
     if JoypadState.players[1] then setJoypadFocus(0, box) end
