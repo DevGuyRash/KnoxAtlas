@@ -503,7 +503,8 @@ function SearchBox:show(text, job, began)
         local field, words = Query.valuesOf(job.detail)
         if field then
             local list = #words > 1 and t("searchValuesList", table.concat(words, ", ", 1, #words - 1), words[#words]) or words[1]
-            rows[#rows + 1] = { title = t("searchBadValues", field, list) }
+            -- The title is short (a long list is cut to the row); the words are lines under it, as for a field that does not exist.
+            rows[#rows + 1] = { title = t("searchBadValue", job.detail or ""), lines = { t("searchBadValues", field, list) } }
         else rows[#rows + 1] = { title = t("searchBadValue", job.detail or "") } end
     elseif problem == "syntax" then rows[#rows + 1] = { title = t("searchBadSyntax", job.detail or "") }
     elseif problem == "nothing" then rows[#rows + 1] = { title = t("searchNothingCalled", job.detail or "") }

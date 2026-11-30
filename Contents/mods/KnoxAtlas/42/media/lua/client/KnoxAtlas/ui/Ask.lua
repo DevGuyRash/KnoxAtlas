@@ -36,8 +36,9 @@ end
 -- Something to know, with only an OK.
 function Ask.tell(intent, text)
     Log.info("ask", { intent = intent, told = text })
-    local w, h = 380, 120
-    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, Ask.wrap(text), false, nil, nil, 0)
+    local shown = Ask.wrap(text)
+    local w, h = ISModalDialog.CalcSize(380, 120, shown)
+    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, shown, false, nil, nil, 0)
     box:initialise()
     box:addToUIManager()
     box:setAlwaysOnTop(true)
@@ -51,19 +52,23 @@ function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
     local font = Theme.small
-    -- Lines broken to fit the screen in the font they are drawn in; the buttons too: a label is cut to the room a third of the row has.
+    local screen = getCore():getScreenWidth()
+    -- The text is broken to the paragraph limit (and to what the screen leaves less the 32 px the panel adds); the buttons are sized by their labels, not by it.
     local lines = {}
-    for line in string.gmatch(Ask.wrap(text, nil, font) .. "\n", "(.-)\n") do lines[#lines + 1] = line end
+    for line in string.gmatch(Ask.wrap(text, math.min(Ask.maxTextWidth(), screen - 72), font) .. "\n", "(.-)\n") do lines[#lines + 1] = line end
     local tm = getTextManager()
     local w = 0
     for _, line in ipairs(lines) do w = math.max(w, tm:MeasureStringX(font, line)) end
-    local labelMax = math.floor((Ask.maxTextWidth() - 8) / 3) - 24
+    -- A label is cut only when one button alone cannot fit the screen (less 40 px for the panel's edges and 24 px of padding).
+    local labelMax = screen - 80 - 24
     local buttons = { Theme.fit(firstLabel, labelMax, font), Theme.fit(secondLabel, labelMax, font), Theme.fit(getText("UI_Cancel"), labelMax, font) }
     local bw = 0
     for _, label in ipairs(buttons) do bw = math.max(bw, tm:MeasureStringX(font, label) + 24) end
-    w = math.max(w + 32, bw * 3 + 40)
+    -- Three in a row where they fit the screen (the panel widens to them), else one under another.
+    local stacked = bw * 3 + 40 > screen - 40
+    w = math.max(w + 32, (stacked and bw or bw * 3) + 40)
     local lineH = tm:getFontHeight(font)
-    local h = 20 + #lines * lineH + 16 + lineH + 10 + 14
+    local h = 20 + #lines * lineH + 16 + (stacked and (3 * (lineH + 10) + 16) or (lineH + 10)) + 14
     local panel = ISPanel:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h)
     panel:initialise()
     panel.backgroundColor = { r = 0, g = 0, b = 0, a = 0.85 }
@@ -77,9 +82,12 @@ function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
         trace:finish(ok and result ~= false, which)
     end
     local x = (w - (bw * 3 + 16)) / 2
+    if stacked then x = (w - bw) / 2 end
     local actions = { function() close(first, "first") end, function() close(second, "second") end, function() close(nil) end }
     for i, label in ipairs(buttons) do
-        local button = ISButton:new(x + (i - 1) * (bw + 8), h - lineH - 24, bw, lineH + 10, label, panel, actions[i])
+        local bx, by = x + (i - 1) * (bw + 8), h - lineH - 24
+        if stacked then bx, by = x, #lines * lineH + 36 + (i - 1) * (lineH + 18) end
+        local button = ISButton:new(bx, by, bw, lineH + 10, label, panel, actions[i])
         button:initialise()
         panel:addChild(button)
     end
@@ -101,23 +109,21 @@ function Ask.maxTextWidth()
     return math.min(math.max(370, math.floor(screen * 0.4)), screen - 40)
 end
 
--- `text` as the lines of a dialog, joined by "\n" as ISModalDialog reads them: each
--- sentence starts a line and a sentence longer than `width` is broken between its words
--- (Theme.wrap; in the dialog's own font, UIFont.Small, which is the one it measures with).
--- A word wider than the width alone is cut with "...", not left to widen the dialog.
+-- `text` as the lines of a dialog, joined by "\n" as ISModalDialog reads them. The text says where its
+-- sentences and paragraphs end, with a line break ("\n" as the game writes them, or a real one): each
+-- starts a line, and a blank line stays. Nothing is guessed from a full stop, which also ends "St." in a
+-- name. A paragraph longer than `width` is broken between its words (Theme.wrap, in `font`, by default the
+-- dialog's own UIFont.Small, which is the one it measures with). A word wider than the width alone is cut
+-- with "...", not left to widen the dialog.
 function Ask.wrap(text, width, font)
     width = width or Ask.maxTextWidth()
     font = font or UIFont.Small
     local lines = {}
-    -- The text's own line breaks ("\\n" as the game writes them) stay; a sentence ends at . ? or !
-    -- followed by a space and a capital letter or a digit.
-    for paragraph in string.gmatch(string.gsub(text, "\\n", "\n") .. "\n", "(.-)\n") do
-        local rest = paragraph
-        while rest ~= "" do
-            local s, e = string.find(rest, "[%.%?!]%s+[%u%d]")
-            local sentence
-            if s then sentence, rest = string.sub(rest, 1, s), string.sub(rest, e) else sentence, rest = rest, "" end
-            for _, line in ipairs(Theme.wrap(sentence, width, font)) do lines[#lines + 1] = Theme.fit(line, width, font) end
+    local all = string.gsub(string.gsub(text, "\\n", "\n"), "\n+$", "")
+    for paragraph in string.gmatch(all .. "\n", "(.-)\n") do
+        if paragraph == "" then lines[#lines + 1] = ""
+        else
+            for _, line in ipairs(Theme.wrap(paragraph, width, font)) do lines[#lines + 1] = Theme.fit(line, width, font) end
         end
     end
     return table.concat(lines, "\n")
@@ -128,8 +134,9 @@ end
 function Ask.confirm(intent, text, fn)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
-    local w, h = 380, 120
-    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, Ask.wrap(text), true, nil, function(_, button)
+    local shown = Ask.wrap(text)
+    local w, h = ISModalDialog.CalcSize(380, 120, shown)
+    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, shown, true, nil, function(_, button)
         if button.internal ~= "YES" then
             trace:finish(false, "cancelled")
             return
