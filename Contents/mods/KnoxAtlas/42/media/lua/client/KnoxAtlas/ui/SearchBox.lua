@@ -53,6 +53,9 @@ function SearchBox:createChildren()
             -- Ticks the highlighted result without leaving the keyboard.
             local row = self.list.rows[self.list.index]
             if row and row.tick then row.tick.flip(row) end
+        -- The menu key opens the highlighted row's menu, as in a list that has the keyboard (Rows.onKey).
+        elseif key == Keyboard.KEY_APPS or (key == Keyboard.KEY_F10 and isShiftKeyDown()) then
+            if self.list.index > 0 then self.list:openMenu(self.list.index) end
         end
     end
     self.entry.onMouseWheel = function(_, del) return self.list:onMouseWheel(del) end
@@ -202,7 +205,8 @@ function SearchBox:choose(i)
     end
     local row = self.list.rows[i]
     if row and row.result then self:pick(row.result, "keyboard")
-    elseif row and row.run then Log.guard("search:command", row.run, row) end
+    elseif row and row.run then Log.guard("search:command", row.run, row)
+    elseif row and row.explain and not row.menu then self.list:openMenu(i) end
 end
 
 -- Every setting with its name and the words of its explanation, for search.
@@ -466,12 +470,12 @@ function SearchBox:show(text, job, began)
         problem = nil
     end
     if problem == "pattern" then rows[#rows + 1] = { title = t("searchBad"), sub = job.detail or "" }
-    elseif problem == "slow" then rows[#rows + 1] = { title = t("searchSlow") }
+    elseif problem == "slow" then rows[#rows + 1] = { title = t("searchSlow"), explain = { t("searchSlowWhy") } }
     elseif problem == "field" then rows[#rows + 1] = { title = t("searchBadField", job.detail or ""), lines = { t("searchFields") } }
     elseif problem == "value" then rows[#rows + 1] = { title = t("searchBadValue", job.detail or "") }
     elseif problem == "syntax" then rows[#rows + 1] = { title = t("searchBadSyntax", job.detail or "") }
     elseif problem == "nothing" then rows[#rows + 1] = { title = t("searchNothingCalled", job.detail or "") }
-    elseif problem == "broad" then rows[#rows + 1] = { title = t("searchTooBroad", job.detail or "") }
+    elseif problem == "broad" then rows[#rows + 1] = { title = t("searchTooBroad", job.detail or ""), explain = { t("searchTooBroadWhy", job.detail or "") } }
     elseif problem == "notrip" then rows[#rows + 1] = { title = t("searchNoTrip") }
     elseif problem == "uncovered" then
         -- Some part no stop could supply: unknown stops are said, not counted as "no".

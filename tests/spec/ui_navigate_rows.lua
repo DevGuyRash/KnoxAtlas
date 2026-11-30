@@ -273,9 +273,13 @@ test("the route says what a quiet route goes by: both layers, the sightings, or 
         Options.world.riskMap = false
         row = Navigate.riskRow()
         eq(row.title, "quietSightingsOnly(1)") eq(row.sub, "quietSightingsTag(10 h 00 min)")
+        -- Nothing to go by: with the sightings on but none seen, "not seen lately" is true; with them off it is not what is said.
+        Sightings.reset()
+        row = Navigate.riskRow()
+        eq(row.title, "quietNone()") eq(row.sub, "quietNoneTag()") eq(row.explain[1], "quietNoneHelp()", "sightings on, none seen")
         Options.world.sightings = false
         row = Navigate.riskRow()
-        eq(row.title, "quietNone()") eq(row.sub, "quietNoneTag()") eq(row.explain[1], "quietNoneHelp()")
+        eq(row.title, "quietNone()") eq(row.sub, "quietNoneTag()") eq(row.explain[1], "quietNoneOffHelp()", "sightings off")
         Options.world.riskMap = nil
         row = Navigate.riskRow()
         eq(row.title, "quietMapOnly()") eq(row.sub, "quietMapOnlyTag()") eq(row.explain[1], "quietMapOnlyHelp()")

@@ -74,29 +74,40 @@ local ONE_LINE = {
     { "a chosen road out of reach", say("conflict"), true },
     { "what keeps it out of reach", say("conflictTag"), true },
     { "left the planned way", say("offProposal", "3"), true },
-    { "what to do about it", say("offProposalHelp"), true },
+    { "something in the way", say("offProposalTag"), true },
     { "a road choice no longer on the map", say("roadLost", "Main St"), true },
-    { "what to do about it", say("roadLostHelp"), true },
-    { "straight line, no road", say("whyNoRoad"), true },
-    { "straight line, no connected road", say("whyNoWay"), true },
-    { "straight line, avoided roads", say("whyAvoided"), true },
-    { "straight line, chosen road", say("whyChosen"), true },
+    { "a road choice not in use", say("roadLostTag"), true },
     -- The cards.
     { "nothing remembered", say("memoryNothing") },
-    { "searched, basement not loaded (the card's header, beside no icon)", say("searchedOfBelow", "2", "5") },
     { "loot here, the longest tag", say("lootHere", say("lootTag_rule")) },
     { "loot is off", say("lootOffShort") },
 }
-test("the titles and tags of the rows shortened by the wording pattern are one line at the dock's narrowest width", function()
-    for _, e in ipairs(ONE_LINE) do
-        local w = Theme.width(e[2])
-        assert(w <= room(e[3]), string.format("%s is %d px, the room is %d: %s", e[1], w, room(e[3]), e[2]))
-    end
-end)
+-- The card's header: the title above and the subtitle beside the icon, as Dock:prerender draws them: the distance and direction, then the
+-- state of the search, from the icon to 10 px short of the edge.
+local function headerRoom() return NARROW - (Theme.pad + 34) - 10 end
 
-test("the room is what the dock gives: 326 px beside nothing, 292 px beside an icon at 346 px", function()
+-- Both text sizes. The stand-in font is as wide whatever the size (the game's Medium font is wider than its Small one, and was not
+-- measured here), so what the large setting changes in this test is the padding.
+for _, large in ipairs({ false, true }) do
+    test("the titles and tags of the rows shortened by the wording pattern are one line at the dock's narrowest width" .. (large and ", with large text" or ""), function()
+        Theme.apply(large, false)
+        for _, e in ipairs(ONE_LINE) do
+            local w = Theme.width(e[2])
+            assert(w <= room(e[3]), string.format("%s is %d px, the room is %d: %s", e[1], w, room(e[3]), e[2]))
+        end
+        -- A header with the longest of what comes before the state: "12.5 km NW", then two figures of two digits.
+        local header = "12.5 km NW" .. "  -  " .. say("searchedOfBelow", "12", "20")
+        assert(Theme.width(header) <= headerRoom(), string.format("the header is %d px, the room is %d: %s", Theme.width(header), headerRoom(), header))
+        Theme.apply(false, false)
+    end)
+end
+
+test("the room is what the dock gives: 326 px beside nothing, 292 px beside an icon at 346 px; 322 and 288 with large text's padding", function()
     -- 346 less the padding on both sides (8 + 8 + 4 = 20) is 326; an icon takes 28 and 6 more.
-    eq(room(false), 326) eq(room(true), 292)
+    eq(room(false), 326) eq(room(true), 292) eq(headerRoom(), 294)
+    Theme.apply(true, false)
+    eq(room(false), 322) eq(room(true), 288) eq(headerRoom(), 292)
+    Theme.apply(false, false)
 end)
 
 -- Nothing true is dropped ---------------------------------------------------------------------------------------------
@@ -115,10 +126,37 @@ local MOVED = {
     fuelWhyNoTank = "This vehicle's tank cannot be read, so fuel is not known",
     fuelWhyWorking = "The route is still being worked out, so how much fuel it needs is not known yet.",
     fuelWhyUnlearned = "Fuel use not learned yet for this vehicle (%1 of %2 drives)",
+    searchedOfBelowWhy = "%1 of at least %2 containers searched; a basement was never loaded to be counted",
+    offProposalHelp = "Something may be in the way. Avoid this road if possible?",
+    roadLostHelp = "It is not being used. Right-click to forget it.",
+    searchSlowWhy = "That pattern takes too long to try on everything. Try a simpler one.",
+    searchTooBroadWhy = "%1 matches too many things to look up together. Narrow it down.",
+    memoryNothingWhy = "Nothing remembered yet: containers you look into are remembered here.",
+    whyAvoided = "straight line: every way uses a road you avoid",
     fuelWhyUnlearnedTow = "Fuel use not learned yet for this vehicle with this trailer (%1 of %2 drives)",
 }
 test("the sentences behind the shortened rows are kept, word for word", function()
     for key, sentence in pairs(MOVED) do eq(strings["UI_KnoxAtlas_" .. key], sentence, key) end
+end)
+
+test("the roads notice keeps that searches wait, and the door menu keeps the basement sentence", function()
+    assert(string.find(say("roadsMissing"), "search waits", 1, true), say("roadsMissing"))
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Memory = require "KnoxAtlas/Memory"
+    local saved = Memory.totals
+    Memory.totals = function() return { looted = 2, looked = 2, known = 5, complete = false, missing = 1 } end
+    local ok, why = pcall(function()
+        local old = getText
+        getText = function(key, ...) return say((string.gsub(key, "^UI_KnoxAtlas_", "")), ...) end
+        eq(Actions.searchedText("b"), "2 of 5+, basement unread")
+        eq(Actions.searchedWhy("b"), "2 of at least 5 containers searched; a basement was never loaded to be counted")
+        getText = old
+    end)
+    Memory.totals = saved
+    if not ok then error(why, 0) end
+    Memory.totals = function() return { looked = 2, known = 5, complete = true, missing = 0 } end
+    eq(Actions.searchedWhy("b"), nil, "nothing to say when none is missing")
+    Memory.totals = saved
 end)
 
 test("what the quiet route went by before is still said: unseen is not safe, and sightings are places", function()

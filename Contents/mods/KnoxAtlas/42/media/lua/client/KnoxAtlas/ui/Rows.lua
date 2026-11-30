@@ -267,7 +267,9 @@ end
 
 function Rows:activate(i)
     local row = self.rows[i]
-    if row and row.run then Log.guard("rows:run", row.run, row) end
+    if row and row.run then Log.guard("rows:run", row.run, row)
+    -- A row that only explains itself: a click, Enter and the A button open the explanation.
+    elseif row and row.explain and not row.menu then self:openMenu(i) end
 end
 
 function Rows:openMenu(i)

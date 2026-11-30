@@ -1238,6 +1238,13 @@ function Actions.searchedText(id)
     return t("searchedOfKnown", seen, known)
 end
 
+-- The whole sentence behind "2 of 5+, basement unread": nil unless a basement was never counted.
+function Actions.searchedWhy(id)
+    local total = Memory.totals(id)
+    if total.complete or total.missing <= 0 then return nil end
+    return t("searchedOfBelowWhy", tostring(total.looked), tostring(total.known))
+end
+
 local function containerChildren(ctx)
     local record = ctx.record
     -- The loot window may replace the record while the menu is open.
@@ -1281,6 +1288,8 @@ local function doorChildren(ctx)
     return {
         { id = "status", info = true, label = function() return Actions.searchedText(b.id) end,
             when = function() return state ~= nil and (state.known or 0) > 0, "nothing counted yet" end },
+        { id = "statusWhy", info = true, label = function() return Actions.searchedWhy(b.id) end,
+            when = function() return Actions.searchedWhy(b.id) ~= nil, "every container counted or none missing" end },
         { id = "done", label = t("markDone"), when = function() return not (state and state.done), "already marked" end, run = function() Memory.markBuilding(b.id, "done", true) end },
         { id = "undone", label = t("markNotDone"), when = function() return state ~= nil and state.done == true, "not marked" end, run = function() Memory.markBuilding(b.id, "done", nil) end },
         { id = "map", label = t("showOnMap"), run = function() return Actions.openMap(b.cx, b.cy, function() Select.target(Targets.building(b)) end) end },

@@ -227,20 +227,24 @@ local copy = Util.copy
 -- stops, road choices and areas, and a picked result (Picked.lua). A route or collection read from a
 -- file that is not the player's own is rebuilt from these alone, and an export is written from these
 -- alone, so a field this version does not know is neither kept nor handed on. Left out on purpose,
--- because they describe the live trip or are worked out again: a plan's `active` and `draftWhy`, and a
--- road choice's `lost`. Values of the wrong type are left out, never turned into something else.
+-- because they describe the live trip or are worked out again: a plan's `active` and `draftWhy`, a
+-- road choice's `lost`, and what Places.template takes out of a saved route (a stop's done, skipped and
+-- withoutRoad, a road choice's passed). Values of the wrong type are left out, never turned into something
+-- else. Names and notes to read are cut to LONGEST (`str`); what is looked up by (a street's name, a
+-- building's id, the keys of a picked result) is kept whole (`whole`), as a cut one would find nothing.
 local function str(v) return type(v) == "string" and string.sub(v, 1, LONGEST) or nil end
+local function whole(v) return type(v) == "string" and v or nil end
 local function num(v) return Util.num(v) and v or nil end
 local function flag(v) if type(v) == "boolean" then return v end return nil end
 -- A road: the street's name and a point on it (Roads.keyOf).
 local function road(k)
     if type(k) ~= "table" then return nil end
-    return { street = str(k.street), x = num(k.x), y = num(k.y) }
+    return { street = whole(k.street), x = num(k.x), y = num(k.y) }
 end
 
-local STOP_FLAGS = { "locked", "optional", "back", "done", "skipped", "withoutRoad" }
+local STOP_FLAGS = { "locked", "optional", "back" }
 function Places.cleanRoute(r)
-    local out = { name = str(r.name), rid = str(r.rid), from = str(r.from), trip = str(r.trip), objective = str(r.objective),
+    local out = { name = str(r.name), rid = whole(r.rid), from = whole(r.from), trip = whole(r.trip), objective = str(r.objective),
         avoidHighways = r.avoidHighways == true, nextId = num(r.nextId), floorsKnown = r.floorsKnown == true or nil,
         stops = {}, vias = {}, avoid = {}, prefer = {}, areas = {} }
     if type(r.tags) == "table" then
@@ -250,7 +254,7 @@ function Places.cleanRoute(r)
         out.tags = #tags > 0 and tags or nil
     end
     for _, s in ipairs(r.stops or {}) do
-        local c = { id = num(s.id), name = str(s.name), x = num(s.x), y = num(s.y), z = num(s.z), building = str(s.building), after = num(s.after), dwell = num(s.dwell) }
+        local c = { id = num(s.id), name = str(s.name), x = num(s.x), y = num(s.y), z = num(s.z), building = whole(s.building), after = num(s.after), dwell = num(s.dwell) }
         if type(s.box) == "table" and num(s.box[1]) and num(s.box[2]) and num(s.box[3]) and num(s.box[4]) then c.box = { s.box[1], s.box[2], s.box[3], s.box[4] } end
         if type(s.approach) == "table" then c.approach = { x = num(s.approach.x), y = num(s.approach.y) } end
         for _, name in ipairs(STOP_FLAGS) do c[name] = flag(s[name]) end
@@ -258,7 +262,7 @@ function Places.cleanRoute(r)
     end
     for _, v in ipairs(r.vias or {}) do
         if type(v) == "table" and type(v.key) == "table" then
-            local c = { key = road(v.key), stop = num(v.stop), heading = str(v.heading), passed = v.passed == true or nil }
+            local c = { key = road(v.key), stop = num(v.stop), heading = whole(v.heading) }
             if type(v.part) == "table" then c.part = { x1 = num(v.part.x1), y1 = num(v.part.y1), x2 = num(v.part.x2), y2 = num(v.part.y2) } end
             out.vias[#out.vias + 1] = c
         end
@@ -284,8 +288,8 @@ function Places.cleanCollection(c)
     local out = { name = str(c.name), query = str(c.query), total = num(c.total), members = {} }
     for _, m in ipairs(c.members or {}) do
         if type(m) == "table" then
-            out.members[#out.members + 1] = { key = str(m.key), kind = str(m.kind), title = str(m.title), x = num(m.x), y = num(m.y),
-                id = (type(m.id) == "number" and num(m.id)) or str(m.id) }
+            out.members[#out.members + 1] = { key = whole(m.key), kind = whole(m.kind), title = str(m.title), x = num(m.x), y = num(m.y),
+                id = (type(m.id) == "number" and num(m.id)) or whole(m.id) }
         end
     end
     return out
@@ -417,7 +421,11 @@ function Places.importApply(plan)
         end
         collections[#collections + 1] = c
     end
-    for _, r in ipairs(plan.routes) do routes[#routes + 1] = r end
+    -- A route from a file is its own saving: it takes none of the other person's ids for a saving or a trip.
+    for _, r in ipairs(plan.routes) do
+        r.rid, r.trip, r.from = Util.uid(), nil, nil
+        routes[#routes + 1] = r
+    end
     for _, p in ipairs(list) do p.from = nil end
     Util.sortBy(routes, function(r) return string.lower(r.name) end)
     Util.sortBy(collections, function(r) return string.lower(r.name) end)

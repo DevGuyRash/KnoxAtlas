@@ -87,7 +87,11 @@ function Navigate.riskRow()
         local title = map and t("quietSightings", tostring(n)) or t("quietSightingsOnly", tostring(n))
         return { title = title, sub = t("quietSightingsTag", ago), explain = { t("quietSightingsHelp", ago) }, icon = "map_skull" }
     end
-    if not map then return { title = t("quietNone"), sub = t("quietNoneTag"), explain = { t("quietNoneHelp") }, icon = "map_skull" } end
+    -- The sentence says which of the two is why: sightings off, or on and none seen lately.
+    if not map then
+        local why = seen and t("quietNoneHelp") or t("quietNoneOffHelp")
+        return { title = t("quietNone"), sub = t("quietNoneTag"), explain = { why }, icon = "map_skull" }
+    end
     if not seen then return { title = t("quietMapOnly"), sub = t("quietMapOnlyTag"), explain = { t("quietMapOnlyHelp") }, icon = "map_skull" } end
     return { title = t("quietNoSightings"), sub = t("quietNoSightingsTag"), explain = { t("quietNoSightingsHelp") }, icon = "map_skull" }
 end
@@ -127,7 +131,7 @@ function Navigate.view(placeMenu, centerOn)
             local target = Targets.stop(e.stop)
             -- The light on a line of its own: the subtitle is one line, cut to fit.
             local text = Navigate.etaText(e)
-            rows[#rows + 1] = { title = e.stop.name, sub = not e.dusk and text or nil, lines = e.dusk and { text, e.dusk } or nil, number = tostring(i), menu = placeMenu and placeMenu(target) or nil,
+            rows[#rows + 1] = { title = e.stop.name, lines = e.dusk and { text, e.dusk } or { text }, number = tostring(i), menu = placeMenu and placeMenu(target) or nil,
                 run = centerOn and function() centerOn(e.stop.x, e.stop.y) end or nil }
         end
     end

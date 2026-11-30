@@ -1,13 +1,16 @@
 -- What an export holds and what an import keeps: a route or collection is rebuilt from the fields the mod uses, so a field from
--- someone else's file is neither kept nor written again, and every field the mod uses survives a round trip. Expected values are written
--- out by hand from the fields of a plan (Route.lua), its stops, road choices and areas, and of a picked result (Picked.lua), never from
--- the code under test.
+-- someone else's file is neither kept nor written again, and every field a saved route has survives a round trip. The route is built
+-- through the Route API (every rule, every kind of road choice, an area, the way back) and compared with Places.template of the plan, which
+-- is what the mod itself saves; the unknown fields are planted by hand.
 --   lua5.1 tests/run.lua [path to the game's media folder] export_whitelist
 package.path = "tests/?.lua;" .. package.path
 local T = require "lib"
 local test, eq = T.test, T.eq
 
 local Json = require "KnoxAtlas/Json"
+local Roads = require "KnoxAtlas/Roads"
+local Route = require "KnoxAtlas/Route"
+local Trip = require "KnoxAtlas/Trip"
 local Places = require "KnoxAtlas/Places"
 local Store = require "KnoxAtlas/Store"
 T.quietLog()
@@ -15,6 +18,9 @@ T.quietLog()
 local files, worldName = {}, "Test"
 T.installGame({ files = function() return files end, worldName = function() return worldName end })
 T.index()
+local px, py = 100, 10
+Route.env = { position = function() return px, py end, driving = function() return true end }
+Trip.env = { now = function() return 0 end, arrive = function() return 15 end }
 
 -- The names of a table's fields, sorted and joined: what a record holds, without its values.
 local function names(t)
@@ -31,41 +37,37 @@ local function same(a, b, path)
     for k, v in pairs(a) do same(v, b[k], path .. "." .. tostring(k)) end
 end
 
--- A saved route with every field a plan carries that a saved route keeps (a saved route is a template: what was reached or skipped, the
--- roads driven and whether it was being followed are left out of it).
-local function everything()
-    return {
-        stops = {
-            { id = 1, name = "Depot", x = 10, y = 20, z = 1, box = { 8, 18, 14, 24 }, building = "8:18:b0", locked = true, optional = false, after = nil, dwell = 15 },
-            { id = 2, name = "Farm", x = 300, y = 40, z = nil, after = 1, approach = { x = 290, y = 44 }, optional = true },
-            { id = 3, name = "Back", x = 12, y = 22, back = true, locked = true },
-        },
-        vias = { { key = { street = "Main St", x = 150, y = 100 }, stop = 2, heading = "NE", part = { x1 = 120, y1 = 100, x2 = 180, y2 = 100 } },
-            { key = { street = "A St", x = 100, y = 40 }, stop = 1 } },
-        avoid = { { street = "Old Railroad", x = 200, y = 50 }, { street = "B St", x = 300, y = 40, soft = true } },
-        prefer = { { street = "Back St", x = 200, y = 0 } },
-        areas = { { x = 500, y = 500, r = 60, hard = true }, { x = 600, y = 600, r = 30 } },
-        objective = "quiet", avoidHighways = true, nextId = 4, floorsKnown = true,
-        trip = "1700000000123-1-42", from = "1700000000000-1-7",
-    }
+-- A plan made the way the player makes one: stops with every rule, the way back, every kind of road choice (a road to use with a heading,
+-- with a part, one to avoid, to avoid if possible, to prefer), an area of each kind, an objective and the highways. One stop is
+-- reached and one road driven, which a saved route does not keep.
+local function made()
+    Route.clear() Route.resetUndo()
+    local depot = Route.goTo({ name = "Depot", x = 100, y = 40, z = 1, box = { 98, 38, 104, 44 }, building = "98:38:b0" })
+    local farm = Route.addStop({ name = "Farm", x = 300, y = 40 }, "last")
+    local shop = Route.addStop({ name = "Shop", x = 10, y = 100 }, "last")
+    assert(Route.setRule(depot, "locked", true) and Route.setRule(depot, "dwell", 15) and Route.setRule(depot, "z", 1))
+    assert(Route.setRule(farm, "approach", { x = 300, y = 10 }) and Route.setRule(farm, "optional", true) and Route.setRule(farm, "after", depot.id))
+    assert(Route.setReturn(true), "the way back")
+    local main = Roads.at(200, 100, 10)
+    assert(Route.chooseRoad(main, "use", "E", { x1 = 190, y1 = 100, x2 = 196, y2 = 100 }, farm))
+    assert(Route.chooseRoad(Roads.at(100, 20, 10), "use", nil, nil, depot))
+    assert(Route.chooseRoad(Roads.at(300, 20, 10), "avoid"))
+    assert(Route.chooseRoad(Roads.at(200, 0, 10), "soft"))
+    assert(Route.chooseRoad(Roads.at(950, 900, 10), "prefer"))
+    assert(Route.addArea(500, 500, 60, true) and Route.addArea(600, 600, 30, false))
+    Route.setObjective("quiet") Route.setHighways(true)
+    Route.setDone(shop, true)
+    for _, v in ipairs(Route.plan.vias) do v.passed = true v.lost = nil end
+    return Route.plan
 end
 
--- The route as exported in full: the same, with the name and the saving's id the mod gave it, and the tags.
-local function expectedRoute(rid)
-    local r = everything()
-    r.name, r.rid, r.tags, r.t = "Run", rid, { "food", "north" }, "route"
-    -- optional = false is a rule that is off: it is kept as the plan had it.
-    return r
-end
-
+local function route(rows) for _, r in ipairs(rows) do if r.t == "route" then return r end end end
+local function collectionOf(rows) for _, r in ipairs(rows) do if r.t == "collection" then return r end end end
 local function collection()
     return { name = "Tools", query = "kind:item cat:tool", total = 12, t = "collection",
         members = { { key = "item:Base.Hammer", kind = "item", id = "Base.Hammer", title = "Hammer", x = 10, y = 20 },
             { key = "saved:3", kind = "saved", id = 3, title = "Stash", x = 11, y = 21 } } }
 end
-
-local function route(rows) for _, r in ipairs(rows) do if r.t == "route" then return r end end end
-local function collectionOf(rows) for _, r in ipairs(rows) do if r.t == "collection" then return r end end end
 
 -- The file as written and read back, in another world.
 local function throughAFile(rows)
@@ -81,50 +83,95 @@ local function throughAFile(rows)
     return Places.importPlan((Store.readFile("import.txt"))), written
 end
 
-test("every field a route and a collection use survives an export and an import", function()
+test("a route made through the Route API goes through a file and back as the mod saves it", function()
+    T.town2()
+    px, py = 100, 10
+    local plan = made()
     files = {} worldName = "One" Store.open(1) Places.load()
-    Places.saveRoute("Run", everything())
+    Places.saveRoute("Run", plan)
     eq(Places.tagRoute("Run", { "food", "north" }), true)
-    Places.saveCollection("Tools", collection().members, "kind:item cat:tool", 12)
+    -- What the plan has that a saved route has not is left out by the mod's own template; check it is there to be left out.
+    assert(plan.stops[#plan.stops - 1].done, "a reached stop") assert(plan.vias[1].passed, "a road driven")
+    local saved = Places.routes[1]
+    local want = Places.template(plan)
+    want.name, want.rid, want.tags = "Run", saved.rid, { "food", "north" }
+    assert(#want.vias == 2 and #want.avoid == 2 and #want.prefer == 1 and #want.areas == 2 and #want.stops == 4, "every kind of choice and rule is in the fixture")
+    want.draftWhy = nil
     local rows = Places.exportRows(true)
-    local rid = Places.routes[1].rid
-    assert(rid, "the saving has an id")
-    same(route(rows), expectedRoute(rid), "the exported route")
-    same(collectionOf(rows), collection(), "the exported collection")
-    local plan, written = throughAFile(rows)
-    eq(plan.bad, 0) eq(#plan.routes, 1) eq(#plan.collections, 1)
-    same(plan.routes[1], (function() local r = expectedRoute(rid) r.t = nil return r end)(), "the imported route")
-    local c = collection()
-    c.t = nil
-    same(plan.collections[1], c, "the imported collection")
-    -- And it exports again as it came in.
-    Places.importApply(plan)
-    local again = Places.exportRows(true)
-    same(route(again), expectedRoute(rid), "the route exported again")
-    same(collectionOf(again), collection(), "the collection exported again")
-    assert(string.find(written, "Main St", 1, true) and string.find(written, "8:18:b0", 1, true), "the file holds the fields")
+    local exported = route(rows)
+    exported.t = nil
+    same(exported, want, "the route as exported")
+    exported.t = "route"
+    local imported, written = throughAFile(rows)
+    eq(imported.bad, 0) eq(#imported.routes, 1)
+    Places.importApply(imported)
+    local back = Places.routes[1]
+    -- The saving's ids are the importing world's own: new saving, no trip on it.
+    assert(back.rid and back.rid ~= saved.rid, "a new saving id") eq(back.trip, nil) eq(back.from, nil)
+    back.rid, want.rid, want.trip, want.from = nil, nil, nil, nil
+    same(back, want, "the route imported")
+    assert(string.find(written, "Main St", 1, true) and string.find(written, "98:38:b0", 1, true), "the file holds the fields")
     worldName = "Test"
 end)
 
-test("a plain export keeps every field of a route but its tags and the ids of its saving and trip, and of a collection but its search", function()
+test("a plain export of the same route keeps every field but its tags and the ids of its saving and trip", function()
+    T.town2()
+    px, py = 100, 10
+    local plan = made()
     files = {} worldName = "One" Store.open(1) Places.load()
-    Places.saveRoute("Run", everything())
-    eq(Places.tagRoute("Run", { "food" }), true)
+    Places.saveRoute("Run", plan)
+    Places.tagRoute("Run", { "food" })
+    local plain = route(Places.exportRows(false))
+    local want = Places.template(plan)
+    want.name, want.draftWhy, want.rid, want.trip, want.from = "Run", nil, nil, nil, nil
+    plain.t = nil
+    same(plain, want, "the plain route")
+    worldName = "Test"
+end)
+
+test("a collection goes through a file and back as made, with its search in a full export only", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
     Places.saveCollection("Tools", collection().members, "kind:item cat:tool", 12)
-    local rows = Places.exportRows(false)
-    local want = everything()
-    want.name, want.t, want.trip, want.from = "Run", "route", nil, nil
-    same(route(rows), want, "the plain route")
-    -- A saved place that is not among the places exported (this one is not) is not given away by a collection either.
+    local rows = Places.exportRows(true)
+    same(collectionOf(rows), collection(), "the exported collection")
+    local plan = throughAFile(rows)
     local c = collection()
-    c.query, c.members = nil, { c.members[1] }
-    same(collectionOf(rows), c, "the plain collection")
+    c.t = nil
+    same(plan.collections[1], c, "the imported collection")
+    -- A saved place that is not among the places exported (this one is not) is not given away by a collection either.
+    files = {} worldName = "One" Store.open(1) Places.load()
+    Places.saveCollection("Tools", collection().members, "kind:item cat:tool", 12)
+    local plain = collectionOf(Places.exportRows(false))
+    c.query, c.members, c.t = nil, { c.members[1] }, "collection"
+    same(plain, c, "the plain collection")
+    worldName = "Test"
+end)
+
+test("a road is found again after a round trip, whatever the length of its street's name", function()
+    -- A modded street with a name of 250 bytes: Roads.keyOf keeps it whole and Roads.fromKey needs it exactly.
+    local long = string.rep("Long Street ", 21)
+    eq(#long > 200, true)
+    Roads.build({ T.street(long, 8, 0, 100, 400, 100), T.street("A St", 6, 100, 0, 100, 96) })
+    px, py = 100, 10
+    Route.clear() Route.resetUndo()
+    local goal = Route.goTo({ name = "Goal", x = 300, y = 100 })
+    local edge = Roads.at(200, 100, 10)
+    assert(edge and edge.street.name == long, "the long street")
+    assert(Route.chooseRoad(edge, "use", nil, nil, goal))
+    files = {} worldName = "One" Store.open(1) Places.load()
+    Places.saveRoute("Long", Route.plan)
+    local plan = throughAFile(Places.exportRows(true))
+    local key = plan.routes[1].vias[1].key
+    eq(key.street, long) eq(#key.street, #long)
+    assert(Roads.fromKey(key), "the road resolves")
     worldName = "Test"
 end)
 
 test("a field the mod does not use, in a route or collection read from another file, is neither kept nor exported", function()
-    local foreign = everything()
-    foreign.name, foreign.t = "Theirs", "route"
+    T.town2()
+    px, py = 100, 10
+    local foreign = Places.template(made())
+    foreign.name, foreign.t, foreign.rid = "Theirs", "route", "THEIR-RID"
     foreign.secret = "SECRET-ROUTE"
     foreign.account = "SECRET-ACCOUNT"
     foreign.active = true
@@ -135,6 +182,7 @@ test("a field the mod does not use, in a route or collection read from another f
     foreign.stops[3].owner = "SECRET-OWNER"
     foreign.vias[1].extra = "SECRET-VIA"
     foreign.vias[1].lost = true
+    foreign.vias[1].passed = true
     foreign.vias[1].key.extra = "SECRET-KEY"
     foreign.vias[1].part.extra = "SECRET-PART"
     foreign.avoid[1].extra = "SECRET-AVOID"
@@ -147,30 +195,35 @@ test("a field the mod does not use, in a route or collection read from another f
     local plan, written = throughAFile({ { t = "knoxatlas", format = 1 }, foreign, theirs })
     assert(string.find(written, "SECRET-ROUTE", 1, true), "the foreign file does carry the fields")
     eq(plan.bad, 0) eq(#plan.routes, 1) eq(#plan.collections, 1)
-    -- What is kept: the fields the mod uses (done, being one of a stop's, stays; active, a trip's, does not).
+    -- Only what a saved route has: no active, no draft, nothing reached or driven, no road's `lost`.
     local kept = plan.routes[1]
-    eq(names(kept), "areas,avoid,avoidHighways,floorsKnown,from,name,nextId,objective,prefer,stops,trip,vias")
-    eq(names(kept.stops[1]), "box,building,done,dwell,id,locked,name,optional,x,y,z")
-    eq(names(kept.stops[2]), "after,approach,id,name,optional,x,y")
+    eq(names(kept), "areas,avoid,avoidHighways,floorsKnown,name,nextId,objective,prefer,rid,stops,trip,vias")
+    for _, s in ipairs(kept.stops) do
+        assert(not string.find(names(s), "done", 1, true) and not string.find(names(s), "skipped", 1, true) and not string.find(names(s), "withoutRoad", 1, true), names(s))
+        assert(not string.find(names(s), "extra", 1, true) and not string.find(names(s), "owner", 1, true), names(s))
+    end
+    for _, v in ipairs(kept.vias) do eq(names(v):find("passed", 1, true), nil) eq(names(v):find("lost", 1, true), nil) eq(names(v):find("extra", 1, true), nil) end
     eq(names(kept.stops[2].approach), "x,y")
-    eq(names(kept.stops[3]), "back,id,locked,name,x,y")
-    eq(names(kept.vias[1]), "heading,key,part,stop")
     eq(names(kept.vias[1].key), "street,x,y") eq(names(kept.vias[1].part), "x1,x2,y1,y2")
-    eq(names(kept.avoid[1]), "street,x,y") eq(names(kept.prefer[1]), "street,x,y") eq(names(kept.areas[1]), "hard,r,x,y")
+    eq(names(kept.avoid[1]):find("extra", 1, true), nil) eq(names(kept.prefer[1]):find("extra", 1, true), nil) eq(names(kept.areas[1]):find("extra", 1, true), nil)
     eq(names(plan.collections[1]), "members,name,query,total")
     eq(names(plan.collections[1].members[1]), "id,key,kind,title,x,y")
-    -- Applied and exported again, nothing of it is in the file.
+    -- Applied, the route is a saving of its own, and exported again nothing of the file is in it.
     Places.importApply(plan)
+    assert(Places.routes[1].rid ~= "THEIR-RID", "the other person's saving id is not kept")
     local out = Json.encode(Places.exportRows(true))
     assert(not string.find(out, "SECRET", 1, true), "an unknown field was exported again: " .. out)
+    assert(not string.find(out, "THEIR-RID", 1, true), "the other person's id was exported again")
     local saved = Json.encode(Places.routes) .. Json.encode(Places.collections)
     assert(not string.find(saved, "SECRET", 1, true), "an unknown field was kept: " .. saved)
     worldName = "Test"
 end)
 
 test("a field a newer version wrote to the player's own routes is kept for them and is not exported", function()
+    T.town2()
+    px, py = 100, 10
     files = {} worldName = "One" Store.open(1) Places.load()
-    Places.saveRoute("Run", everything())
+    Places.saveRoute("Run", made())
     Places.saveCollection("Tools", collection().members, nil, 2)
     -- As if read from a file a newer version wrote.
     Places.routes[1].future = "FUTURE-ROUTE"
@@ -186,7 +239,9 @@ test("a field a newer version wrote to the player's own routes is kept for them 
 end)
 
 test("a value of the wrong type in a field the mod uses is left out, not turned into something else", function()
-    local row = everything()
+    T.town2()
+    px, py = 100, 10
+    local row = Places.template(made())
     row.name, row.t = "Odd", "route"
     row.stops[1].building = 7
     row.stops[1].box = { 1, 2, "x", 4 }
