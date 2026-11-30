@@ -35,11 +35,14 @@ function Ask.text(intent, title, default, fn, empty, longest)
     -- in its snapshot (javap: Core.updateKeyboard at the end of the frame; KeyboardStateCache swapped once a frame), so once the
     -- entry has let the keyboard go that same press would reach the map or a question the answer asks ("replace it?") and
     -- answer it. An eaten key's press is not passed on and its release clears the eating (GameKeyboard.update), so only the
-    -- key that is down is eaten: Return, or the keypad's Enter.
+    -- key that entered is eaten: Return, or the keypad's Enter. Which one is the key event being handled now: the entry is
+    -- called from Core.updateKeyboard, which takes the events in turn with Keyboard.next and passes Keyboard.getEventKey to the
+    -- entry (javap), so getEventKey is that key while this runs. The keys held now would not do: a key let go before its event
+    -- is handled is held by no one, and eating a key that was not pressed swallows its next press.
     box.entry.onCommandEntered = function()
         if not box.yes.enable then return end
-        local numpad = Keyboard.isKeyDown(Keyboard.KEY_NUMPADENTER) and not Keyboard.isKeyDown(Keyboard.KEY_RETURN)
-        GameKeyboard.eatKeyPress(numpad and Keyboard.KEY_NUMPADENTER or Keyboard.KEY_RETURN)
+        local key = Keyboard.getEventKey()
+        if key == Keyboard.KEY_RETURN or key == Keyboard.KEY_NUMPADENTER then GameKeyboard.eatKeyPress(key) end
         box:onClick(box.yes)
     end
     box.entry.onOtherKey = function(_, key) if key == Keyboard.KEY_ESCAPE then box:onClick(box.no) end end

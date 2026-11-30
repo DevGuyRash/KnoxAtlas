@@ -57,9 +57,11 @@ getSpecificPlayer = function() return nil end
 getSandboxOptions = function() return { getOptionByName = function() return nil end } end
 -- The LWJGL key codes the game's Keyboard class holds.
 -- Keyboard.isKeyDown: the keys held now (the live state, org.lwjglx.input.Keyboard), as a test sets them.
-local held = {}
+local held, eventKey = {}, nil
 Keyboard = { KEY_ESCAPE = 1, KEY_RETURN = 28, KEY_SPACE = 57, KEY_NUMPADENTER = 156, KEY_M = 50, KEY_UP = 200, KEY_DOWN = 208,
-    isKeyDown = function(key) return held[key] == true end }
+    isKeyDown = function(key) return held[key] == true end,
+    -- The key of the event Core.updateKeyboard is handling (it passes Keyboard.getEventKey to the entry; javap), as a test sets it.
+    getEventKey = function() return eventKey end }
 -- GameKeyboard.eatKeyPress as GameKeyboard.update uses it (javap): an eaten key's press is passed to no one, and its release
 -- clears the eating and is passed to no one either.
 local eaten = {}
@@ -570,13 +572,15 @@ end
 -- Review findings ------------------------------------------------------------------------------------------------------------------
 -- A question asked from a text prompt's answer ("A route of that name exists; replace it?" after "Save route as"). While a text entry
 -- has the keyboard (Core.currentTextEntryBox, doingTextEntry), GameKeyboard.update offers no key to the UI manager and Core.updateKeyboard
--- gives Return to the entry's onCommandEntered and any other key to its onOtherKey (javap); removing the box does not take the keyboard
+-- gives Return and the keypad's Enter to the entry's onCommandEntered and any other key to its onOtherKey (javap); removing the box does not take the keyboard
 -- from its entry (only a left click does, Core.UnfocusActiveTextEntryBox). ISTextBox:onClick runs its onclick, then destroys the box
 -- (its Lua). The entry as ISTextEntryBox has it: focus and unfocus (its Lua).
 local focused
 local function typed(key)
+    eventKey = key
     if focused then
-        if key == Keyboard.KEY_RETURN then focused.onCommandEntered(focused) else focused.onOtherKey(focused, key) end
+        -- Core.updateKeyboardAux: Return (28) and the keypad's Enter (156) are onKeyEnter, the entry's onCommandEntered (javap).
+        if key == Keyboard.KEY_RETURN or key == Keyboard.KEY_NUMPADENTER then focused.onCommandEntered(focused) else focused.onOtherKey(focused, key) end
         return
     end
     press(key)
@@ -695,15 +699,22 @@ test("the late press of the Return that entered a name is eaten: the replace que
     eq(replaced, 1, "a fresh Return answers yes")
 end)
 
-test("the keypad's Enter that entered a name is the key eaten, not Return", function()
+test("the keypad's Enter that entered a name is the key eaten, not Return, though it was let go before its event was handled", function()
     openMap()
-    focused, eaten, held = nil, {}, {}
-    Ask.text("route.saveAs", "Save route as", "Home", function() end)
-    held[Keyboard.KEY_NUMPADENTER] = true
-    focused.onCommandEntered(focused)
+    focused, eaten, held, outcomes = nil, {}, {}, {}
+    local replaced, question = 0, nil
+    Ask.text("route.saveAs", "Save route as", "Home", function(name)
+        question = Ask.confirm("route.replace", "A route named " .. name .. " exists; replace it?", function() replaced = replaced + 1 end)
+    end)
+    typed(Keyboard.KEY_NUMPADENTER)                  -- its event handled; no key held any more
     eq(eaten[Keyboard.KEY_NUMPADENTER], true)
     eq(eaten[Keyboard.KEY_RETURN], nil, "Return is not eaten: its next press would be lost")
-    held = {}
+    dispatch(Keyboard.KEY_NUMPADENTER, "press") dispatch(Keyboard.KEY_NUMPADENTER, "release")   -- the late press and release
+    question:update()
+    eq(replaced, 0, "the keypad's Enter that entered the name did not answer the question")
+    eq(question.visible, true)
+    press(Keyboard.KEY_RETURN)
+    eq(replaced, 1, "the next Return is not swallowed: it answers yes")
 end)
 
 test("a key held down when a question opens does not answer it until it has been let go and pressed again", function()
