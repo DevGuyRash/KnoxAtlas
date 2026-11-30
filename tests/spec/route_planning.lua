@@ -352,6 +352,35 @@ test("undo of Skip optional stops puts the skipped stops back and leaves the sto
     eq(Route.redoLast(), true)
     eq(state(), "A:reached,B:skipped,C:skipped,D:open", "redo skips them again")
 end)
+test("redo after undo of Skip optional stops keeps the stops reached in between reached, not skipped", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 })
+    for _, s in ipairs({ { "B", 200 }, { "C", 300 }, { "D", 400 } }) do Route.addStop({ name = s[1], x = s[2], y = 100 }, "last") end
+    Route.setRule(stopNamed("B"), "optional", true) Route.setRule(stopNamed("C"), "optional", true)
+    local function state()
+        local out = {}
+        for _, s in ipairs(Route.plan.stops) do out[#out + 1] = s.name .. ":" .. (s.done and (s.skipped and "skipped" or "reached") or "open") end
+        return table.concat(out, ",")
+    end
+    eq(Route.skipOptional(), 2)
+    eq(Route.undoLast(), true) eq(state(), "A:open,B:open,C:open,D:open")
+    -- The trip reaches A and then B while the skip is undone.
+    px, py = 100, 100 Trip.update(px, py)
+    px, py = 200, 100 Trip.update(px, py)
+    eq(state(), "A:reached,B:reached,C:open,D:open")
+    eq(Route.redoLast(), true)
+    eq(state(), "A:reached,B:reached,C:skipped,D:open", "B was reached, so redo does not skip it; C was not")
+end)
+test("undo of a stop marked reached by hand reopens it; a stop the trip reached stays reached", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 }) Route.addStop({ name = "B", x = 200, y = 100 }, "last")
+    eq(Route.setDone(stopNamed("A"), true), true) eq(stopNamed("A").done, true)
+    eq(Route.undoLast(), true) eq(stopNamed("A").done, nil, "the hand-marked arrival is taken back")
+    px, py = 100, 100 Trip.update(px, py)
+    eq(stopNamed("A").done, true, "reached by the trip this time")
+    Route.addArea(350, 350, 10, false)
+    eq(Route.undoLast(), true) eq(stopNamed("A").done, true, "undo of another change leaves that arrival")
+end)
 test("review: undo after loading another route does not mark that route's stops reached", function()
     files = {} Store.open(1) Places.load()
     town2() px, py = 0, 100

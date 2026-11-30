@@ -552,18 +552,10 @@ function SearchBox:show(text, job, began)
                 row.menu = function(_, sx, sy, list) open(Actions.settingMenu(id), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "listed" then
                 local v = result.listed
-                local Packs = require "KnoxAtlas/Packs"
-                local function name(id) local p = Packs.providers[id] return p and p.manifest and p.manifest.name or id end
-                local parts = { t("kind_listed") }
+                -- Short, so that the age is never cut off: its tag first, then the category. Which
+                -- sources, whether they agree and the dates they give are in Why this result.
+                local parts = { t("kind_listed"), Why.listedTag(v, getTimestamp(), t) }
                 if v.cat then parts[#parts + 1] = v.cat end
-                parts[#parts + 1] = #v.sources > 1 and t("listedMore", name(v.nameFrom or v.sources[1]), tostring(#v.sources - 1)) or t("listedFrom", name(v.sources[1]))
-                if v.independent > 1 then parts[#parts + 1] = t("listedAgree", tostring(v.independent)) end
-                for _, o in ipairs(v.others) do if o.field == "name" then parts[#parts + 1] = t("listedOther", name(o.from), o.value) end end
-                if v.z == nil then parts[#parts + 1] = t("listedNoFloor") end
-                -- Its age, or that it is not known (the sentence is in Why this result).
-                local age = Why.listedAge(v, getTimestamp(), t)
-                parts[#parts + 1] = age and t("listedAge", age) or t("listedAgeNone")
-                for _, text in ipairs(Why.reasons(result.why, t)) do parts[#parts + 1] = text end
                 row.sub = table.concat(parts, "  -  ")
                 row.right = Game.distance(result.d)
                 row.menu = function(_, sx, sy, list)

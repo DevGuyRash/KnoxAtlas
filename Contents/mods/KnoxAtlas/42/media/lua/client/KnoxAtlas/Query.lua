@@ -1090,6 +1090,19 @@ function Query.eval(tree, record, memo)
     return false
 end
 
+-- Whether some value among `have` could satisfy every condition on `field` that must hold (at the
+-- top or in a group; values match as parts, as Query.eval does). True where there is none.
+function Query.couldBe(tree, field, have)
+    for _, node in ipairs(mustHave(tree, field)) do
+        local any = false
+        for _, want in ipairs(node.values) do
+            for _, h in ipairs(have) do if string.find(h, want, 1, true) then any = true end end
+        end
+        if not any then return false end
+    end
+    return true
+end
+
 -- Is there anything to search for?
 function Query.empty(tree) return tree.op == "and" and #tree.list == 0 end
 

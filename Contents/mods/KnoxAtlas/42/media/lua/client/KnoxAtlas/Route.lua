@@ -350,11 +350,14 @@ local quiet = false
 -- kept a plan as a draft, pushed an old one out or restored one is taken back whole. The
 -- two stacks move together, through undo, redo, trimming and clearing.
 Route.undoDrafts, Route.redoDrafts = {}, {}
+-- Stops marked reached by hand and not yet taken back or reopened ("trip:id"): not progress.
+Route.handDone = {}
 -- What remember() let go of, so a change refused after all (forgetLast) leaves undo and
 -- redo as they were; let go once the change is made (changed) or the stacks are reset.
 local before = nil
 function Route.resetUndo()
     Route.undo, Route.redo, Route.undoDrafts, Route.redoDrafts = {}, {}, {}, {}
+    Route.handDone = {}
     before = nil
     -- The legs held for undo and redo (Route.recalculateRoadApproach) go with them.
     for _, l in ipairs(Route.legs) do l.undoTo, l.prev, l.redoTo, l.next = nil, nil, nil, nil end
@@ -430,11 +433,20 @@ local function keepProgress(restored, live)
     -- The name it is saved under now, if it was renamed since.
     restored.name, restored.from = live.name, live.from
     local reached, passed = {}, {}
-    for _, s in ipairs(live.stops) do if s.done and not s.skipped then reached[s.id] = s end end
+    -- A stop marked reached by hand (Route.setDone) is an edit, which undo takes back: only a
+    -- stop the trip reached is progress. Taken back once, it is forgotten.
+    for _, s in ipairs(live.stops) do
+        local key = tostring(live.trip) .. ":" .. tostring(s.id)
+        if s.done and not s.skipped then
+            if not Route.handDone[key] then reached[s.id] = s
+            else Route.handDone[key] = nil end
+        end
+    end
     for _, v in ipairs(live.vias or {}) do if v.passed then passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] = true end end
     for _, s in ipairs(restored.stops) do
         local r = reached[s.id]
-        if r and not s.done then s.done, s.skipped, s.withoutRoad, changedAny = true, nil, r.withoutRoad, true end
+        -- Open, or only skipped in the plan restored: it was reached since, and that stays.
+        if r and (not s.done or s.skipped) then s.done, s.skipped, s.withoutRoad, changedAny = true, nil, r.withoutRoad, true end
     end
     for _, v in ipairs(restored.vias or {}) do
         if passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] and not v.passed then v.passed, changedAny = true, true end
@@ -1305,6 +1317,7 @@ function Route.setDone(stop, done, skipped)
         if bad then return false, "after" end
     end
     remember()
+    Route.handDone[tostring(Route.plan.trip) .. ":" .. tostring(stop.id)] = (done and not skipped) and true or nil
     Route.plan.stops[i].done = done or nil
     Route.plan.stops[i].skipped = done and skipped or nil
     if not done then
