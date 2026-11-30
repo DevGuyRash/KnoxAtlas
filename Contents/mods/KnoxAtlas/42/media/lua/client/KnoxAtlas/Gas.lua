@@ -16,8 +16,10 @@
 -- Only what is left of the route counts: the line from where the player is on the leg being
 -- followed (Route.lineStepper) to the end. Every station of the world that lies near it is measured
 -- against that line, how far off it (`off`) and how far along it (`ahead`); one behind the player is
--- left out; the nearest along the route are kept (Gas.LIMIT), so stations behind or off to the side
--- never take the places of those ahead.
+-- left out. They are ranked by the way there (`way`: ahead along the route and then straight off it),
+-- the first Gas.LIMIT are kept, so a station behind never takes a place, and one a long way to the
+-- side ranks after those on or near the route; but up to Gas.REACH off the route all are measured, and
+-- when more than Gas.LIMIT lie near, the farthest by that way are not listed (out.found says how many).
 --
 -- It is a job in steps, each a count of units, a unit being about 300 Lua VM instructions (counted with
 -- debug.sethook: 16 points taken in about 2,400, 16 blocks' boxes about 350, a block of 32 segments
@@ -29,7 +31,9 @@
 --   in each block whose box is nearer than the best found (as Route.along does), a block a step at most;
 --   the shortlist keeps the nearest few along the route as it goes;
 --   then the shortlist is looked at square by square.
--- Nothing is measured while a leg is still being worked out (the line is a placeholder). If the route
+-- Nothing is measured while a leg is still being worked out (the line is a placeholder): the job ends
+-- at once with `working` set, so it never holds up the work that finishes the route; the player looks
+-- again once the route is ready. If the route
 -- changes while it works it starts again; Gas.publish says whether a finished answer is still for the
 -- route as it is, and moves it on to where the player has got to and the tank as it is now.
 local Names = require "KnoxAtlas/Names"
@@ -82,12 +86,13 @@ function Gas.pumpsOn(square, found)
     end
 end
 
--- Whether a station is past what the tank reaches. `lower` is the least way to it there can be (the
--- straight line from the vehicle, or the way along the route to the nearest point, whichever is
--- more); `estimate` that way and then a straight line from the route to the station (the road from
--- the route is not worked out). `reach` = { lo, est, hi } tiles, or nil (not known). "range": even the
--- most the tank reaches falls short of the least way; "low": the estimate is past the least the tank
--- reaches (it may not be reached); "estimate": the same where there is only one estimate and no range.
+-- Whether a station is past what the tank reaches. `lower` is the least way to it there can be: the
+-- straight line from the vehicle, which no road is shorter than, so a route that comes back past it
+-- does not make it far; `estimate` is the way by the route, ahead along it and then a straight line
+-- from the route to the station (the road from the route is not worked out; the vehicle may find a
+-- shorter way). `reach` = { lo, est, hi } tiles, or nil (not known). "range": even the most the tank
+-- reaches falls short of the straight line; "low": by the route the way is past the least the tank
+-- reaches (it may not be reached that way); "estimate": the same where there is only one estimate.
 function Gas.past(lower, estimate, reach)
     if not reach then return nil end
     if reach.hi and lower > reach.hi then return "range" end
@@ -103,13 +108,13 @@ end
 local function flag(s, reach)
     local x, y = Gas.env.position()
     local straight = Util.dist(x, y, s.building.cx, s.building.cy)
-    return Gas.past(math.max(s.ahead, straight), s.ahead + s.off, reach)
+    return Gas.past(straight, s.ahead + s.off, reach)
 end
 
 -- The job: Gas.job(known) returns the step function and a table that fills in. `known(b)` says whether
 -- the player knows the building (an undiscovered place is not offered). When the step returns true,
 -- out.list is { { building, off (tiles from the route still to go), ahead (tiles along it), loaded,
--- squares, skipped, pumps = { {x, y, level} } } } nearest along the route first, at most Gas.LIMIT,
+-- squares, skipped, pumps = { {x, y, level} } } } the shortest way there first (way = ahead + off), at most Gas.LIMIT,
 -- out.found how many were within reach and ahead, out.behind how many lay behind, out.version the
 -- route's number and out.progress how far along the leg the player was when it was begun.
 function Gas.job(known)
@@ -177,10 +182,10 @@ function Gas.job(known)
         if not c.best or c.best > Gas.REACH then return end
         if c.drop then out.behind = out.behind + 1 return end
         out.found = out.found + 1
-        local entry = { building = c.b, off = c.best, ahead = c.aheadAt, loaded = false, pumps = {}, squares = 0, skipped = 0 }
+        local entry = { building = c.b, off = c.best, ahead = c.aheadAt, way = c.best + c.aheadAt, loaded = false, pumps = {}, squares = 0, skipped = 0 }
         local short = st.short
         local at = #short + 1
-        while at > 1 and (short[at - 1].ahead > entry.ahead or (short[at - 1].ahead == entry.ahead and tostring(short[at - 1].building.id) > tostring(entry.building.id))) do at = at - 1 end
+        while at > 1 and (short[at - 1].way > entry.way or (short[at - 1].way == entry.way and tostring(short[at - 1].building.id) > tostring(entry.building.id))) do at = at - 1 end
         if at > Gas.LIMIT then return end
         table.insert(short, at, entry)
         if #short > Gas.LIMIT then short[#short] = nil end
@@ -276,9 +281,10 @@ function Gas.job(known)
         return units
     end
     local function step()
-        -- A leg still being worked out is a placeholder line: nothing is measured on it yet.
-        if Gas.env.busy() then out.working = true return false end
-        out.working = nil
+        -- A leg still being worked out is a placeholder line: nothing is measured on it. Ending at once, not
+        -- waiting, because a job that waits stays at the head of the work queue and the very work it waits
+        -- for (the route's legs) is queued behind it.
+        if Gas.env.busy() then out.working, st.phase = true, "done" return true end
         -- The route changed under it: what was measured is of the old one.
         if out.version ~= Gas.env.version() then
             out.restarts = out.restarts + 1
@@ -301,13 +307,14 @@ function Gas.valid(out) return out.version == Gas.env.version() end
 -- begun: each station's way ahead is less by what has been driven, and one now behind is dropped. Each
 -- one's flag against the tank is made again from the tank as it is now (`reach`, nil when not known).
 function Gas.publish(out, reach)
-    if Gas.env.busy() then return nil, "working" end
+    if out.working or Gas.env.busy() then return nil, "working" end
     if not Gas.valid(out) then return nil, "stale" end
     local moved = (Gas.env.progress() or 0) - (out.progress or 0)
     if moved ~= 0 then
         local kept = {}
         for _, s in ipairs(out.list) do
             s.ahead = s.ahead - moved
+            s.way = s.ahead + s.off
             if s.ahead < 0 then out.behind = out.behind + 1 else kept[#kept + 1] = s end
         end
         out.list, out.progress = kept, out.progress + moved

@@ -614,16 +614,18 @@ test("a loaded station with no pump on its squares says no pump was found, not t
     Route.clear()
 end)
 
-test("no more than the limit are offered, nearest along the route first, and how many were within reach is kept", function()
+test("no more than the limit are offered, the shortest way there first, and how many were within reach is kept", function()
     straight()
     local list = {}
-    -- Middles at x 125 + 10 i (so 135 .. 235), y 200 - 15 i: the nearest along is i = 1, the nearest off is i = 11.
+    -- Middles at x 135 + 10 i, y 200 - 15 i: ahead 135 + 10 i, off 200 - 15 i, so the way (ahead + off) is 335 - 5 i: the
+    -- shortest is i = 11 (245 + 35 = 280).
     for i = 1, 11 do list[i] = station("s" .. i, 130 + i * 10, 195 - i * 15, 10, 10) end
     setWorld(list)
     local out = run(nil)
     eq(out.found, 11) eq(#out.list, Gas.LIMIT)
-    eq(out.list[1].building.id, "s1") near(out.list[1].ahead, 145, 1e-9) near(out.list[1].off, 185, 1e-9)
-    for i = 2, #out.list do assert(out.list[i - 1].ahead <= out.list[i].ahead, "ordered by how far along the route") end
+    eq(out.list[1].building.id, "s11") near(out.list[1].ahead, 245, 1e-9) near(out.list[1].off, 35, 1e-9)
+    eq(out.list[8].building.id, "s4", "the eighth by the way there: i = 4, 175 ahead and 140 off, 315")
+    for i = 2, #out.list do assert(out.list[i - 1].way <= out.list[i].way, "ordered by the way there") end
     Route.clear()
 end)
 
@@ -698,7 +700,7 @@ test("the busiest step of the job does not grow with the length of the line, cou
     Route.clear()
 end)
 
-test("a leg finished while the route is worked out makes an answer stale; a leg still being worked out holds the job back", function()
+test("a leg finished while the route is worked out makes an answer stale; a leg still being worked out ends the job at once saying so", function()
     straight()
     Gas.env.version = gameVersion -- the one the game's own wiring gives: the route's number and its legs'
     setWorld({ station("s1", 400, 40, 10, 10) })
@@ -711,17 +713,19 @@ test("a leg finished while the route is worked out makes an answer stale; a leg 
     eq(Route.version, number) eq(Gas.valid(out), false, "the legs it was measured on are not the legs now")
     local ok, why = Gas.publish(out, nil)
     eq(ok, nil) eq(why, "stale")
-    -- Begun while a leg is pending: nothing is measured, and it says it is working; done once the leg is.
+    -- Begun while a leg is pending: it ends at once saying so, and does not wait; looking again once the route is ready finds them.
     local busy = true
     Gas.env.busy = function() return busy end
     step, out = Gas.job(nil)
-    for _ = 1, 5 do eq(step(), false) end
+    eq(step(), true, "done at once, not held waiting")
     eq(out.working, true) eq(out.found, 0)
     eq(select(2, Gas.publish(out, nil)), "working")
     busy = false
+    eq(select(2, Gas.publish(out, nil)), "working", "the answer made while it was pending stays 'working': look again")
+    step, out = Gas.job(nil)
     local guard = 0
     while not step() do guard = guard + 1 if guard > 500 then error("never done") end end
-    eq(out.found, 1) eq(out.working, nil)
+    eq(out.found, 1) eq(out.working, nil) eq(Gas.publish(out, nil), true)
     Route.clear()
 end)
 
@@ -1117,12 +1121,70 @@ test("the panel is made again when the vehicle or its tank changes by a per cent
     Route.clear() Route.resetUndo()
 end)
 
+test("a lookup begun while the route is being worked out does not hold up the work that finishes the route", function()
+    -- The real work queue: the gas job first, then a job that finishes the route (as Route.calculate queues). Before, the gas job
+    -- waited at the head of the queue and the route job behind it never advanced.
+    local Work = require "KnoxAtlas/Work"
+    straight()
+    setWorld({ station("s1", 400, 40, 10, 10) })
+    local busy = true
+    Gas.env.busy = function() return busy end
+    local step, out = Gas.job(nil)
+    local routeSteps, routeDone = 0, false
+    Work.now("gas", step)
+    Work.now("route", function()
+        routeSteps = routeSteps + 1
+        if routeSteps >= 5 then busy = false return true end
+        return false
+    end, function() routeDone = true end)
+    for _ = 1, 100 do Work.tick(3, 1) end
+    eq(routeDone, true, "the route's job ran to its end behind the lookup") eq(routeSteps, 5)
+    eq(#Work.front, 0, "nothing left waiting")
+    eq(out.working, true) eq(select(2, Gas.publish(out, nil)), "working")
+    Route.clear()
+end)
+
+test("a station far to the side does not crowd out the reachable one on the route", function()
+    straight()
+    Route.clear() Route.env.position = function() return 0, 0 end
+    Route.goTo({ name = "Far", x = 6000, y = 0 })
+    -- Eight stations 1405 off the route near its start (middles x 25 to 165, y 1405): ahead 25 to 165, the way 1430 to 1570.
+    -- One 3 off at x 505: the way 508.
+    local list = {}
+    for i = 1, 8 do list[i] = station("side" .. i, 20 + (i - 1) * 20, 1400, 10, 10) end
+    list[9] = station("good", 500, -2, 10, 10)
+    setWorld(list)
+    local out = run(nil, { lo = 800, est = 1000, hi = 1300 })
+    eq(out.found, 9) eq(#out.list, Gas.LIMIT)
+    eq(out.list[1].building.id, "good", "the one on the route is first, though 340 farther along than the nearest side one")
+    near(out.list[1].ahead, 505, 1e-9) near(out.list[1].off, 3, 1e-9) near(out.list[1].way, 508, 1e-9)
+    -- Straight from the vehicle at (0, 0): 505.0 is within 1300; by the route 508 is within the least, 800: not flagged.
+    eq(out.list[1].past, nil)
+    eq(out.list[2].building.id, "side1") near(out.list[2].way, 25 + 1405, 1e-9)
+    Route.clear()
+end)
+
+test("on a route that comes back past a station, it is not called out of reach by the length of the route", function()
+    straight()
+    -- Out 2000 and back: (0,0) to (0,2000), across to (3,2000), and back down to (3,-500). The station's middle is (0,-100),
+    -- 100 from the vehicle at (0, 0) in a straight line and 3 off the last part, 4103 along the route (2000 + 3 + 2100).
+    Gas.env.lineStepper = stepperOf({ 0, 0, 0, 2000, 3, 2000, 3, -500 })
+    setWorld({ station("o", -5, -105, 10, 10) })
+    local out = run(nil, { lo = 500, hi = 800 })
+    eq(#out.list, 1) near(out.list[1].ahead, 4103, 1e-6) near(out.list[1].off, 3, 1e-9)
+    -- Not "beyond the tank's whole reach": 100 straight is within 800. By the route (4106) it is past the least, 500: said so.
+    eq(out.list[1].past, "low")
+    eq(Gas.past(100, 4106, { lo = 500, hi = 800 }), "low")
+    eq(Gas.past(900, 950, { lo = 500, hi = 800 }), "range", "a straight line past the most is past it")
+    Route.clear()
+end)
+
 test("a station row keeps to the name, how far ahead and whether the tank reaches, at a length a menu can hold", function()
     local station1 = { building = { id = "x", cx = 0, cy = 0 }, ahead = 12345, off = 1499, past = "range", loaded = true, squares = 484, skipped = 132, pumps = { { level = nil } } }
     local say2 = function(k, ...) return realText("UI_KnoxAtlas_" .. k, ...) end
     local label = realText("UI_KnoxAtlas_gasRow", "Fossoil Gas Station on the Highway", Gas.aheadText(station1, say2, function(d) return string.format("%d m", d) end))
     assert(#label <= 100, "a row of " .. #label .. " characters: " .. label)
-    has(label, "12345 m ahead") has(label, "past the most the tank reaches")
+    has(label, "12345 m ahead") has(label, "beyond the tank's whole reach")
     -- What was in the one label before is now in the information rows: the off-route distance and the pumps.
     local off = realText("UI_KnoxAtlas_gasOff", "1499 m")
     has(off, "1499 m") has(Gas.pumpsText(station1, say2), "132 of 484")
