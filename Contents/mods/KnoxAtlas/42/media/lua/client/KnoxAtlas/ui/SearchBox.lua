@@ -199,6 +199,10 @@ end
 
 -- Enter takes the first result, which must be one for what the field says now.
 function SearchBox:choose(i)
+    -- A notice that the field is waiting (the roads could not be read) is the answer to what is typed now:
+    -- Enter opens what it explains, and queues no choice of a result.
+    local shown = self.list.rows[i]
+    if self.waiting and shown and shown.explain and not shown.run and not shown.result then self.list:openMenu(i) return end
     if self.shownFor ~= self.entry:getInternalText() then
         self.chooseWhenReady = true
         return

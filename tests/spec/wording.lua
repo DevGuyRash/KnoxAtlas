@@ -156,7 +156,33 @@ test("the roads notice keeps that searches wait, and the door menu keeps the bas
     if not ok then error(why, 0) end
     Memory.totals = function() return { looked = 2, known = 5, complete = true, missing = 0 } end
     eq(Actions.searchedWhy("b"), nil, "nothing to say when none is missing")
+    -- A building with a basement under it and nothing counted yet has no "0 of at least 0".
+    Memory.totals = function() return { looked = 0, known = 0, complete = false, missing = 1 } end
+    eq(Actions.searchedWhy("b"), nil, "nothing counted, so nothing to say of a basement")
     Memory.totals = saved
+end)
+
+test("the map card's menu offers the basement sentence, only where there is something counted and a basement not", function()
+    local Actions = require "KnoxAtlas/ui/Actions"
+    local Memory = require "KnoxAtlas/Memory"
+    local World = require "KnoxAtlas/World"
+    local entry
+    for _, action in ipairs(Actions.place) do if action.id == "building" then entry = action end end
+    assert(entry, "the building's entry of the place menu")
+    local savedTotals, savedById = Memory.totals, World.byId
+    World.byId = { b1 = { id = "b1", cx = 1, cy = 1 } }
+    local ok, why = pcall(function()
+        local ctx = { target = { building = "b1", kind = "building" } }
+        local function row(list) for _, r in ipairs(list) do if r.id == "searchedWhy" then return r end end end
+        Memory.totals = function() return { looked = 2, known = 5, complete = false, missing = 1 } end
+        local r = row(entry.children(ctx))
+        assert(r, "the row is in the menu")
+        eq(r.when(), true)
+        Memory.totals = function() return { looked = 0, known = 0, complete = false, missing = 1 } end
+        eq(row(entry.children(ctx)).when(), false, "hidden while nothing is counted")
+    end)
+    Memory.totals, World.byId = savedTotals, savedById
+    if not ok then error(why, 0) end
 end)
 
 test("what the quiet route went by before is still said: unseen is not safe, and sightings are places", function()

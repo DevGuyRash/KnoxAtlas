@@ -253,4 +253,15 @@ test("a value of the wrong type in a field the mod uses is left out, not turned 
     worldName = "Test"
 end)
 
+test("a picked result's key is kept whole through an import, as the same search result gives it", function()
+    local key = "container:" .. string.rep("Warehouse/", 40) .. "x"
+    eq(#key > 200, true)
+    local c = collection()
+    c.members[1].key, c.members[1].id = key, key
+    local plan = throughAFile({ { t = "knoxatlas", format = 1 }, c })
+    eq(plan.bad, 0)
+    eq(plan.collections[1].members[1].key, key) eq(plan.collections[1].members[1].id, key)
+    worldName = "Test"
+end)
+
 T.finish()

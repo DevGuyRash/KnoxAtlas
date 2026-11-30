@@ -192,6 +192,7 @@
   "UI_KnoxAtlas_orderNotKept": "A stop comes before one it has to come after and a locked stop is in the way: unlock it or drop the rule from the stop's menu",
   "UI_KnoxAtlas_orderBroken": "%1 is before %2, which it must follow",
   "UI_KnoxAtlas_orderBrokenHelp": "A locked stop is in the way. Unlock it or change the rule from the stop's menu.",
+  "UI_KnoxAtlas_orderBrokenWhy": "%1 is before %2, which it has to come after",
   "UI_KnoxAtlas_orderBrokenTag": "A locked stop is in the way",
   "UI_KnoxAtlas_orderRepaired": "Some stops were moved after the stops they come after",
   "UI_KnoxAtlas_restockRange": "Restock rule not readable here; revisits fit an interval of %1 to %2",

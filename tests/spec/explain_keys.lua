@@ -133,4 +133,22 @@ test("a dock list's menus are logged under the surface of its view", function()
     eq(opened.ctx.surface, "trip")
 end)
 
+test("Enter on the notice that the roads could not be read opens its explanation and queues no choice", function()
+    local box = field()
+    box:showWaiting("axe", true)
+    assert(box.shownFor ~= "axe", "waiting clears what was shown for")
+    opened = nil
+    box.entry.onPressDown()
+    eq(box.list.index, 1)
+    box.entry.onCommandEntered()
+    assert(opened, "Enter opened the explanation")
+    eq(rawget(box, "chooseWhenReady"), nil, "no result is chosen when the answer comes")
+    -- Waiting for the map to be read has no explanation: Enter waits for the answer, as it did.
+    box:showWaiting("axe", false)
+    box.list.index = 1
+    opened = nil
+    box.entry.onCommandEntered()
+    eq(opened, nil) eq(rawget(box, "chooseWhenReady"), true)
+end)
+
 T.finish()

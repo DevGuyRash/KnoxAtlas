@@ -232,6 +232,8 @@ local copy = Util.copy
 -- withoutRoad, a road choice's passed). Values of the wrong type are left out, never turned into something
 -- else. Names and notes to read are cut to LONGEST (`str`); what is looked up by (a street's name, a
 -- building's id, the keys of a picked result) is kept whole (`whole`), as a cut one would find nothing.
+-- Nothing from a file is longer than Store's LONGEST_LINE, 20000 bytes a line (a longer line is not read), so
+-- a string kept whole is at most that; no name the engine gives comes near it.
 local function str(v) return type(v) == "string" and string.sub(v, 1, LONGEST) or nil end
 local function whole(v) return type(v) == "string" and v or nil end
 local function num(v) return Util.num(v) and v or nil end
@@ -383,7 +385,7 @@ function Places.importPlan(rows, unreadable)
             local ok = type(row.name) == "string" and row.name ~= "" and type(row.members) == "table" and #row.members <= 2000
             for _, m in ipairs(ok and row.members or {}) do
                 if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" or (m.title ~= nil and type(m.title) ~= "string") then ok = false
-                else m.key, m.title = string.sub(m.key, 1, LONGEST), m.title and string.sub(m.title, 1, LONGEST) end
+                end
             end
             if not ok then plan.bad = plan.bad + 1
             elseif collections[row.name] then plan.already = plan.already + 1

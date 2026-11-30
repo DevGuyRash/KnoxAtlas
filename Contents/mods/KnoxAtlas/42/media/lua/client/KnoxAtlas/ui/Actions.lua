@@ -150,6 +150,9 @@ local function buildingChildren(ctx)
     local state = Memory.building(b.id)
     return {
         { id = "open", label = t("openCard"), run = function() Select.target(Targets.building(b)) end },
+        -- What "2 of 5+, basement unread" in the card's header says in full.
+        { id = "searchedWhy", info = true, label = function() return Actions.searchedWhy(b.id) end,
+            when = function() return Actions.searchedWhy(b.id) ~= nil, "every container counted, none missing, or none counted yet" end },
         { id = "done", label = t("markDone"), when = function() return not (state and state.done), "already marked" end,
             run = function() Memory.markBuilding(b.id, "done", true) Select.refresh() return "marked" end },
         { id = "undone", label = t("markNotDone"), when = function() return state ~= nil and state.done == true, "not marked" end,
@@ -1241,7 +1244,8 @@ end
 -- The whole sentence behind "2 of 5+, basement unread": nil unless a basement was never counted.
 function Actions.searchedWhy(id)
     local total = Memory.totals(id)
-    if total.complete or total.missing <= 0 then return nil end
+    -- Nothing counted yet: nothing to say of a basement (the status row hides itself the same way).
+    if total.complete or total.missing <= 0 or (total.known or 0) <= 0 then return nil end
     return t("searchedOfBelowWhy", tostring(total.looked), tostring(total.known))
 end
 
