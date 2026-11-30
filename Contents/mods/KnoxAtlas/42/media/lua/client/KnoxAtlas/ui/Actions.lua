@@ -28,6 +28,9 @@ local Log = require "KnoxAtlas/Log"
 local Picked = require "KnoxAtlas/Picked"
 local Why = require "KnoxAtlas/Why"
 local Watched = require "KnoxAtlas/Watched"
+local Gas = require "KnoxAtlas/Gas"
+local Dusk = require "KnoxAtlas/Dusk"
+local Navigate = require "KnoxAtlas/ui/Navigate"
 local Actions = {}
 local t = Theme.t
 
@@ -47,13 +50,14 @@ local goHere = { id = "go", icon = "map_arrowsoutheast", label = function(ctx) r
     end,
     run = function(ctx) Route.goTo(ctx.target) if Actions.showTrip then Actions.showTrip() end return "to " .. ctx.target.name end }
 
+local function addTo(target, where)
+    local ok, why = Route.addStop(target, where)
+    if not ok then if why == "full" then Game.tell("routeIsFull") end return false end
+    if Actions.showTrip then Actions.showTrip() end
+    return where
+end
 local function addStop(where)
-    return { id = "stop." .. where, label = t("stop_" .. where), run = function(ctx)
-        local ok, why = Route.addStop(ctx.target, where)
-        if not ok then if why == "full" then Game.tell("routeIsFull") end return false end
-        if Actions.showTrip then Actions.showTrip() end
-        return where
-    end }
+    return { id = "stop." .. where, label = t("stop_" .. where), run = function(ctx) return addTo(ctx.target, where) end }
 end
 local addStops = { id = "addStop", icon = "map_target", label = function() return t("addStop") end,
     when = function(ctx)
@@ -624,6 +628,75 @@ Actions.lostRoads = function()
     end
     return rows
 end
+-- Fuel and light on the route ---------------------------------------------
+
+-- Gas stations along the way (offered when the vehicle may not reach the end or it is unsure):
+-- stations of the kind the game names for one, near the route still to go (not road already
+-- driven), nearest along it first, how far along each is against what the tank reaches, and what is
+-- known of their pumps (Gas); each can be added as a stop the way any place is. The answer is for
+-- the route as it was when it began: if the route changed since, it is not shown.
+local function gasJob(ctx)
+    local player = Game.player()
+    local a = player and Vehicles.assess(player, Vehicles.tilesToGo())
+    return Gas.job(Game.discovered(), a and a.reach or nil)
+end
+local function gasChildren(ctx, out)
+    local rows, logged = {}, {}
+    if not Gas.valid(out) then
+        Log.info("vehicle", { what = "gas stations along the route", withheld = "the route changed while they were looked for", restarts = out.restarts })
+        return { { id = "stale", info = true, label = t("gasStale") } }
+    end
+    for i, station in ipairs(out.list) do
+        local target = Targets.building(station.building)
+        local count = Gas.count(station)
+        logged[i] = { name = target.name, id = station.building.id, off = Util.round(station.off), ahead = Util.round(station.ahead), past = station.past, loaded = station.loaded, squares = station.squares,
+            skipped = station.skipped, pumps = count.pumps, fuel = count.fuel, empty = count.empty, unknown = count.unknown }
+        local choices = { { id = "show", label = t("gasShow"), run = function() if Actions.centerOn then Actions.centerOn(target.x, target.y) end return "shown" end } }
+        for _, where in ipairs({ "best", "next", "last" }) do
+            choices[#choices + 1] = { id = "stop." .. where, label = t("gasAdd", t("stop_" .. where)), run = function() return addTo(target, where) end }
+        end
+        rows[#rows + 1] = { id = "gas" .. tostring(i), icon = target.icon,
+            label = t("gasRow", target.name, Gas.aheadText(station, t, Game.distance), Game.distance(station.off), Gas.pumpsText(station, t)),
+            children = function() return choices end }
+    end
+    if #rows == 0 then rows[1] = { id = "none", info = true, label = t("gasNone", Game.distance(Gas.REACH)) } end
+    rows[#rows + 1] = { id = "note", info = true, label = t("gasNote") }
+    Log.info("vehicle", { what = "gas stations along the route", within = out.within, found = out.found, listed = #out.list, behind = out.behind, restarts = out.restarts, reach = Gas.REACH, stations = logged,
+        why = "stations are buildings with a gas station room, measured against the route still to go and left out when behind; a pump's fuel is known only where its level is kept, never asked for" })
+    return rows
+end
+local gasStations = { id = "gas", job = gasJob, icon = "map_fuel", label = function() return t("gasAlong") end,
+    when = function()
+        if not Route.exists() or #Route.pending() == 0 then return false, "no route to go" end
+        local player = Game.player()
+        local a = player and Vehicles.assess(player, Vehicles.tilesToGo())
+        if not a then return false, "not in a vehicle" end
+        if a.state ~= "short" and a.state ~= "unsure" then return false, "fuel: " .. a.state end
+        return ready(), "index not ready"
+    end,
+    children = gasChildren }
+
+-- What the fuel and the light on the route rest on, one sentence a row (the room a menu row has is
+-- one line, so a sentence is broken to fit).
+local function aboutChildren()
+    local rows = {}
+    local function say(lines)
+        for _, line in ipairs(lines) do
+            for _, piece in ipairs(Theme.wrap(line, 420)) do rows[#rows + 1] = { id = "about" .. tostring(#rows), info = true, label = piece } end
+        end
+    end
+    local a, fuel = Navigate.fuel()
+    if fuel then say(fuel.why) else say({ t("fuelNoVehicle") }) end
+    local etas = Route.etas(Trip.view and Trip.view.remaining or nil, nil)
+    local day = Dusk.env.read()
+    local dusk = Dusk.stops(etas, require("KnoxAtlas/Travel").interval)
+    say(Dusk.why(day, dusk[#dusk] or nil, t))
+    return rows
+end
+local fuelAbout = { id = "fuelAbout", icon = "map_question", label = function() return t("fuelAbout") end,
+    when = function() return Route.exists() and #Route.pending() > 0, "no route to go" end, children = aboutChildren }
+Actions.fuelChildren = function() return { gasStations, fuelAbout } end
+
 Actions.routeChildren = function()
     return {
         { id = "start", icon = "map_arrowsoutheast", label = function() return pendingCount() == 0 and t("routeRestart") or t("routeStart") end,
@@ -634,6 +707,8 @@ Actions.routeChildren = function()
                 { id = "surfaces", info = true, label = t("surfacesUnknown") },
                 { id = "highways", label = t("avoidHighways"), checked = function() return Route.plan and Route.plan.avoidHighways == true end, run = function() Route.setHighways(not (Route.plan and Route.plan.avoidHighways)) end } }
         end },
+        gasStations,
+        fuelAbout,
         { id = "order", label = t("routeOrder"), when = function() return pendingCount() >= 3, "fewer than three stops" end, run = function()
             return Actions.preview(t("routeOrder"), nil, false, Route.previewOrder)
         end },

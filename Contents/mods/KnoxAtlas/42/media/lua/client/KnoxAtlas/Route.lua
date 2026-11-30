@@ -1927,6 +1927,31 @@ end
 -- Makes a leg's boxes now (Route.calculate does, as each leg is worked out).
 function Route.prepareLeg(l) if #l.pts >= 4 then boxesOf(l) end end
 
+-- The route still to go as one line of flat points { x1, y1, x2, y2, ... }: the legs in order, the
+-- first from where the player is on it while it is being followed (Trip keeps `at`, `index` and
+-- `cum` on the leg), so road already driven is not in it. Not followed, it is the whole route.
+function Route.remainingLine()
+    local out = {}
+    for i, l in ipairs(Route.legs) do
+        local pts = l.pts
+        local n = #pts / 2
+        local from = 1
+        if n >= 2 and i == 1 and l.index and l.cum and l.at and Route.plan and Route.plan.active then
+            local bi = math.min(math.max(l.index, 1), n - 1)
+            local span = l.cum[bi + 1] - l.cum[bi]
+            local t = span > 0 and Util.clamp((l.at - l.cum[bi]) / span, 0, 1) or 0
+            out[#out + 1] = pts[bi * 2 - 1] + t * (pts[bi * 2 + 1] - pts[bi * 2 - 1])
+            out[#out + 1] = pts[bi * 2] + t * (pts[bi * 2 + 2] - pts[bi * 2])
+            from = bi + 1
+        end
+        for p = from, n do
+            out[#out + 1] = pts[p * 2 - 1]
+            out[#out + 1] = pts[p * 2]
+        end
+    end
+    return out
+end
+
 -- How far a point is from the route still to go, or nil when there is none. Also the work it
 -- took (boxes looked at, segments measured, boxes made), for a caller that budgets it. The
 -- nearest group of chunks is looked into first, then every group and chunk nearer than the best
