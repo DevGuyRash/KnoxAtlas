@@ -18,6 +18,8 @@ T.quietLog()
 -- A disk that can be cut: every open of a file for writing (which empties it) and every write is one event; from the event a crash is set at, nothing more
 -- reaches the disk. A path in `failing` takes nothing (what a full disk does, since the writer hides the error).
 local disk, events, crashAt, crashed, failing = {}, 0, nil, false, {}
+-- The event each path was last written at, and the first event of the ledger (rounds.txt and its copy), in the round being made.
+local lastWrite, ledgerFirst = {}, nil
 T.installGame({ files = function() return disk end })
 function isClient() return false end
 local function takes(path)
@@ -32,9 +34,11 @@ local function event()
 end
 function getFileWriter(path)
     if event() then disk[path] = "" end
+    if string.find(path, "/rounds.", 1, true) and not ledgerFirst then ledgerFirst = events end
     return {
         write = function(_, s)
             local whole = event()
+            lastWrite[path] = events
             if not takes(path) then return end
             if whole then disk[path] = (disk[path] or "") .. s end
         end,
@@ -61,6 +65,7 @@ local Travel = require "KnoxAtlas/Travel"
 local Sightings = require "KnoxAtlas/Sightings"
 local Access = require "KnoxAtlas/Access"
 local Work = require "KnoxAtlas/Work"
+local Journal = require "KnoxAtlas/Journal"
 local Util = require "KnoxAtlas/Util"
 local Json = require "KnoxAtlas/Json"
 local Game = T.loadKeepingEnv("KnoxAtlas/Game")
@@ -82,7 +87,17 @@ local function settle() for _ = 1, 20000 do if not Work.busy() then return end W
 local function periodic() Game.saveSoon() settle() end
 
 local ID = "100,200,110,210"
+-- A look at a container, as Watch.see makes it: the container memory and the journal's entry made from its old baseline.
+local C1 = "1,1,0:crate:0"
+local function look(items, at)
+    local n = 0
+    for _, c in pairs(items) do n = n + c end
+    local record, change = Memory.observe({ key = C1, x = 1, y = 1, z = 0, type = "crate", items = items, count = n, at = at }, true)
+    if change then Journal.add(record, change, at, nil) end
+end
 local function learn()
+    -- The container memory and the journal have something to write too: a change since the full save at hour 100.
+    look({ A = 1, B = 2 }, 100.5)
     Travel.addFuel("car|none", 0.5) Travel.addFuel("car|none", 0.7)
     Travel.leftRoute(105, 205) Travel.leftRoute(105, 205)
     RoadFuel.add("car|none", "main", 2, 10, 1)
@@ -104,6 +119,8 @@ local function facts()
     for _, c in pairs(Sightings.cells) do f.sighted = { n = c.n, at = c.at } end
     local a = Access.summary(ID)
     f.access = a and { n = a.n, shut = a.shut, value = a.value } or nil
+    f.gaps = 0
+    for _, e in ipairs(Journal.entries) do if e.kind == "gap" then f.gaps = f.gaps + 1 end end
     return f
 end
 local function checkAll(f, what)
@@ -119,6 +136,7 @@ local function emptyWorld()
     disk, failing, crashAt, crashed, events = {}, {}, nil, false, 0
     Store.newGame = nil
     reload(99)
+    look({ A = 1 }, 100)
     hour = 100
     Game.save("test")
     return copy(disk)
@@ -160,17 +178,24 @@ test("what is not dirty is not written again, and what has nothing to say is not
     eq(table.concat(changed, ","), "travel.new.txt,travel.txt", "only the travel file, as its two copies")
 end)
 
-test("a crash at every write of the round leaves each file as it was or as it will be, never in between", function()
-    -- A clean round first: how many writes it makes.
+test("a crash at every write of the round leaves each file as it was or as it will be, and a crash before the ledger is no gap", function()
+    -- A clean round first: how many writes it makes, where the five files end and where the ledger begins (the journal and the memory are dirty too).
     disk, failing, crashAt, crashed, events = copy(S0), {}, nil, false, 0
     reload(100)
     learn()
     hour = 100.7
-    events = 0
+    events, lastWrite, ledgerFirst = 0, {}, nil
     periodic()
-    local total = events
-    -- Five files with two copies each, each copy opened and written once at least: at least 20 events.
-    eq(total >= 20, true, "writes in the round: " .. total)
+    local total, first = events, ledgerFirst
+    local keptEnd = 0
+    for path, at in pairs(lastWrite) do
+        for _, name in ipairs({ "travel", "roadtravel", "roadfuel", "sightings", "access" }) do
+            if string.find(path, "/" .. name .. ".", 1, true) and at > keptEnd then keptEnd = at end
+        end
+    end
+    eq(keptEnd >= 10, true, "the five files take at least ten writes: " .. keptEnd)
+    eq(first ~= nil and keptEnd < first, true, "the five files are on disk before the ledger is touched (" .. keptEnd .. " before " .. tostring(first) .. ")")
+    eq(total > first + 20, true, "and the ledger, the memory's cells and the second ledger follow: " .. total)
     local whole, empty = 0, 0
     for at = 1, total + 1 do
         disk, failing, crashAt, crashed, events = copy(S0), {}, nil, false, 0
@@ -183,17 +208,33 @@ test("a crash at every write of the round leaves each file as it was or as it wi
         crashAt, crashed = nil, false
         reload(101)
         local f = facts()
-        -- Each is complete or absent: a file cut in the middle of its first copy is read as it was (nothing), one cut in the second as it will be.
+        -- Each is complete or absent while the round is among them (a file cut in its first copy is read as it was, one cut in the second as it will be);
+        -- once they are all written every one is there.
         if f.fuel then eq(f.fuel.n, 2, "crash " .. at .. ": fuel") near(f.fuel.mean, 0.6, 1e-9) end
         if f.off then eq(f.off, 2, "crash " .. at .. ": departures") end
         if f.road then eq(f.road.n, 1, "crash " .. at .. ": road fuel") end
         if f.eta then eq(f.eta.n, 1, "crash " .. at .. ": trips") end
         if f.sighted then eq(f.sighted.n, 3, "crash " .. at .. ": sightings") end
         if f.access then eq(f.access.n, 2, "crash " .. at .. ": ways in") end
+        if at > keptEnd then checkAll(f, "crash " .. at) end
+        -- Before the ledger says the memory is begun a crash is not between the ledger and the memory: no gap of the journal.
+        if at <= first then eq(f.gaps, 0, "crash " .. at .. ": no gap before the ledger") end
         if at == 1 then eq(f.fuel, nil, "a crash at the first write keeps none of it") eq(f.sightings, 0) eq(f.access, nil) empty = empty + 1 end
         if at == total + 1 then checkAll(f, "no crash") whole = whole + 1 end
     end
     eq(whole, 1) eq(empty, 1)
+end)
+
+test("the watch list is not written by the round (its own save path writes and retries it)", function()
+    local Watched = require "KnoxAtlas/Watched"
+    disk, failing, crashAt, crashed, events = copy(S0), {}, nil, false, 0
+    reload(100)
+    Watched.dirty = true
+    hour = 100.7
+    periodic()
+    eq(Watched.dirty, true, "left to Game.saveWatched")
+    eq(disk[Store.root .. Store.world .. "/watched.txt"], nil)
+    Watched.dirty = false
 end)
 
 test("a store that is read-only or a file that is blocked is not written to and not asked again every round", function()
@@ -346,9 +387,28 @@ test("the modules' own row jobs give the rows their rows() gives, in the same or
             for i = 1, #want do eq(Json.encode(out.rows[i]), Json.encode(want[i]), "row " .. i) end
         end
     end
-    -- Ties in the order (`at` equal) are broken by the id, and the first of 300 buildings is the one seen first: hour 0.0 is i = 50k (37 * 50k mod 50 = 0), i = 50, building 50.
-    local first = Access.rows()[1]
-    eq(first.at, 0)
+    -- The first of 300 buildings is one seen first: hour 0.0 is i = 50k (37 * 50k mod 50 = 0).
+    eq(Access.rows()[1].at, 0)
+    -- Orders written out by hand, for the rows and the job alike. Access: time of the last look (tenths of an hour), then the id as text.
+    Access.reset()
+    local function door(id, hourSeen) Access.see(id, { { x = tonumber(id:match("^(%d+)")) + 1, y = 10, z = 0, edge = "N", code = "C" } }, hourSeen) end
+    door("30,10,40,20", 1) door("70,10,80,20", 2) door("50,10,60,20", 3) door("10,10,20,20", 3)
+    -- seen at 1: 30; at 2: 70; at 3: "10..." before "50..." (text order).
+    local want = { "30,10,40,20", "70,10,80,20", "10,10,20,20", "50,10,60,20" }
+    local step, out = Access.rowsJob()
+    while not step() do end
+    for i, id in ipairs(want) do eq(out.rows[i].id, id, "access row " .. i) eq(Access.rows()[i].id, id, "access rows() " .. i) end
+    -- Fuel by road class: the order of the file is how lately each was learned: c, then a, then b, then c again moves c last.
+    RoadFuel.reset()
+    RoadFuel.add("c", "main", 1, 10, 1) RoadFuel.add("a", "main", 1, 10, 2) RoadFuel.add("b", "main", 1, 10, 3) RoadFuel.add("c", "main", 1, 10, 4)
+    step, out = RoadFuel.rowsJob()
+    while not step() do end
+    local keys = {}
+    for _, r in ipairs(out.rows) do keys[#keys + 1] = r.key end
+    eq(table.concat(keys, " "), "a|road:main b|road:main c|road:main")
+    local keys2 = {}
+    for _, r in ipairs(RoadFuel.rows()) do keys2[#keys2 + 1] = r.key end
+    eq(table.concat(keys2, " "), "a|road:main b|road:main c|road:main")
 end)
 
 T.finish()

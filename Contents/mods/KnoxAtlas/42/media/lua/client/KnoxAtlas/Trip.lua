@@ -245,11 +245,12 @@ function Trip.update(x, y, z)
                 counted = counted, notCounted = not counted and (Trip.departure and "the same departure" or "the player was never on this leg") or nil })
             if counted then require("KnoxAtlas/Travel").leftRoute(lastOn.x, lastOn.y) end
             Route.calculate("left the route")
-            Trip.departure = { version = Route.version }
+            -- A departure is open only where one was counted (or already open): a leg never joined opens none.
+            Trip.departure = (counted or Trip.departure) and { version = Route.version } or nil
             trace:finish(true, "rerouted", { length = Util.round(Route.length), counted = counted })
             leg = Route.legs[1]
             Trip.leg, Trip.turns = leg, Trip.maneuvers(leg)
-            off, at = locate(leg, x, y)
+            off, at, plannedX, plannedY = locate(leg, x, y)
             total = leg.cum[#leg.cum]
         end
     else

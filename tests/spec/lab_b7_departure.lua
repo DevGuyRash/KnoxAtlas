@@ -135,4 +135,46 @@ test("three departures at one place are the proposal, whatever the reroutes betw
     eq(require("KnoxAtlas/Roads").at(p[1].x, p[1].y, 30).street.name, "Back St", "the road the proposal names")
 end)
 
+test("a leg never joined opens no departure: the first real departure after it is counted", function()
+    -- From (200, 60) the planned way is Main St: (200,100) (300,100) (300,60), its start 40 tiles from the car.
+    T.town2()
+    Travel.reset()
+    Trip.departure, Trip.lastOn, Trip.offSince, Trip.rerouted, Trip.leg = nil, nil, nil, nil, nil
+    Route.clear() Route.resetUndo()
+    px, py, now = 200, 60, 0
+    Route.goTo({ name = "Goal", x = 300, y = 60 })
+    settle()
+    eq(table.concat(Route.legs[1].pts, ","), "200,100,300,100,300,60")
+    eq(at(0, 200, 60), 0, "getting to the road is off it by design")
+    -- The car drives away to (200, 200), 100 tiles from the way, never on it: rerouted at 4.6 s, nothing counted, no departure open.
+    eq(at(2000, 200, 200), 0) eq(at(4600, 200, 200), 1, "rerouted")
+    eq(count(), "", "never on that leg: nothing counted")
+    eq(Trip.departure, nil, "and none opened")
+    -- It joins the way worked out at (200, 100), follows it 30 tiles (not the 60 that would end a departure), and leaves it at (230, 100).
+    eq(at(5000, 200, 100), 0) eq(at(5500, 230, 100), 0)
+    eq(at(6000, 230, 200), 0) eq(at(9700, 230, 250), 1, "rerouted 5.1 s after the last")
+    -- Counted: where it was last on the way worked out, (230, 100): cell 5_2.
+    eq(count(), "5_2=1")
+end)
+
+test("a reroute worked out later (the legs on screen wait for it) counts the same, and the departure stays one", function()
+    begin()
+    local pending = nil
+    Route.env.later = function(advance, finished) pending = { advance = advance, finished = finished } end
+    local function finish() local p = pending pending = nil while not p.advance() do end p.finished() end
+    eq(at(2000, 200, 60), 0) eq(at(4600, 200, 60), 1, "rerouted")
+    eq(count(), "5_0=1")
+    eq(Route.legs[1].waiting, true, "the old leg waits for the new way")
+    -- While it waits there is nothing to be off: no reroute, nothing counted, however long.
+    eq(at(9000, 200, 150), 0) eq(at(12000, 200, 250), 0)
+    eq(count(), "5_0=1")
+    finish()
+    eq(table.concat(Route.legs[1].pts, ","), "200,100,300,100,300,60")
+    -- Off the new way from 13 s, the car still going away: rerouted at 16 s (more than 5 s after the last, more than 2.5 s off): not counted.
+    eq(at(13000, 200, 300), 0) eq(at(16000, 200, 400), 1, "rerouted again")
+    eq(count(), "5_0=1", "the same departure")
+    finish()
+    Route.env.later = nil
+end)
+
 T.finish()

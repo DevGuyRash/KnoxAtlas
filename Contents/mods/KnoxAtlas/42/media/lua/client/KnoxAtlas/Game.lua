@@ -1150,15 +1150,16 @@ local OWN = { rounds = true, unsaved = true, otherslost = true }
 for _, name in ipairs(Rounds.FILES) do OWN[name] = true end
 
 -- The files of what the player and the drives taught the mod that the container memory has no part in (the travel statistics, fuel by road
--- class, the sightings of the cells watched, the ways in, the watch list), written by every round after its own files, ledger and the span for
--- 2.3.x and before the memory: a crash then loses a couple of minutes of them, not what was learned since the game last saved. They are not in the
--- ledger (no entry or count is made from a container's baseline for them, so no crash point leaves one newer or older than the memory in a way
--- that has to be said), and are written the way every file is (Store.saveJob: a copy beside the old one, read back, then the other; none of it where
--- the store is read-only or the file is blocked, which is left dirty and not asked again every round). The drafts have a routine of their own.
+-- class, the sightings of the cells watched, the ways in), written by every round right after its own files and before its ledger: a crash then loses a
+-- couple of minutes of them, not what was learned since the game last saved, and a crash among them is not one between the ledger that says the memory is begun
+-- and the memory (a false gap, and the cut held longer). They are not in the ledger (no entry or count is made from a container's baseline for them, so no crash
+-- point leaves one newer or older than the memory in a way that has to be said), and are written the way every file is (Store.saveJob: a copy beside the old one, read back, then the other; none of it where
+-- the store is read-only or the file is blocked, which is left dirty and not asked again every round). The drafts have a routine of their own, and the watch list
+-- is written by Game.saveWatched as soon as it changes (and retried there): a second writer of it here could leave the older list on disk with dirty cleared.
 local function keptFiles()
     local list = {}
     for _, k in ipairs(Game.KEPT) do
-        if not OWN[k.name] and k.name ~= "drafts" and k.module.dirty and not Store.readOnly and not Store.blocked[k.name] then
+        if not OWN[k.name] and k.name ~= "drafts" and k.name ~= "watched" and k.module.dirty and not Store.readOnly and not Store.blocked[k.name] then
             local file = { name = k.name, module = k.module }
             if k.module.rowsJob then
                 file.rowsStep, file.rowsOut = k.module.rowsJob()
@@ -1302,7 +1303,7 @@ local function saveDerived()
         if phase == "files" then
             local file = files[i]
             if not file then
-                phase = needed and "ledger" or "kept"
+                phase = "kept"
                 return false
             end
             if file.rowsStep then
@@ -1343,7 +1344,7 @@ local function saveDerived()
         elseif phase == "mirrors" then
             local m = mirrors[mi]
             if not m then
-                phase = "kept"
+                phase = "done"
                 return false
             end
             if not mstep then
@@ -1361,7 +1362,7 @@ local function saveDerived()
             end
             local file = kept[ki]
             if not file then
-                phase = "done"
+                phase = needed and "ledger" or "done"
                 return false
             end
             if file.rowsStep then

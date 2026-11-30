@@ -328,7 +328,7 @@ local function rowOf(id, s)
     return { t = "b", id = id, w = s, at = Access.at[id], more = Access.more[id] or nil, u = u and (u.key .. u.kind .. u.dir .. tostring(u.t)) or nil }
 end
 local function rowBefore(a, b)
-    local ta, tb = Access.at[a.id] or 0, Access.at[b.id] or 0
+    local ta, tb = a.at or 0, b.at or 0
     if ta ~= tb then return ta < tb end
     return a.id < b.id
 end
