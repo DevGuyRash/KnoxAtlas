@@ -615,7 +615,11 @@ function SearchBox:show(text, job, began)
     if job.packsBusy then rows[#rows + 1] = { title = t("sourcesBusy"), icon = "map_book" } end
     if job.recipesMissing then rows[#rows + 1] = { title = t("recipesMissing"), explain = { t("recipesMissingWhy") } } end
     if job.modelsMissing then rows[#rows + 1] = { title = t("modelsMissing"), explain = { t("modelsMissingWhy") } } end
-    if job.defsMissing then rows[#rows + 1] = { title = t("defsMissing"), explain = { t("defsMissingWhy") } } end
+    if job.defsMissing then
+        local kinds = {}
+        for _, kind in ipairs(job.defsMissingKinds or {}) do kinds[#kinds + 1] = t("kind_" .. kind) end
+        rows[#rows + 1] = { title = t("defsMissing"), explain = { t("defsMissingWhy", table.concat(kinds, ", ")) } }
+    end
     -- A part of the index that could not be read is not "nothing there".
     local failedParts = require("KnoxAtlas/Index").failedNames()
     if #failedParts > 0 then rows[#rows + 1] = { title = t("indexMissing", table.concat(failedParts, ", ")), explain = { t("indexMissingWhy", table.concat(failedParts, ", ")) } } end

@@ -2217,6 +2217,32 @@ function Route.progress()
     return 0
 end
 
+-- The route still to go by the class of road it is on (TEL-05): { by = { class = tiles }, total = tiles }, where `classOf(street)`
+-- names the class of a street (nil: none). The tiles are those of the legs as they were weighed (Route.weigh keeps the length
+-- along the line at each point, `leg.timed.cum`, and each road of a leg says which points it spans), less what has been driven of
+-- the leg being followed (Route.progress); so the work is a step for each road of the route, not for each point. What lies on no
+-- road (a leg that is a straight line, the gaps between a stop and its road, a street whose class is nil) is in `total` and in no
+-- class. nil when a leg has not been weighed yet: nothing is said of a route not worked out.
+function Route.mix(classOf)
+    local by, total = {}, 0
+    for index, leg in ipairs(Route.legs) do
+        local driven = index == 1 and Route.progress() or 0
+        local remaining = math.max((leg.length or 0) - driven, 0)
+        if not leg.direct then
+            local t = leg.timed
+            if not (t and t.done and t.pts == leg.pts) then return nil end
+            for _, road in ipairs(leg.roads or {}) do
+                local from, to = t.cum[road.from], t.cum[road.to]
+                local class = from and to and classOf(road.street) or nil
+                local tiles = class and math.max(to - math.max(from, driven), 0) or 0
+                if tiles > 0 then by[class] = (by[class] or 0) + tiles end
+            end
+        end
+        total = total + remaining + (index == 1 and driven > 0 and 0 or (leg.startGap or 0)) + (leg.endGap or 0)
+    end
+    return { by = by, total = total }
+end
+
 -- Whether any leg is still being worked out: what the route says of the distance is not final.
 function Route.working()
     if Route.busy then return true end

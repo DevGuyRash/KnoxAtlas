@@ -976,12 +976,12 @@ function Actions.modelMenu(result, searchFor)
 end
 
 -- A fluid, trait, profession or skill found by search (`result.def`: kind, ID, name): what it is and that it has no
--- place. There is nothing to go to or to find from it, so the menu only says what it is.
+-- place (a fluid's places are not looked up). There is nothing to go to or to find from it, so the menu only says what it is.
 function Actions.definitionMenu(result)
     local def = result.def
     return {
         { id = "about", info = true, label = t("def_about", t("kind_" .. def.kind), def.id) },
-        { id = "noPlace", info = true, label = t("def_noPlace") },
+        { id = "noPlace", info = true, label = def.kind == "fluid" and t("def_fluidWhere") or t("def_noPlace") },
     }
 end
 

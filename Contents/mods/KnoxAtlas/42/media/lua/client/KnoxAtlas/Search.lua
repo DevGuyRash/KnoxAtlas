@@ -815,21 +815,29 @@ function Search.job(text, x, y, limit, env)
     for _, kind in ipairs(Defs.KINDS) do
         if looks(kind) then
             defKinds[#defKinds + 1] = kind
-            -- Not read yet, a registry that gave no list, or an entry that would not read is not "none".
-            if Defs.missing(kind) then job.defsMissing = true end
+            -- Not read yet, a registry that gave no list, or an entry that would not read is not "none": said, with the kinds.
+            if Defs.missing(kind) then
+                job.defsMissing = true
+                job.defsMissingKinds = job.defsMissingKinds or {}
+                job.defsMissingKinds[#job.defsMissingKinds + 1] = kind
+            end
         end
     end
     if #defKinds > 0 then
-        local d, n = 1, 1
+        -- d the kind, n the next of its tables, then (oc, op) the next of what is kept as text.
+        local d, n, oc, op = 1, 1, 1, 1
         phases[#phases + 1] = function()
             for _ = 1, batch do
                 local kind = defKinds[d]
                 if not kind then return true end
                 local entry = Defs.list[kind][n]
-                if not entry then
-                    d, n = d + 1, 1
-                else
+                if entry then
                     n = n + 1
+                else
+                    entry, oc, op = Defs.overNext(kind, oc, op)
+                    if not entry then d, n, oc, op = d + 1, 1, 1, 1 end
+                end
+                if entry then
                     local record = defRecord(entry)
                     local ok, score, why = Query.eval(tree, record)
                     take(kind, ok, (score or 5 + #entry.lower / 100) + 0.7, why, function() return { title = entry.name, def = entry } end, nil, record)

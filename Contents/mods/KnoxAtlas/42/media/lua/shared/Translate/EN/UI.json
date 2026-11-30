@@ -919,8 +919,10 @@
   "UI_KnoxAtlas_def_about": "%1 as the game defines it (%2)",
   "UI_KnoxAtlas_def_noPlace": "No place is known: it is a definition, not something in a place",
   "UI_KnoxAtlas_why_definedNoPlace": "%1 as the game defines it: not in any place, so no place is known",
-  "UI_KnoxAtlas_defsMissing": "Fluids, traits and skills: some may be missing",
-  "UI_KnoxAtlas_defsMissingWhy": "The game's fluids, traits, professions and skills are not all read yet, or some could not be read, so some may be missing (the log says why)",
+  "UI_KnoxAtlas_defsMissing": "Game definitions: some may be missing",
+  "UI_KnoxAtlas_defsMissingWhy": "Not all of the game's definitions of these kinds were read yet, or some could not be read, so some may be missing: %1 (the log says why)",
+  "UI_KnoxAtlas_def_fluidWhere": "Where it can be found is not looked up here: this is its definition",
+  "UI_KnoxAtlas_why_definedFluid": "%1 as the game defines it: where it can be found is not looked up, so no place is given",
   "UI_KnoxAtlas_recipe_build": "Building recipe",
   "UI_KnoxAtlas_recipe_craft": "Crafting recipe",
   "UI_KnoxAtlas_recipe_find": "Find %1",
@@ -1019,8 +1021,10 @@
   "UI_KnoxAtlas_roadClass_main": "main",
   "UI_KnoxAtlas_roadClass_ordinary": "ordinary",
   "UI_KnoxAtlas_roadClass_narrow": "narrow",
-  "UI_KnoxAtlas_fuelScopeRoad": "From drives on %1 roads",
-  "UI_KnoxAtlas_fuelScopeFew": "Too few drives on %1 roads: from any road",
-  "UI_KnoxAtlas_fuelWhyScopeRoad": "This rate was learned from %1 drives on %2 roads with this vehicle and load, the kind of road under the car now.",
-  "UI_KnoxAtlas_fuelWhyScopeFew": "This vehicle and load has %1 of the %2 drives needed on %3 roads, the kind of road under the car now, so the rate learned on any road is used until it has them."
+  "UI_KnoxAtlas_fuelScopeRoad": "Priced by the roads ahead: drives on %1 roads",
+  "UI_KnoxAtlas_fuelScopeMixed": "Priced by the roads ahead: drives on %1 roads, any road for %2",
+  "UI_KnoxAtlas_fuelScopeFew": "Too few separate drives on %1 roads: any road used",
+  "UI_KnoxAtlas_fuelWhyScopeRoad": "The route ahead is priced by its roads: %1 roads at the rate learned on them with this vehicle and load (at least %2 separate drives each), weighted by the distance still to go on each.",
+  "UI_KnoxAtlas_fuelWhyScopeMixed": "The route ahead is priced by its roads: %1 roads at the rate learned on them with this vehicle and load, and %2 roads (%3 of the way) at the rate learned on any road, because they have fewer than %4 separate drives; so are the stretches with no road found. Each is weighted by the distance still to go on it.",
+  "UI_KnoxAtlas_fuelWhyScopeFew": "%1 roads ahead (%3 of the way) have fewer than %4 separate drives learned with this vehicle and load, so the rate learned on any road is used for them, and for the stretches with no road found."
 }

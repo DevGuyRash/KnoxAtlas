@@ -1,10 +1,12 @@
 -- DAT-03 (the rest of the game's definitions: fluids, traits, professions and skills) and TEL-05 (fuel learned per vehicle
--- context and class of road). Expected values come from the game's own files and classes as read (javap of the jar, the
--- game's script files and translations), from the PRD, and from arithmetic written out here, never from running the code
--- under test:
+-- context and class of road, and the rest of a route priced by its own roads). Expected values come from the game's own files
+-- and classes as read (javap of the jar, the game's script files and translations), from the PRD, and from arithmetic written
+-- out here, never from running the code under test:
 --   - the registries and the calls that read them: Fluid.getAllFluids() (getFluidTypeString, getDisplayName),
 --     CharacterTraitDefinition.getTraits() (getType():toString(), getLabel), CharacterProfessionDefinition.getProfessions()
---     (getType():toString(), getUIName), PerkFactory.PerkList (getId, getName); a fluid with no script says "<unknown_fluid>";
+--     (getType():toString(), getUIName), PerkFactory.PerkList (getId, getName, getParent); a fluid with no script says
+--     "<unknown_fluid>"; PerkFactory.init puts None and MAX as their own parent and never in the list, AddPerk without a parent
+--     gives None, so the groups (Combat, Agility, ...) have the parent None, and ISCharacterInfo.loadPerk leaves those out;
 --   - the names are the game's translations: media/lua/shared/Translate/EN (Fluid_Name_Water "Water", Fluid_Name_TaintedWater
 --     "Water", Fluid_Name_Petrol "Gasoline", UI_trait_athletic "Athletic", UI_trait_AdrenalineJunkie "Adrenaline Junkie",
 --     IGUI_perks_Woodwork "Carpentry", UI_prof_securityguard "Security Guard");
@@ -51,11 +53,12 @@ end
 -- DAT-03: fluids, traits, professions and skills ----------------------------------------------------------------------
 
 -- The objects as the game gives them: a fluid (getFluidTypeString, getDisplayName), a trait or profession definition (getType
--- is the registry's entry, which prints as its ID; getLabel and getUIName), a skill (getId, getName).
+-- is the registry's entry, which prints as its ID; getLabel and getUIName), a skill (getId, getName, getParent: a group's parent
+-- is None, a skill's the group).
 local function fluid(id, name) return { getFluidTypeString = function() return id end, getDisplayName = function() return name end } end
 local function trait(id, name) return { getType = function() return { toString = function() return id end } end, getLabel = function() return name end } end
 local function profession(id, name) return { getType = function() return { toString = function() return id end } end, getUIName = function() return name end } end
-local function skill(id, name) return { getId = function() return id end, getName = function() return name end } end
+local function perk(id, name, parent) return { getId = function() return id end, getName = function() return name end, getParent = function() return { getId = function() return parent end } end } end
 local function broken(what) return setmetatable({}, { __index = function() error("unreadable " .. what) end }) end
 
 local function sources()
@@ -63,7 +66,7 @@ local function sources()
         fluid = list({ fluid("Water", "Water"), fluid("TaintedWater", "Water"), fluid("Petrol", "Gasoline"), fluid("FuelBlend", "Fuel Blend") }),
         trait = list({ trait("base:adrenalinejunkie", "Adrenaline Junkie"), trait("base:athletic", "Athletic"), trait("mymod:fanatic", "Fanatic") }),
         profession = list({ profession("base:carpenter", "Carpenter"), profession("base:securityguard", "Security Guard") }),
-        skill = list({ skill("None", "None"), skill("Woodwork", "Carpentry"), skill("Fitness", "Fitness"), skill("Combat", "Combat") }),
+        skill = list({ perk("Combat", "Combat", "None"), perk("Woodwork", "Carpentry", "Crafting"), perk("Fitness", "Fitness", "Passiv"), perk("Crafting", "Crafting", "None") }),
     }
 end
 
@@ -82,14 +85,14 @@ end
 
 test("the definitions are read a few at a time from the game's lists, named as the game names them", function()
     Defs.reset()
-    -- 45 skills and 45 traits: the most a step may read is PER_STEP objects of the lists.
+    -- 45 traits and 45 skills: the most a step may read is PER_STEP objects of the lists.
     local reads = 0
     local function counted(n, make)
         local rows = {}
         for i = 1, n do rows[i] = make(i) end
         return { size = function() return #rows end, get = function(_, i) reads = reads + 1 return rows[i + 1] end }
     end
-    local step, most = Defs.builder({ trait = counted(45, function(i) return trait("base:t" .. i, "Trait " .. i) end), skill = counted(45, function(i) return skill("S" .. i, "Skill " .. i) end),
+    local step, most = Defs.builder({ trait = counted(45, function(i) return trait("base:t" .. i, "Trait " .. i) end), skill = counted(45, function(i) return perk("S" .. i, "Skill " .. i, "Crafting") end),
         fluid = list({}), profession = list({}) }), 0
     repeat
         local before = reads
@@ -97,34 +100,57 @@ test("the definitions are read a few at a time from the game's lists, named as t
         if reads - before > most then most = reads - before end
         if not done then eq(Defs.ready, false, "a half-read set is not put in place") end
     until done
-    eq(most, Defs.PER_STEP, "a step reads PER_STEP objects") eq(#Defs.list.trait, 45) eq(#Defs.list.skill, 45) eq(Defs.ready, true) eq(Defs.failed, 0)
+    eq(most, Defs.PER_STEP, "a step reads PER_STEP objects") eq(Defs.count("trait"), 45) eq(Defs.count("skill"), 45) eq(Defs.ready, true) eq(Defs.failed, 0)
     Defs.load(sources())
-    eq(#Defs.list.fluid, 4) eq(#Defs.list.trait, 3) eq(#Defs.list.profession, 2) eq(#Defs.list.skill, 3, "the skill group None is not a definition to look up")
-    eq(Defs.failed, 0, "None is left out, not a failure")
+    eq(Defs.count("fluid"), 4) eq(Defs.count("trait"), 3) eq(Defs.count("profession"), 2)
+    eq(Defs.count("skill"), 2, "the groups (parent None) are not skills, as the game's skill screen has it")
+    eq(Defs.failed, 0, "a group is left out, not a failure")
     eq(Defs.byKey["trait:base:athletic"].name, "Athletic") eq(Defs.byKey["fluid:petrol"].name, "Gasoline", "the name, not the ID")
-    eq(Defs.byKey["skill:woodwork"].name, "Carpentry")
+    eq(Defs.byKey["skill:woodwork"].name, "Carpentry") eq(Defs.byKey["skill:combat"], nil)
     eq(Defs.missing("trait"), false)
 end)
 
-test("what cannot be read is counted and said, not skipped silently: a fluid with no script, an object that throws, no list, a name that is not there", function()
+test("what cannot be read is counted per kind and said: a fluid with no script, an object that throws, no list, a name that is not there", function()
     Defs.reset()
     local s = sources()
     s.fluid = list({ fluid("Water", "Water"), fluid("Lost", "<unknown_fluid>"), broken("fluid") })
     s.trait = list({ trait("base:athletic", "Athletic"), trait("base:nameless", "") })
     s.profession = nil
     Defs.load(s)
-    eq(#Defs.list.fluid, 1) eq(#Defs.list.trait, 1) eq(Defs.failed, 3, "the fluid with no script, the one that threw and the trait with no name")
-    eq(Defs.unread.profession, true, "no list from the game") eq(Defs.missing("profession"), true) eq(Defs.missing("fluid"), true)
+    eq(Defs.count("fluid"), 1) eq(Defs.count("trait"), 1) eq(Defs.failed, 3, "the fluid with no script, the one that threw and the trait with no name")
+    eq(Defs.failedKinds.fluid, 2) eq(Defs.failedKinds.trait, 1) eq(Defs.failedKinds.skill, 0)
+    eq(Defs.unread.profession, true, "no list from the game") eq(Defs.missing("profession"), true) eq(Defs.missing("fluid"), true) eq(Defs.missing("trait"), true)
+    eq(Defs.missing("skill"), false, "a broken fluid is no doubt about the skills")
     eq(Defs.ready, true, "the rest is still put in place")
     -- A list the game gives empty is not read either: the game defines some of every kind.
-    Defs.load({ fluid = list({}), trait = list({ trait("base:a", "A") }), profession = list({ profession("base:p", "P") }), skill = list({ skill("Fitness", "Fitness") }) })
+    Defs.load({ fluid = list({}), trait = list({ trait("base:a", "A") }), profession = list({ profession("base:p", "P") }), skill = list({ perk("Fitness", "Fitness", "Passiv") }) })
     eq(Defs.failed, 0) eq(Defs.missing("fluid"), true, "an empty list is not 'no fluids'") eq(Defs.missing("trait"), false)
-    -- Past the most of a kind (a mod adding thousands) is counted too.
-    local was = Defs.MOST
-    Defs.MOST = 2
-    Defs.load({ fluid = list({}), trait = list({ trait("base:a", "A"), trait("base:b", "B"), trait("base:c", "C"), trait("base:a", "A again") }), profession = list({}), skill = list({}) })
-    Defs.MOST = was
-    eq(#Defs.list.trait, 2) eq(Defs.failed, 1, "the third was not kept; the repeat of an ID is the same definition, not a failure") eq(Defs.missing("trait"), true)
+    -- The same ID twice is one definition, not a failure.
+    Defs.load({ fluid = list({}), trait = list({ trait("base:a", "A"), trait("base:a", "A again") }), profession = list({}), skill = list({}) })
+    eq(Defs.count("trait"), 1) eq(Defs.failed, 0)
+end)
+
+test("past the tables a kind is kept as text and still found by name and ID; past that it is counted as not read", function()
+    -- FLAT 2 as tables, TEXT 3 as text (in chunks of 2 lines), the rest counted: of 8 traits the 6th to 8th are not read.
+    local flat, text, chunk = Defs.FLAT, Defs.TEXT, Defs.CHUNK
+    Defs.FLAT, Defs.TEXT, Defs.CHUNK = 2, 3, 2
+    local ok, why = pcall(function()
+        T.index()
+        local traits = {}
+        for i = 1, 8 do traits[i] = trait("mod:t" .. i, "Trait Number " .. i) end
+        Defs.load({ fluid = list({ fluid("Water", "Water") }), trait = list(traits), profession = list({ profession("base:p", "P") }), skill = list({ perk("Fitness", "Fitness", "Passiv") }) })
+        eq(#Defs.list.trait, 2) eq(Defs.over.trait.n, 3) eq(#Defs.over.trait.chunks, 2, "three lines in chunks of two") eq(Defs.count("trait"), 5)
+        eq(Defs.failedKinds.trait, 3, "the 6th to the 8th are past the bound") eq(Defs.missing("trait"), true) eq(Defs.missing("fluid"), false)
+        eq(names("kind:trait"), "Trait Number 1,Trait Number 2,Trait Number 3,Trait Number 4,Trait Number 5", "all five that were kept, tables and text alike")
+        eq(names("kind:trait number 4"), "Trait Number 4", "one kept as text is found by its name") eq(names("kind:trait id:t5"), "Trait Number 5", "and by its ID")
+        eq(names("kind:trait number 6"), "", "one past the bound is not there")
+        local rows, _, _, job = Search.run("kind:trait", 0, 0, 20, { now = 10 })
+        eq(job.facets.kind.trait, 5) eq(job.defsMissingKinds[1], "trait") eq(#job.defsMissingKinds, 1)
+        eq(rows[1].def.kind, "trait")
+    end)
+    Defs.FLAT, Defs.TEXT, Defs.CHUNK = flat, text, chunk
+    if not ok then error(why, 0) end
+    eq(Defs.FLAT, 400) eq(Defs.TEXT, 5000)
 end)
 
 test("fluids, traits, professions and skills are searched as kind:<name>, by name and by ID, with nothing known of where", function()
@@ -132,7 +158,7 @@ test("fluids, traits, professions and skills are searched as kind:<name>, by nam
     Memory.reset()
     Defs.load(sources())
     eq(names("kind:fluid"), "Fuel Blend,Gasoline,Water,Water") eq(names("kind:trait"), "Adrenaline Junkie,Athletic,Fanatic", "a trait search looks at no fluid")
-    eq(names("kind:profession"), "Carpenter,Security Guard") eq(names("kind:skill"), "Carpentry,Combat,Fitness")
+    eq(names("kind:profession"), "Carpenter,Security Guard") eq(names("kind:skill"), "Carpentry,Fitness", "the groups Combat and Crafting are not skills")
     eq(names("kind:fluid gasoline"), "Gasoline", "by the name the game shows") eq(names("kind:fluid petrol"), "Gasoline", "and by its ID")
     eq(idsOf("kind:fluid water"), "TaintedWater,Water", "two fluids the game calls Water are two results")
     eq(names("kind:trait athletic"), "Athletic") eq(names("kind:trait id:athletic"), "Athletic", "a registry ID is also found without its namespace")
@@ -145,46 +171,49 @@ test("fluids, traits, professions and skills are searched as kind:<name>, by nam
     eq(#rows, 1) eq(rows[1].kind, "trait") eq(rows[1].def.id, "base:athletic") eq(rows[1].evidence[1], "definition")
     eq(rows[1].x, nil, "no place") eq(rows[1].y, nil) eq(rows[1].d, nil)
     eq(job.facets.kind.trait, 1) eq(job.defsMissing, nil, "everything read: nothing missing")
-    -- All of them are found with the nothing-known-of-where kinds together, and a kind that is asked is the one looked at.
     local _, _, _, both = Search.run("kind:fluid,trait", 0, 0, 20, { now = 10 })
     eq(both.facets.kind.fluid, 4) eq(both.facets.kind.trait, 3)
-    -- A search for loot is not asked about these kinds: items are looked at only as far as the query says.
     eq(names("kind:item kind:trait"), "")
 end)
 
-test("a search says when fluids, traits and skills may be missing: not read yet, a list not given, an object that would not read", function()
+test("a search says which kinds may be missing: not read yet, a list not given, an object that would not read; a failure of one kind is not another's", function()
     T.index()
     Defs.load(sources())
     eq(select(4, Search.run("kind:trait", 0, 0, 10, { now = 10 })).defsMissing, nil)
     Defs.reset()
-    eq(select(4, Search.run("kind:trait", 0, 0, 10, { now = 10 })).defsMissing, true, "not read yet is said")
+    local job = select(4, Search.run("kind:trait,skill", 0, 0, 10, { now = 10 }))
+    eq(job.defsMissing, true, "not read yet is said") eq(table.concat(job.defsMissingKinds, ","), "trait,skill")
     local s = sources()
-    s.skill = list({ skill("Fitness", "Fitness"), broken("skill") })
+    s.fluid = list({ fluid("Water", "Water"), broken("fluid") })
     Defs.load(s)
-    eq(select(4, Search.run("kind:skill", 0, 0, 10, { now = 10 })).defsMissing, true, "one that would not read")
+    job = select(4, Search.run("kind:skill", 0, 0, 10, { now = 10 }))
+    eq(job.defsMissing, nil, "a broken fluid says nothing of the skills")
+    job = select(4, Search.run("kind:fluid,skill,profession", 0, 0, 10, { now = 10 }))
+    eq(table.concat(job.defsMissingKinds, ","), "fluid", "only the kind that failed is named")
     eq(select(4, Search.run("kind:model", 0, 0, 10, { now = 10 })).defsMissing, nil, "a search that looks at no definition says nothing of them")
-    s.skill = nil
-    s.fluid = list({ fluid("Water", "Water") })
+    s = sources()
+    s.profession = nil
     Defs.load(s)
-    eq(select(4, Search.run("kind:skill", 0, 0, 10, { now = 10 })).defsMissing, true, "a list not given: that kind may be missing")
-    eq(select(4, Search.run("kind:fluid", 0, 0, 10, { now = 10 })).defsMissing, nil, "the kinds that were read are not in doubt")
+    eq(table.concat(select(4, Search.run("kind:fluid,profession", 0, 0, 10, { now = 10 })).defsMissingKinds, ","), "profession", "a list not given: that kind may be missing")
 end)
 
-test("Why this result says what it is and that no place is known", function()
+test("Why this result says what it is: no place for a trait, profession or skill; for a fluid that where it is found is not looked up", function()
     T.index()
     Defs.load(sources())
-    local rows = Search.run("athletic", 0, 0, 10, { now = 10 })
     local function plain(key, ...) if select("#", ...) == 0 then return key end return key .. ":" .. table.concat({ ... }, "|") end
     local env = { say = plain, ago = function() return "ago" end, chance = function() return "Common" end, source = function(id) return id end }
+    local rows = Search.run("athletic", 0, 0, 10, { now = 10 })
     eq(table.concat(Why.lines(rows[1], env), ";"), "why_kind:kind_trait;why_matched:why_name:athletic;why_definedNoPlace:kind_trait;why_evidence:ev_definition",
         "its kind, what matched, the line that it is the game's definition in no place, the evidence; no 'never seen'")
+    rows = Search.run("gasoline", 0, 0, 10, { now = 10 })
+    eq(table.concat(Why.lines(rows[1], env), ";"), "why_kind:kind_fluid;why_matched:why_name:gasoline;why_definedFluid:kind_fluid;why_evidence:ev_definition", "a fluid is not said to be in no place")
     eq(words("why_definedNoPlace", words("kind_trait")), "Trait as the game defines it: not in any place, so no place is known")
+    eq(words("why_definedFluid", words("kind_fluid")), "Fluid as the game defines it: where it can be found is not looked up, so no place is given")
     eq(words("kind_fluid"), "Fluid") eq(words("kind_profession"), "Profession") eq(words("kind_skill"), "Skill")
-    -- Other kinds say nothing of the sort.
     eq(table.concat(Why.lines({ kind = "recipe", why = { "name=a" }, evidence = { "definition" } }, env), ";"):find("why_definedNoPlace", 1, true), nil)
 end)
 
-test("a definition's menu says what it is and that no place is known, and offers nothing to go to", function()
+test("a definition's menu says what it is and, for a trait, that no place is known, for a fluid that where it is found is not looked up", function()
     T.index()
     Defs.load(sources())
     getText = function(key, a, b)
@@ -193,10 +222,14 @@ test("a definition's menu says what it is and that no place is known, and offers
         local args = { a, b }
         return (string.gsub(text, "%%(%d)", function(n) return args[tonumber(n)] end))
     end
-    local rows = Search.run("kind:fluid gasoline", 0, 0, 10, { now = 10 })
-    local menu = Actions.definitionMenu(rows[1])
-    eq(#menu, 2) eq(menu[1].label, "Fluid as the game defines it (Petrol)") eq(menu[2].label, "No place is known: it is a definition, not something in a place")
+    local menu = Actions.definitionMenu(Search.run("kind:fluid gasoline", 0, 0, 10, { now = 10 })[1])
+    eq(#menu, 2) eq(menu[1].label, "Fluid as the game defines it (Petrol)") eq(menu[2].label, "Where it can be found is not looked up here: this is its definition")
+    menu = Actions.definitionMenu(Search.run("kind:trait athletic", 0, 0, 10, { now = 10 })[1])
+    eq(menu[1].label, "Trait as the game defines it (base:athletic)") eq(menu[2].label, "No place is known: it is a definition, not something in a place")
     for _, row in ipairs(menu) do eq(row.run, nil, "nothing to run") eq(row.info, true) end
+    -- The notice names the kinds.
+    eq(words("defsMissing"), "Game definitions: some may be missing")
+    eq(words("defsMissingWhy", "Fluid, Skill"), "Not all of the game's definitions of these kinds were read yet, or some could not be read, so some may be missing: Fluid, Skill (the log says why)")
     getText = function(k) return k end
 end)
 
@@ -215,17 +248,31 @@ test("the definitions are an index partition of their own, built by the game's l
     Defs.reset()
     Index.starters.definitions(function() finished = finished + 1 end, function() failed = failed + 1 end)
     for _ = 1, 50 do Work.tick(3, 3) end
-    eq(finished, 1) eq(failed, 0) eq(#Defs.list.fluid, 4) eq(#Defs.list.trait, 3) eq(#Defs.list.profession, 2) eq(#Defs.list.skill, 3) eq(Defs.ready, true)
+    eq(finished, 1) eq(failed, 0) eq(Defs.count("fluid"), 4) eq(Defs.count("trait"), 3) eq(Defs.count("profession"), 2) eq(Defs.count("skill"), 2) eq(Defs.ready, true)
     -- A registry the game would not give: that kind is unread, the others are read, and the partition does not fail.
     Fluid = { getAllFluids = function() error("no such class") end }
     Defs.reset() finished = 0
     Index.starters.definitions(function() finished = finished + 1 end, function() failed = failed + 1 end)
     for _ = 1, 50 do Work.tick(3, 3) end
-    eq(finished, 1) eq(failed, 0) eq(Defs.unread.fluid, true) eq(#Defs.list.trait, 3) eq(Defs.missing("fluid"), true) eq(Defs.missing("trait"), false)
+    eq(finished, 1) eq(failed, 0) eq(Defs.unread.fluid, true) eq(Defs.count("trait"), 3) eq(Defs.missing("fluid"), true) eq(Defs.missing("trait"), false)
     Fluid, CharacterTraitDefinition, CharacterProfessionDefinition, PerkFactory, getTimestampMs = nil, nil, nil, nil, nil
 end)
 
--- TEL-05: fuel learned per vehicle context and class of road -------------------------------------------------------------
+test("the work of one step of the definitions is bounded: instructions for 20 objects with the calls into the game counted", function()
+    Defs.reset()
+    local rows = {}
+    for i = 1, 100 do rows[i] = trait("base:t" .. i, "Trait " .. i) end
+    local step = Defs.builder({ trait = list(rows), fluid = list({}), profession = list({}), skill = list({}) })
+    local n = 0
+    debug.sethook(function() n = n + 1 end, "", 1)
+    step()
+    debug.sethook()
+    -- 20 objects, each four calls into the game's objects (getType, toString, getLabel, and the list's get) and a few table writes.
+    assert(n < 20000, "a step of 20 objects ran " .. n .. " instructions")
+    io.write(string.format("catalog_context: one step of %d definitions: %d Lua instructions\n", Defs.PER_STEP, n))
+end)
+
+-- TEL-05: fuel learned per vehicle context and class of road --------------------------------------------------------------
 
 test("the class of road under a vehicle is one of the four speeds the router prices roads by", function()
     -- Roads.speed: width 13 and over 22, 8 and over 16, 5 and over 12, narrower 8.
@@ -243,30 +290,93 @@ test("a sample is of a road class only when one class carries four fifths of the
     eq(Travel.dominantRoad({}, 250), nil) eq(Travel.dominantRoad({ wide = 10 }, 0), nil) eq(Travel.dominantRoad(nil, 250), nil)
 end)
 
-test("the rate is the vehicle context's on this class of road once it has three drives, else the context's, then the vehicle's", function()
+-- A route as the router makes a leg: its points, the roads that span them, and the length along the line at each point as
+-- Route.weigh keeps it.
+local wideStreet, narrowStreet = { name = "Wide", width = 13 }, { name = "Narrow", width = 4 }
+local function leg(wide, narrow, extra)
+    local pts, cum, roads = { 0, 100, wide, 100, wide + narrow, 100 }, { 0, wide, wide + narrow }, {}
+    if wide > 0 then roads[#roads + 1] = { street = wideStreet, from = 1, to = 2 } end
+    if narrow > 0 then roads[#roads + 1] = { street = narrowStreet, from = 2, to = 3 } end
+    local l = { pts = pts, roads = roads, length = wide + narrow, startGap = 0, endGap = 0 }
+    l.timed = { pts = pts, roads = roads, cum = cum, done = true }
+    for k, v in pairs(extra or {}) do l[k] = v end
+    return l
+end
+local function classOf(street) return Travel.roadClass(Roads.speed(street)) end
+
+test("what is left of a route is counted by the class of road it is on, from the legs as they were weighed, less what is driven", function()
+    Route.clear()
+    Route.legs = { leg(100, 900) }
+    local mix = Route.mix(classOf)
+    eq(mix.total, 1000) eq(mix.by.wide, 100) eq(mix.by.narrow, 900)
+    -- Driven 50 tiles of the leg being followed (Route.progress: its `at` while the plan is active): 50 wide and 900 narrow are left.
+    local plan = Route.plan
+    Route.plan = { active = true }
+    Route.legs[1].at = 50
+    mix = Route.mix(classOf)
+    eq(mix.total, 950) eq(mix.by.wide, 50) eq(mix.by.narrow, 900)
+    Route.legs[1].at = 550
+    mix = Route.mix(classOf)
+    eq(mix.total, 450) eq(mix.by.wide, nil, "all of the wide road is behind") eq(mix.by.narrow, 450)
+    Route.plan = plan
+    -- A straight line (a direct leg) and the gaps are in the total and in no class; a leg not weighed yet gives no mix at all.
+    Route.legs = { leg(100, 900), { pts = { 0, 0, 200, 0 }, roads = {}, direct = true, length = 200, startGap = 0, endGap = 0 }, leg(0, 100, { startGap = 10, endGap = 5 }) }
+    mix = Route.mix(classOf)
+    eq(mix.total, 1000 + 200 + 100 + 15) eq(mix.by.wide, 100) eq(mix.by.narrow, 1000)
+    Route.legs[3].timed.done = false
+    eq(Route.mix(classOf), nil, "a leg still being weighed: not known")
+    Route.clear()
+end)
+
+-- A context with six drives on any road at 0.004 a tile, spread 0.001 (sum of squares 5 * 0.001^2); a class is added with drives of
+-- three values mean +- d, whose spread is d.
+local function seed(drivesOf)
     Travel.load({}) Travel.RoadFuel.reset()
-    for _ = 1, 5 do Travel.addFuel("Car", 0.002) end
-    -- Two drives on wide roads: too few (three are asked, as for any spread).
-    Travel.RoadFuel.add("Car", "wide", 0.004) Travel.RoadFuel.add("Car", "wide", 0.004)
-    local s, from, roadN = Travel.fuelFor("Car", false, 0, "wide")
-    eq(from, "context") near(s.mean, 0.002, 1e-12) eq(roadN, 2, "how many drives the class has, for the line that says it has too few")
-    Travel.RoadFuel.add("Car", "wide", 0.004)
-    s, from, roadN = Travel.fuelFor("Car", false, 0, "wide")
-    eq(from, "road") near(s.mean, 0.004, 1e-12) eq(s.n, 3) eq(roadN, 3)
-    s, from, roadN = Travel.fuelFor("Car", false, 0, "narrow")
-    eq(from, "context") near(s.mean, 0.002, 1e-12) eq(roadN, 0, "none on narrow roads")
-    s, from, roadN = Travel.fuelFor("Car", false, 0, nil)
-    eq(from, "context") near(s.mean, 0.002, 1e-12) eq(roadN, nil, "the road not known: no class was asked")
-    -- With nothing under the context the vehicle alone stands in, as before, and only when nothing is towed.
-    Travel.load({}) Travel.RoadFuel.reset()
-    Travel.addFuel("Car", 0.003)
-    s, from = Travel.fuelFor("Car", false, 200, "main") eq(from, "vehicle") near(s.mean, 0.003, 1e-12)
-    eq(Travel.fuelFor("Car", "Trailer", 0, "main"), nil, "towing costs more: driving alone does not stand in for it, on any road")
-    -- A context with its own road drives (a heavy load) is not the light one's.
-    for _ = 1, 3 do Travel.RoadFuel.add("Car|heavy", "main", 0.006) end
-    s, from = Travel.fuelFor("Car", false, 150, "main") eq(from, "road") near(s.mean, 0.006, 1e-12)
-    s, from = Travel.fuelFor("Car", false, 0, "main") eq(from, "vehicle", "the light context has no main-road drives")
-    near(s.mean, 0.003, 1e-12)
+    Travel.fuel["Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
+    for class, v in pairs(drivesOf or {}) do
+        for i = 1, v.drives do Travel.RoadFuel.add("Car", class, v.mean + (i - 2) * v.d, i) end
+    end
+end
+
+test("the rest of the route is priced by its own roads: each class at its own rate, weighted by the distance on it", function()
+    -- Wide 0.001 a tile (spread 0.0001), narrow 0.01 (spread 0.001), 100 wide tiles and 900 narrow: a tile costs on average
+    -- (100 * 0.001 + 900 * 0.01) / 1000 = 0.0091, so 1000 tiles need 9.1 whatever road the car is on now; the spreads add by the
+    -- shares: (100 * 0.0001 + 900 * 0.001) / 1000 = 0.00091.
+    seed({ wide = { drives = 3, mean = 0.001, d = 0.0001 }, narrow = { drives = 3, mean = 0.01, d = 0.001 } })
+    local p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100, narrow = 900 }, total = 1000 })
+    near(p.mean, 0.0091, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 2) eq(#p.fell, 0) eq(p.need, 3)
+    eq(p.used[1].class, "wide") eq(p.used[2].class, "narrow") eq(p.used[1].drives, 3)
+    -- A class with too few separate drives is priced at the context's 0.004: narrow with two drives: (100 * 0.001 + 900 * 0.004) / 1000 = 0.0037;
+    -- its spread is the context's 0.001 for those 900: (100 * 0.0001 + 900 * 0.001) / 1000 again.
+    seed({ wide = { drives = 3, mean = 0.001, d = 0.0001 }, narrow = { drives = 2, mean = 0.01, d = 0.001 } })
+    p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100, narrow = 900 }, total = 1000 })
+    near(p.mean, 0.0037, 1e-12) near(p.sd, 0.00091, 1e-12) eq(#p.used, 1) eq(p.fell[1].class, "narrow") eq(p.fell[1].drives, 2) near(p.fellShare, 0.9, 1e-12)
+    -- Stretches on no road found are the context's rate too: 100 wide of 1000, the other 900 on none: 0.0001 + 0.0036 = 0.0037.
+    p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100 }, total = 1000 })
+    near(p.mean, 0.0037, 1e-12) eq(#p.fell, 0)
+    -- No mix, no weighing: nothing to say, the context's rate stands.
+    eq(Travel.priceRoute("Car", Travel.fuel["Car"], nil), nil) eq(Travel.priceRoute("Car", Travel.fuel["Car"], { by = {}, total = 0 }), nil)
+    -- A context with too few drives for a spread gives none where it stands in; a class used alone keeps its own.
+    Travel.fuel["Car"] = { n = 2, mean = 0.004, m2 = 0 }
+    p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100, narrow = 900 }, total = 1000 })
+    eq(p.sd, nil, "no spread where the rate of the context has none")
+    p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 100 }, total = 100 })
+    near(p.mean, 0.001, 1e-12) near(p.sd, 0.0001, 1e-12)
+end)
+
+test("a class counts separate drives, not samples: three samples of one drive are one drive", function()
+    Travel.RoadFuel.reset()
+    local R = Travel.RoadFuel
+    for _ = 1, 3 do R.add("Car", "wide", 0.001, 4) end
+    eq(R.get("Car", "wide").n, 3) eq(R.get("Car", "wide").drives, 1, "the same drive")
+    R.add("Car", "wide", 0.001, 5) eq(R.get("Car", "wide").drives, 2) eq(R.get("Car", "wide").n, 4)
+    R.add("Car", "main", 0.001, nil) R.add("Car", "main", 0.001, nil) eq(R.get("Car", "main").drives, 2, "a sample of no known drive is a drive of its own")
+    -- One long drive: three samples and no class used; the context's rate stands.
+    Travel.load({}) R.reset()
+    Travel.fuel["Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
+    for _, per in ipairs({ 0.0001, 0.0001, 0.0001 }) do R.add("Car", "wide", per, 9) end
+    local p = Travel.priceRoute("Car", Travel.fuel["Car"], { by = { wide = 1000 }, total = 1000 })
+    near(p.mean, 0.004, 1e-12, "a class with 3 samples of one drive, all alike, is not used") eq(#p.used, 0) eq(p.fell[1].drives, 1)
 end)
 
 -- A car on two roads (Roads.build as the router tests do), one after the other along y = 100: Wide Rd (width 13) up to x = 1500
@@ -294,16 +404,18 @@ end
 -- The car is somewhere else, not driven there (a jump of more than 60 tiles a second is not driving): no run goes on from before.
 local function place(c, x, y)
     c.x, c.y = x, y
-    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road = nil, nil, nil, nil
+    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road, Vehicles.roadAt = nil, nil, nil, nil, nil
 end
--- One second driven along the x axis at the given y, using `used` units of fuel.
-local function drive(c, secs, y, used)
+-- `secs` seconds driven along the x axis at the given y, `step` tiles a second, using `used` units of fuel a second.
+local function drive(c, secs, y, used, step)
     for _ = 1, secs do
-        c.x, c.y, c.fuel = c.x + 22, y, c.fuel - used
+        c.x, c.y, c.fuel = c.x + (step or 22), y, c.fuel - used
         c.now = (c.now or 0) + 1000
         Vehicles.tick(c.driver, c.now)
     end
 end
+-- `secs` seconds standing still.
+local function stand(c, secs) drive(c, secs, c.y, 0, 0) end
 
 local function driving(fn)
     local was = { speed = getGameSpeed, ts = getTimestampMs }
@@ -312,7 +424,7 @@ local function driving(fn)
     getTimestampMs = function() clock = clock + 20000 return clock end
     local ok, why = pcall(fn)
     getGameSpeed, getTimestampMs = was.speed, was.ts
-    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road, Vehicles.capped = nil, nil, nil, nil, nil
+    Vehicles.sample, Vehicles.run, Vehicles.hint, Vehicles.road, Vehicles.roadAt, Vehicles.capped, Vehicles.stood, Vehicles.driveNo = nil, nil, nil, nil, nil, nil, nil, 0
     if not ok then error(why, 0) end
 end
 
@@ -323,10 +435,10 @@ test("fuel is learned in the class of road it was driven on, besides its context
         -- next twelve add 264 tiles (the least is 250) and 1.2 units: 0.1 / 22 = 0.0045454... a tile, once.
         local c = car()
         drive(c, 14, 100, 0.1)
-        eq(Vehicles.road, "wide", "the road under the car, as the last look found it")
+        eq(Vehicles.road, "wide", "the road under the car, as the look of this tick found it")
         eq(Travel.fuel["Base.Car"].n, 1) near(Travel.fuel["Base.Car"].mean, 0.1 / 22, 1e-9)
         local r = Travel.RoadFuel.get("Base.Car", "wide")
-        eq(r ~= nil and r.n, 1, "and on wide roads") near(r.mean, 0.1 / 22, 1e-9)
+        eq(r ~= nil and r.n, 1, "and on wide roads") near(r.mean, 0.1 / 22, 1e-9) eq(r.drives, 1)
         -- Half on Wide Rd and half on Narrow St: from x = 1314 the twelve steps counted end at 1380 to 1490 (six on Wide Rd) and
         -- 1512 to 1622 (six on Narrow St): 132 tiles each, neither four fifths of 264: the context learns it, no class does.
         c = car()
@@ -344,69 +456,155 @@ test("fuel is learned in the class of road it was driven on, besides its context
         -- What an older version reads, the file of the contexts, holds no class of road: it only sees contexts.
         for _, row in ipairs(Travel.rows()) do eq(string.find(row.key or "", "|road:", 1, true), nil, "no road row in travel.txt") end
         local rows = Travel.RoadFuel.rows()
-        eq(#rows, 1) eq(rows[1].key, "Base.Car|road:wide") eq(rows[1].t, "fuel")
+        eq(#rows, 1) eq(rows[1].key, "Base.Car|road:wide") eq(rows[1].t, "fuel") eq(rows[1].drives, 1)
     end)
 end)
 
--- The sentence the Fuel row says, as the player reads it.
+test("movement too slow to be looked at is not credited to any class: 300 tiles at half a tile a second on a wide road are of no class", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        local c = car()
+        c.fuel, c.capacity = 100, 100
+        -- 0.5 a second is under the 0.6 the road pace and the road look start at. 600 seconds is 300 tiles; 0.0002 a second is 0.12 units;
+        -- the context learns 0.12 / 300 = 0.0004 a tile at the 500th second (250 tiles, 0.1 units), the class nothing.
+        drive(c, 520, 100, 0.0002, 0.5)
+        eq(Vehicles.road, nil, "no look was made")
+        eq(Travel.fuel["Base.Car"].n, 1) near(Travel.fuel["Base.Car"].mean, 0.0002 / 0.5, 1e-9)
+        eq(Travel.RoadFuel.get("Base.Car", "wide"), nil, "movement with no look is no class's")
+    end)
+end)
+
+test("what is known of the road is cleared when the watching breaks: another game speed, a late tick, a jump", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        local c = car()
+        drive(c, 3, 100, 0)
+        eq(Vehicles.road, "wide")
+        getGameSpeed = function() return 2 end
+        drive(c, 1, 100, 0)
+        eq(Vehicles.road, nil, "another game speed") eq(Vehicles.roadAt, nil)
+        getGameSpeed = function() return 1 end
+        drive(c, 3, 100, 0)
+        eq(Vehicles.road, "wide")
+        c.now = c.now + 5000
+        drive(c, 1, 100, 0)
+        eq(Vehicles.road, nil, "a tick more than 3 seconds late")
+        drive(c, 3, 100, 0)
+        eq(Vehicles.road, "wide")
+        c.x = c.x + 500
+        Vehicles.tick(c.driver, c.now + 1000)
+        eq(Vehicles.road, nil, "a jump of more than 60 tiles a second")
+    end)
+end)
+
+test("a drive ends when the car stands still for a while or the player leaves it: drives are counted, not samples", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        local c = car()
+        -- One drive of 14 + 12 + 12 seconds gives three samples (the first run needs 14, each next one 12) of one drive.
+        c.fuel, c.capacity = 100, 100
+        drive(c, 14, 100, 0.10) drive(c, 12, 100, 0.12) drive(c, 12, 100, 0.14)
+        eq(Travel.fuel["Base.Car"].n, 3) eq(Travel.RoadFuel.get("Base.Car", "wide").n, 3) eq(Travel.RoadFuel.get("Base.Car", "wide").drives, 1, "three samples, one drive")
+        eq(Vehicles.driveNo, 1)
+        -- Standing 19 seconds is a pause, 20 a stop: the next movement is another drive.
+        stand(c, 19) drive(c, 1, 100, 0)
+        eq(Vehicles.driveNo, 1, "19 seconds still")
+        stand(c, 20) drive(c, 1, 100, 0)
+        eq(Vehicles.driveNo, 2, "20 seconds of standing is a stop")
+        -- Leaving the car: the player is no longer the driver.
+        local out = { getVehicle = function() return nil end, getX = function() return c.x end, getY = function() return c.y end }
+        Vehicles.tick(out, c.now + 1000)
+        c.now = c.now + 1000
+        drive(c, 2, 100, 0)
+        eq(Vehicles.driveNo, 3, "after leaving the car")
+    end)
+end)
+
+-- What the Fuel row says, as the player reads it.
 local function lines(a) return Fuel.lines(a, say, tostring) end
 local function has(l, piece) for _, line in ipairs(l) do if line == piece then return true end end return false end
 
-test("the estimate comes from the road class under the car and says so; with too few drives there the context stands in and says that", function()
+test("the cold start: one long drive of three samples does not make a class; the same samples in three drives do", function()
     driving(function()
         world() Travel.load({}) Travel.RoadFuel.reset()
-        -- The context has five drives at 0.01 a tile before; then three drives on a wide road at 0.10, 0.12 and 0.14 units a second of
-        -- 22 tiles: 0.1 / 22, 0.12 / 22 and 0.14 / 22 a tile. Their mean is 0.12 / 22 = 0.0054545 and their spread (n - 1) 0.02 / 22.
+        -- The context has five drives at 0.01 a tile before; then 0.10, 0.12 and 0.14 units a second of 22 tiles on a wide road:
+        -- 0.1 / 22, 0.12 / 22 and 0.14 / 22 a tile, mean 0.12 / 22 = 0.0054545, spread (n - 1) 0.02 / 22. The route ahead is 1000 tiles of wide road.
         Travel.fuel["Base.Car"] = { n = 5, mean = 0.01, m2 = 0 }
+        Route.clear() Route.legs = { leg(1000, 0) }
         local c = car()
-        c.fuel = 100 c.capacity = 100
-        -- The first sample takes 14 seconds (see above), each after it twelve.
+        c.fuel, c.capacity = 100, 100
         drive(c, 14, 100, 0.10) drive(c, 12, 100, 0.12) drive(c, 12, 100, 0.14)
-        eq(Travel.RoadFuel.get("Base.Car", "wide").n, 3) eq(Travel.fuel["Base.Car"].n, 8)
-        local p = c.driver
-        local a = Vehicles.assess(p, 1000)
-        eq(a.from, "road") eq(a.road, "wide") eq(a.n, 3)
-        near(a.mean, 0.12 / 22, 1e-9, "the wide-road rate, not the context's")
-        near(a.need.est, 1000 * 0.12 / 22, 1e-6)
-        -- The context's own rate: five drives at 0.01 and three at 0.0054545: (0.05 + 0.0163636) / 8 = 0.00829545.
+        local wide = Travel.RoadFuel.get("Base.Car", "wide")
+        eq(wide.n, 3) eq(wide.drives, 1)
         local context = Travel.fuel["Base.Car"]
-        near(context.mean, (5 * 0.01 + 3 * 0.12 / 22) / 8, 1e-9)
+        near(context.mean, (5 * 0.01 + 3 * 0.12 / 22) / 8, 1e-9, "(0.05 + 0.0163636) / 8")
+        local a = Vehicles.assess(c.driver, 1000)
+        near(a.need.est, 1000 * context.mean, 1e-9, "one drive: the context's rate, not the class's")
+        eq(a.scope.used[1], nil) eq(a.scope.fell[1].class, "wide") eq(a.scope.fell[1].drives, 1)
+        eq(lines(a).lines[#lines(a).lines], "fuelScopeFew(roadClass_wide())")
+        eq(words("fuelScopeFew", words("roadClass_wide")), "Too few separate drives on wide roads: any road used")
+        -- The same three samples in three drives (a stop between them): the class is used.
+        Travel.load({}) Travel.RoadFuel.reset()
+        Travel.fuel["Base.Car"] = { n = 5, mean = 0.01, m2 = 0 }
+        place(c, 0, 100)
+        c.fuel = 100
+        drive(c, 14, 100, 0.10) stand(c, 21) drive(c, 12, 100, 0.12) stand(c, 21) drive(c, 12, 100, 0.14)
+        wide = Travel.RoadFuel.get("Base.Car", "wide")
+        eq(wide.n, 3) eq(wide.drives, 3)
+        a = Vehicles.assess(c.driver, 1000)
+        near(a.need.est, 1000 * 0.12 / 22, 1e-6, "three drives: the wide road's own rate") near(a.need.lo, 1000 * 0.10 / 22, 1e-6, "one spread under") near(a.need.hi, 1000 * 0.14 / 22, 1e-6)
         local l = lines(a)
-        eq(l.lines[#l.lines], "fuelScopeRoad(roadClass_wide())") eq(has(l.why, "fuelWhyScopeRoad(3,roadClass_wide())"), true)
-        eq(words("fuelScopeRoad", words("roadClass_wide")), "From drives on wide roads")
-        -- On a narrow road (none driven there) the context stands in and the line says why.
-        place(c, 2000, 100)
-        drive(c, 2, 100, 0.1)
-        eq(Vehicles.road, "narrow")
-        a = Vehicles.assess(p, 1000)
-        eq(a.from, "context") eq(a.road, "narrow") eq(a.roadN, 0) near(a.mean, context.mean, 1e-12)
-        l = lines(a)
-        eq(l.lines[#l.lines], "fuelScopeFew(roadClass_narrow())") eq(has(l.why, "fuelWhyScopeFew(0,3,roadClass_narrow())"), true)
-        eq(words("fuelScopeFew", words("roadClass_narrow")), "Too few drives on narrow roads: from any road")
-        eq(words("fuelWhyScopeFew", "0", "3", words("roadClass_narrow")), "This vehicle and load has 0 of the 3 drives needed on narrow roads, the kind of road under the car now, so the rate learned on any road is used until it has them.")
-        -- The road under the car not known: the context's rate, as before this change, with no scope claimed.
-        place(c, 0, 900)
-        drive(c, 2, 900, 0.1)
-        eq(Vehicles.road, nil)
-        a = Vehicles.assess(p, 1000)
-        eq(a.from, "context") eq(a.road, nil) near(a.mean, context.mean, 1e-12)
-        l = lines(a)
-        for _, line in ipairs(l.lines) do eq(string.find(line, "fuelScope", 1, true), nil) end
-        for _, line in ipairs(l.why) do eq(string.find(line, "fuelWhyScope", 1, true), nil) end
-        -- The panels are drawn again when the class of road changes: it is in the stamp.
-        eq(Vehicles.stamp(p), "7:" .. tostring(math.floor((c.fuel / c.capacity) * 100 + 0.5)) .. ":?")
+        eq(l.lines[#l.lines], "fuelScopeRoad(roadClass_wide())") eq(has(l.why, "fuelWhyScopeRoad(roadClass_wide(),3)"), true)
+        eq(words("fuelScopeRoad", words("roadClass_wide")), "Priced by the roads ahead: drives on wide roads")
         Travel.fuel["Base.Car"] = nil
+        Route.clear()
     end)
 end)
 
-test("the cold start keeps its wording: one estimate and unsure, counted by the drives the scope has", function()
+test("the verdict follows the roads still ahead, not the one under the car: 100 wide tiles and 900 narrow need 9.1 on a tank of 5", function()
     driving(function()
         world() Travel.load({}) Travel.RoadFuel.reset()
+        -- Three drives each on wide roads at 0.001 a tile (spread 0.0001) and narrow at 0.01 (0.001), in a context of 0.004 (0.001).
+        Travel.fuel["Base.Car"] = { n = 6, mean = 0.004, m2 = 5e-6 }
+        for i = 1, 3 do
+            Travel.RoadFuel.add("Base.Car", "wide", 0.001 + (i - 2) * 0.0001, i)
+            Travel.RoadFuel.add("Base.Car", "narrow", 0.01 + (i - 2) * 0.001, i)
+        end
+        Route.clear() Route.legs = { leg(100, 900) }
+        local c = car()
+        c.fuel, c.capacity = 5, 20
+        -- On the wide road: the old way (the road under the car prices the whole route) said 1000 * 0.001 = 1 needed, "fits".
+        place(c, 0, 100)
+        drive(c, 2, 100, 0)
+        eq(Vehicles.road, "wide")
+        local a = Vehicles.assess(c.driver, 1000)
+        near(a.need.est, 9.1, 1e-9, "(100 * 0.001 + 900 * 0.01)") near(a.need.lo, 1000 * (0.0091 - 0.00091), 1e-9) near(a.need.hi, 1000 * (0.0091 + 0.00091), 1e-9)
+        eq(a.state, "short", "5 is under the low end 8.19")
+        -- The same on the narrow road: nothing changes with the road under the car, so nothing flips at a change of class.
+        place(c, 2000, 100)
+        drive(c, 2, 100, 0)
+        eq(Vehicles.road, "narrow")
+        local b = Vehicles.assess(c.driver, 1000)
+        eq(b.state, "short") near(b.need.est, a.need.est, 1e-12) near(b.need.lo, a.need.lo, 1e-9)
+        -- The panels' stamp is the vehicle and the tank, not the road: 5 of 20 is 25 per cent.
+        eq(Vehicles.stamp(c.driver), "7:25")
+        -- The row says the classes: both are used.
+        local l = lines(a)
+        eq(l.lines[#l.lines], "fuelScopeRoad(roadClass_wide(), roadClass_narrow())")
+        Travel.fuel["Base.Car"] = nil
+        Route.clear()
+    end)
+end)
+
+test("the cold start keeps its wording: one estimate and unsure, counted by the drives the context has", function()
+    driving(function()
+        world() Travel.load({}) Travel.RoadFuel.reset()
+        Route.clear() Route.legs = { leg(1000, 0) }
         local c = car()
         -- One drive on a wide road (0.0045454 a tile): one estimate in the context (the vehicle alone, since no load is carried).
         drive(c, 14, 100, 0.1)
         local a = Vehicles.assess(c.driver, 1000)
-        eq(a.sd, nil, "one drive has no spread") eq(a.from, "vehicle") eq(a.road, "wide") eq(a.roadN, 1) eq(a.n, 1)
+        eq(a.need.lo, nil, "one drive has no spread") eq(a.from, "vehicle") eq(a.n, 1)
         local l = lines(a)
         -- Needs 1000 * 0.1 / 22 = 4.545 units of the 20; the tank holds 10 - 14 * 0.1 = 8.6: enough for the one estimate, no verdict.
         eq(a.state, "estimate") eq(l.title, "fuelTitleEstimate()") eq(l.lines[2], "fuelNoRange(1,3)", "the cold-start line is as it was")
@@ -415,29 +613,42 @@ test("the cold start keeps its wording: one estimate and unsure, counted by the 
         c.fuel = 3
         a = Vehicles.assess(c.driver, 1000)
         eq(a.state, "unsure") eq(lines(a).title, "fuelTitleUnsure()") eq(lines(a).tone, "maybe")
+        -- No route worked out into legs: nothing is claimed of any road, and the row is as it was before the classes.
+        Route.clear()
+        a = Vehicles.assess(c.driver, 1000)
+        eq(a.scope, nil) for _, line in ipairs(lines(a).lines) do eq(string.find(line, "fuelScope", 1, true), nil) end
     end)
 end)
 
-test("the road classes' fuel is saved in a file of its own, rows that are only ever read as road rows, within a limit", function()
+test("the road classes' fuel is saved in a file of its own, rows that are only ever read as road rows, within a limit that lets the oldest go", function()
     Travel.load({}) Travel.RoadFuel.reset()
     local RoadFuel = Travel.RoadFuel
-    for _, per in ipairs({ 0.004, 0.005, 0.006 }) do RoadFuel.add("Car|tow:Trailer|heavy", "main", per) end
+    for i, per in ipairs({ 0.004, 0.005, 0.006 }) do RoadFuel.add("Car|tow:Trailer|heavy", "main", per, i) end
     eq(RoadFuel.dirty, true)
     local rows = RoadFuel.rows()
-    eq(#rows, 1) eq(rows[1].key, "Car|tow:Trailer|heavy|road:main") eq(rows[1].n, 3) near(rows[1].mean, 0.005, 1e-12) near(rows[1].m2, 0.000002, 1e-12, "sum of squares: 1e-6 + 1e-6")
+    eq(#rows, 1) eq(rows[1].key, "Car|tow:Trailer|heavy|road:main") eq(rows[1].n, 3) eq(rows[1].drives, 3) near(rows[1].mean, 0.005, 1e-12) near(rows[1].m2, 0.000002, 1e-12, "sum of squares: 1e-6 + 1e-6")
     RoadFuel.load(rows)
-    eq(RoadFuel.dirty, false) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").n, 3)
+    eq(RoadFuel.dirty, false) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").n, 3) eq(RoadFuel.get("Car|tow:Trailer|heavy", "main").drives, 3)
+    -- A row with no drives (from a version that did not count them) is 0 drives: it is not used until it has some.
+    RoadFuel.load({ { t = "fuel", key = "Car|road:wide", n = 3, mean = 0.001, m2 = 0 } })
+    eq(RoadFuel.get("Car", "wide").drives, 0)
     eq(RoadFuel.accept({ t = "fuel", key = "Car", n = 3, mean = 0.001, m2 = 0 }), nil, "a context row of travel.txt is not a road row")
     eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = -1, m2 = 0 }), nil) eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 99, mean = 1, m2 = 0 }), nil)
+    eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = 1, m2 = 0, drives = -1 }), nil) eq(RoadFuel.accept({ t = "fuel", key = "Car|road:wide", n = 3, mean = 1, m2 = 0, drives = 1.5 }), nil)
     eq(RoadFuel.accept({ t = "eta", key = "Car|road:wide", n = 3, mean = 1, m2 = 0 }), nil) eq(RoadFuel.accept({ t = "fuel", key = 5, n = 3, mean = 1, m2 = 0 }), nil)
     -- The Game keeps it with the world, in the file "roadfuel".
     local found
     for _, k in ipairs(Game.KEPT) do if k.name == "roadfuel" then found = k end end
     eq(found ~= nil and found.module, RoadFuel) eq(type(found.module.accept), "function") eq(type(found.module.reset), "function")
-    -- At most ROAD_CONTEXTS: past that a new one is not learned, one there still is.
+    -- At most ROAD_CONTEXTS: when one more is wanted the least recently learned is let go, and the add says which.
     RoadFuel.reset()
-    for i = 1, Travel.ROAD_CONTEXTS do RoadFuel.add("C" .. i, "wide", 0.001) end
-    eq(RoadFuel.add("Extra", "wide", 0.001), nil) eq(RoadFuel.add("C1", "wide", 0.002).n, 2)
+    for i = 1, Travel.ROAD_CONTEXTS do RoadFuel.add("C" .. i, "wide", 0.001, 1) end
+    RoadFuel.add("C1", "wide", 0.002, 2)
+    local s, gone = RoadFuel.add("Extra", "wide", 0.001, 1)
+    eq(gone, "C2|road:wide", "C1 was learned again, so C2 is the oldest") eq(RoadFuel.get("C2", "wide"), nil) eq(RoadFuel.get("C1", "wide").n, 2) eq(s.n, 1)
+    eq(#RoadFuel.rows(), Travel.ROAD_CONTEXTS, "still at the limit")
+    local _, none = RoadFuel.add("C3", "wide", 0.002, 2)
+    eq(none, nil, "a context that is there lets none go")
     local big = {}
     for i = 1, Travel.ROAD_CONTEXTS + 5 do big[i] = { t = "fuel", key = "D" .. i .. "|road:wide", n = 1, mean = 0.001, m2 = 0 } end
     RoadFuel.load(big)
