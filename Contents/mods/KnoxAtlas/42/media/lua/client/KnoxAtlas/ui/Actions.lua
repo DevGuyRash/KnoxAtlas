@@ -502,6 +502,8 @@ function Actions.preview(label, change, adding, start, edit)
             local seconds = Route.previewSeconds(p)
             if p.straight then text = t("detourAskStraight", label, Game.distance(extra), Util.duration(seconds))
             else text = t("detourAsk", label, Game.distance(extra), Util.duration(seconds)) end
+            -- Where the comparison was made from is said as it is for the other questions.
+            if fromElsewhere then text = text .. "\n" .. fromElsewhere end
         end
         -- What it is compared with was still being worked out: said, not passed off as known.
         if p.unsure then text = text .. "\n" .. t("previewUnsure") end

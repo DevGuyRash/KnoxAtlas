@@ -73,6 +73,9 @@ do
             for line in string.gmatch(text .. "\n", "(.-)\n") do textWid = math.max(textWid, getTextManager():MeasureStringX(UIFont.Small, line)) end
             local need = math.max(textWid + 10, 100 * 2 + 10 * 3 + 2)
             if width < need then width = need end
+            -- The game's height: 20 above, the text, 20, a button 25 high and 10 below (media/lua/client/ISUI/ISModalDialog.lua).
+            local textHgt = 12 * #string.split(text, "\\n")
+            if height < 20 + textHgt + 20 + 25 + 10 then height = 20 + textHgt + 20 + 25 + 10 end
             return width, height
         end
     end
@@ -102,13 +105,13 @@ local function words(text) return (string.gsub(string.gsub(text, "%s+", " "), "^
 
 -- The question as the code composes it for "Never go near here within 25 m" put over the only road of a leg to B: the warning that the
 -- way is lost and then the question that comes after, from Actions.preview with a preview the router would give.
-local function composed(adding)
+local function composed(adding, shown)
     local saved, savedDistance, savedGetText = Ask.confirm, Game.distance, getText
     local asked = {}
     Ask.confirm = function(_, text) asked[#asked + 1] = text end
     Game.distance = function(d) return string.format("%d m", math.floor(d + 0.5)) end
     getText = function(key, ...) return english(key, ...) end
-    local preview = { length = 200, before = 330, timed = 100, turns = 0, beforeTimed = 100, beforeTurns = 0, shown = 330,
+    local preview = { length = 200, before = 330, timed = 100, turns = 0, beforeTimed = 100, beforeTurns = 0, shown = shown or 330,
         broke = { { why = "avoided roads", stop = "B" } } }
     local ok, why = pcall(Actions.preview, "Never go near here within 25 m", nil, adding, function(done) done(preview) return true end, {})
     Ask.confirm, Game.distance, getText = saved, savedDistance, savedGetText
@@ -155,6 +158,15 @@ test("the dialog's width is worked out by " .. calcSource .. " ISModalDialog.Cal
     eq(calcSize(380, 120, string.rep("x", 10) .. "\n" .. string.rep("x", 500) .. "\n" .. string.rep("x", 20)), 3510)
     eq(calcSize(380, 120, "Remove Bravo?"), 380)
     eq(calcSize(100, 120, "Remove Bravo?"), 232)
+end)
+
+test("a question of many lines is centred up and down on the height the game gives it, which is over 120 px", function()
+    useFont(STAND)
+    screenWidth = 1600
+    -- Eight lines of 12 px: 20 + 96 + 20 + 25 + 10 = 171.
+    Ask.confirm("test.ask", "a\nb\nc\nd\ne\nf\ng\nh", function() end)
+    eq(made.height, 171)
+    eq(made.y + made.height / 2, 450) eq(made.x + made.width / 2, 800)
 end)
 
 test("a short question stays the dialog's own 380 px, the text it logs is the one it was given, and it is centred", function()
@@ -258,6 +270,15 @@ test("a label is cut only when it cannot fit the screen at all", function()
     assert(string.find(panel.buttons[1].label, "...", 1, true), "cut")
     assert(panel.buttons[1].bw <= 320)
     screenWidth = 1600
+end)
+
+-- A stop added keeps where the comparison was made from, too (the length shown was from elsewhere than here).
+test("a stop added keeps the sentence that says the route was measured from elsewhere", function()
+    local text = composed(true, 500)
+    local lines = linesOf(text)
+    eq(lines[#lines], english("UI_KnoxAtlas_previewFromHere"))
+    assert(string.find(text, "Add it as a stop%?"), text)
+    eq(string.find(composed(true), english("UI_KnoxAtlas_previewFromHere"), 1, true), nil, "and not when the length shown is the one here")
 end)
 
 -- A stop added keeps the warning that a leg is left without a road.
