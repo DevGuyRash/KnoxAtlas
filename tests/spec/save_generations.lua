@@ -20,6 +20,8 @@ T.quietLog()
 -- cut in two). A path in `failing` takes nothing: its files are emptied when opened and every write to them is lost
 -- (what a full disk does, since the writer hides the error).
 local disk, events, crashAt, crashed, failing, during = {}, 0, nil, false, {}, nil
+-- Something to do when a file whose path holds `pattern` is first written to: { pattern, fn }.
+local watch = nil
 T.installGame({ files = function() return disk end })
 function isClient() return true end
 local function takes(path)
@@ -38,6 +40,10 @@ function getFileWriter(path)
     return {
         write = function(_, s)
             if during and not hooked then hooked = true during() end
+            if watch and not watch.done and string.find(path, watch.pattern, 1, true) then
+                watch.done = true
+                watch.fn()
+            end
             local whole, cut = event()
             if not takes(path) then return end
             if whole then disk[path] = (disk[path] or "") .. s
@@ -889,7 +895,16 @@ test("a ledger deleted in a world whose world.txt no longer says it had one is s
     eq(span.since, 100) eq(span.at, 103) eq(Others.gaps[1], 100) eq(Others.gaps[2], 103)
 end)
 
-test("the memory is frozen in steps, as the rows were when it began, and a step does no more than its budget of rows", function()
+-- The memory cut into lines by a save job, with the files stood in for: the lines each was given, and the units of work of
+-- each step.
+local function cutting(frozen)
+    local given, saved = {}, Store.saveJob
+    Store.saveJob = function(name, lines) return function() given[name] = lines return true end, { ok = true, stop = function() end } end
+    local job, result = Memory.saveJob(frozen)
+    return job, result, given, function() Store.saveJob = saved end
+end
+
+test("the memory is cut in steps, a step does no more than its budget, and the parts are written one at a time", function()
     Memory.reset()
     local per, cellsN = 400, 4
     for c = 0, cellsN - 1 do
@@ -898,65 +913,75 @@ test("the memory is frozen in steps, as the rows were when it began, and a step 
         end
     end
     Memory.FREEZE_STEP = 500
-    local step, out = Memory.freezeJob()
-    local calls, worst, last = 1, 0, 0
-    while not step() do
-        worst, last = math.max(worst, out.work - last), out.work
+    local job, result, given, restore = cutting()
+    local calls, worst, last = 0, 0, 0
+    repeat
+        local done = job()
         calls = calls + 1
-    end
-    -- Four cells of 400 rows and the three files of the rest (4 names, none, none), each counting its end twice (the rows
-    -- and what was changed): 1,618 units at 500 a call is four calls, none over its budget.
-    eq(calls, 4) assert(worst <= 500, "a call did " .. worst)
+        worst, last = math.max(worst, result.work - last), result.work
+    until done
+    restore()
+    -- A container with no items costs 3; a part ends with one unit for the rows and one for what was changed; the cells' names
+    -- cost 2 a row: four cells of 400 rows (1,202 each), the names (4 x 2 + 2) and the two empty files (2 each): 4,822.
+    eq(result.work, 4822) assert(worst <= 500, "a step did " .. worst) assert(calls >= 10, "at 500 a step: " .. calls)
     local n = 0
-    for name, lines in pairs(out.frozen.parts) do
+    for name, lines in pairs(given) do
         if string.sub(name, 1, 5) == "seen-" then n = n + #lines end
     end
-    eq(n, per * cellsN) eq(#out.frozen.parts["cells"], cellsN) eq(#out.frozen.names, 7)
-    -- At once, the same.
-    local all = Memory.freeze()
-    local m = 0
-    for name, lines in pairs(all.parts) do
-        if string.sub(name, 1, 5) == "seen-" then m = m + #lines end
+    eq(n, per * cellsN) eq(#given["cells"], cellsN)
+    -- At once, the same (the full save): written, and nothing left marked.
+    Memory.reset()
+    for c = 0, cellsN - 1 do
+        Memory.observe({ key = c * 300 + 1 .. ",5,0:crate:0", x = c * 300 + 1, y = 5, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
     end
-    eq(m, per * cellsN)
-    Memory.FREEZE_STEP = 25
+    Store.saveJob = function(name, lines) return function() return true end, { ok = true, stop = function() end } end
+    local m = Memory.save()
+    restore()
+    eq(m, cellsN) eq(Memory.dirty, false)
+    Memory.FREEZE_STEP = 60
     Memory.reset()
 end)
 
-test("one dense cell is cut a few hundred rows a step, and one that gains a container meanwhile is walked again, as it was", function()
+test("one dense cell is cut a few rows a step, and one that gains a container meanwhile is walked again, as it was", function()
     Memory.reset()
     Memory.FREEZE_STEP = 500
     for n = 1, 1200 do
         Memory.observe({ key = n .. ",5,0:crate:0", x = (n % 290) + 1, y = 5, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
     end
-    local step, out = Memory.freezeJob()
-    local calls = 1
-    while not step() do calls = calls + 1 end
-    -- The cell's 1,200 rows and its two ends, the cells' name (1 row and two ends) and two empty files (two ends each):
-    -- 1,209 units at 500: three calls (before: one, the cell whole).
-    eq(calls, 3) eq(#out.frozen.parts["seen-0_0"], 1200)
+    local job, result, given, restore = cutting()
+    local calls = 0
+    repeat calls = calls + 1 until job()
+    -- 1,200 rows of 3 and two ends, the cells' name (2 and two ends), the two empty files: 3,610 units at 500: eight calls
+    -- and some (before: the cell in one).
+    eq(result.work, 3610) assert(calls >= 8, "calls: " .. calls) eq(#given["seen-0_0"], 1200)
+    restore()
     -- A container is first seen in the cell after the first step: the walk cannot go on over a table that grew, so it begins
     -- again, without doing the rows it did twice, and the new container is not in the cell as it was.
-    step, out = Memory.freezeJob()
-    calls = 1
+    Memory.reset()
+    for n = 1, 1200 do
+        Memory.observe({ key = n .. ",5,0:crate:0", x = (n % 290) + 1, y = 5, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
+    end
+    job, result, given, restore = cutting()
+    calls = 0
     local added = false
     while true do
-        if step() then break end
+        if job() then break end
+        calls = calls + 1
         if not added then
             added = true
             Memory.observe({ key = "new,5,0:crate:0", x = 3, y = 5, z = 0, type = "crate", items = {}, count = 0, at = 2 }, true)
         end
-        calls = calls + 1
     end
+    restore()
     local seen, n = {}, 0
-    for _, text in ipairs(out.frozen.parts["seen-0_0"]) do
+    for _, text in ipairs(given["seen-0_0"]) do
         assert(not seen[text], "a row twice")
         seen[text] = true
         n = n + 1
         assert(not string.find(text, '"key":"new,5', 1, true), "the container first seen since")
     end
-    eq(n, 1200) assert(calls >= 4, "and not in one piece: " .. calls)
-    Memory.FREEZE_STEP = 25
+    eq(n, 1200)
+    Memory.FREEZE_STEP = 60
     Memory.reset()
 end)
 
@@ -1167,25 +1192,86 @@ test("the memory read again in the middle of a round ends the round: nothing of 
     eq(facts().at2, 101) eq(facts().changes2, 1)
 end)
 
-test("what a cut keeps of the rows changed before the copy got to them is walked a few at a time as well", function()
+test("what a cut keeps of the rows changed before the cut got to them is walked a few at a time as well", function()
     Memory.reset()
     Memory.FREEZE_STEP = 25
     for n = 1, 3000 do
         Memory.observe({ key = n .. ",5,0:crate:0", x = (n % 290) + 1, y = math.floor(n / 290), z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
     end
-    local step, out = Memory.freezeJob()
-    -- A tidy that lets go of half of them before the copy begins.
-    for n = 1, 3000, 2 do
-        local cell = Memory.cells["0_0"]
-        Memory.forget(cell[n .. ",5,0:crate:0"], true)
-    end
+    local job, result, given, restore = cutting()
+    -- A tidy that lets go of half of them before the cut begins to be turned into lines.
+    for n = 1, 3000, 2 do Memory.forget(Memory.cells["0_0"][n .. ",5,0:crate:0"], true) end
     local worst, last = 0, 0
-    while not step() do
-        worst, last = math.max(worst, out.work - last), out.work
-    end
-    assert(worst <= 25, "a call did " .. worst .. " rows")
-    eq(#out.frozen.parts["seen-0_0"], 3000, "every row of the cut, those let go since too")
+    while not job() do worst, last = math.max(worst, result.work - last), result.work end
+    restore()
+    assert(worst <= 25, "a step did " .. worst .. " units")
+    eq(#given["seen-0_0"], 3000, "every row of the cut, those let go since too")
+    Memory.FREEZE_STEP = 60
     Memory.reset()
+end)
+
+test("a change of many rows of a part waiting for its cut copies them, and turns none into text in the call", function()
+    Memory.reset()
+    for n = 1, 300 do
+        Memory.observe({ key = n .. ",5,0:crate:0", x = (n % 290) + 1, y = 5, z = 0, type = "crate", items = { A = n }, count = n, at = 1 }, true)
+    end
+    local job, result, given, restore = cutting()
+    local Json = require "KnoxAtlas/Json"
+    local encodes, real = 0, Json.encode
+    -- (Counting the rows of containers: the log writes lines of its own.)
+    Json.encode = function(v, ...)
+        if type(v) == "table" and v.type == "crate" then encodes = encodes + 1 end
+        return real(v, ...)
+    end
+    -- What Watch.survey does to a building whose containers are gone: one setGone each.
+    for n = 1, 300 do Memory.setGone(Memory.cells["0_0"][n .. ",5,0:crate:0"]) end
+    Json.encode = real
+    eq(encodes, 0, "a copy of each row, which is a few fields, not a line")
+    while not job() do end
+    restore()
+    eq(#given["seen-0_0"], 300)
+    for _, text in ipairs(given["seen-0_0"]) do assert(not string.find(text, '"gone"', 1, true), "the cut as it was") end
+    Memory.reset()
+end)
+
+test("the cut is written a part at a time: what is text at once is one part", function()
+    Memory.reset()
+    for c = 0, 2 do
+        for n = 1, 50 do
+            Memory.observe({ key = c * 300 + n .. ",5,0:crate:0", x = c * 300 + n, y = 5, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 1 }, true)
+        end
+    end
+    local job, result, given, restore = cutting()
+    while not job() do end
+    restore()
+    eq(result.textPeak, 1, "a part written is let go of before the next is turned into lines")
+    eq(result.text, 0)
+    Memory.reset()
+end)
+
+test("the rest of the memory is clean only when every part of it was written and none changed since the cut, whichever part changed", function()
+    for _, what in ipairs({ "building", "cell" }) do
+        disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+        reload(100)
+        Memory.markBuilding("b1", "known", 2)
+        hour = 100.7
+        -- Between the parts: the buildings are written, the vehicles are next.
+        watch = { pattern = "/vehicles.new", fn = function()
+            if what == "building" then Memory.markBuilding("b1", "done", true)
+            else Memory.observe({ key = "1800,1800,0:crate:0", x = 1800, y = 1800, z = 0, type = "crate", items = {}, count = 0, at = 100.8 }, true) end
+        end }
+        periodic()
+        watch = nil
+        eq(Memory.dirty, true, what .. ": it changed after the cut, so it waits for the next round")
+        hour = 101
+        periodic()
+        reload(101.1)
+        if what == "building" then
+            eq(Memory.buildings["b1"].done, true, "marked done, and written by the next round")
+        else
+            assert(Memory.cells["6_6"] and Memory.cells["6_6"]["1800,1800,0:crate:0"], "the cell seen since, in the index of the cells the next round wrote")
+        end
+    end
 end)
 
 T.finish()

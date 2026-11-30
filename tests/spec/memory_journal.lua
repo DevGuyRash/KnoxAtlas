@@ -985,13 +985,13 @@ test("revisits: a revisit counted from a baseline is not counted again when the 
     Revisit.reset()
 end)
 
-test("memory: a round writes a cell as it was when its rows were taken, whatever is looked at while it is frozen, and the look waits for the next round", function()
+test("memory: a round writes a cell as it was when its rows were taken, whatever is looked at after, and the look waits for the next round", function()
     local saved = { saveJob = Store.saveJob }
-    local written = {}
+    local written, counts = {}, {}
     Store.saveJob = function(name, rows)
         local out = { ok = false, stop = function() end }
         return function()
-            if string.find(name, "seen-", 1, true) then written[name] = rows[1] and Json.decode(rows[1]).at end
+            if string.find(name, "seen-", 1, true) then written[name], counts[name] = rows[1] and Json.decode(rows[1]).at, #rows end
             out.ok = true
             return true
         end, out
@@ -1000,34 +1000,25 @@ test("memory: a round writes a cell as it was when its rows were taken, whatever
         Memory.reset()
         Memory.observe({ key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
         Memory.observe({ key = "900,900,0:crate:0", x = 900, y = 900, z = 0, type = "crate", items = {}, count = 0, at = 1 }, true)
-        Memory.FREEZE_STEP = 1
-        local freeze, out = Memory.freezeJob()
-        -- Found while the freeze copies (cells are 300 tiles: the second container is in cell 3_3, not yet copied, the first
-        -- may be): a look at each, and a third container first seen.
-        local first = true
-        local function looks()
-            Memory.observe({ key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 2 }, true)
-            Memory.observe({ key = "900,900,0:crate:0", x = 900, y = 900, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 2 }, true)
-            Memory.observe({ key = "902,900,0:crate:0", x = 902, y = 900, z = 0, type = "crate", items = {}, count = 0, at = 2 }, true)
-        end
-        looks()
-        while not freeze() do end
-        Memory.FREEZE_STEP = 500
-        local frozen = out.frozen
-        eq(#frozen.parts["seen-0_0"], 1) eq(#frozen.parts["seen-3_3"], 1, "the cell as it was: the container first seen since is not in it")
+        local frozen = Memory.cutBegin()
+        -- Looked at after the cut: a look at each, and a third container first seen.
+        Memory.observe({ key = "1,1,0:crate:0", x = 1, y = 1, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 2 }, true)
+        Memory.observe({ key = "900,900,0:crate:0", x = 900, y = 900, z = 0, type = "crate", items = { A = 1 }, count = 1, at = 2 }, true)
+        Memory.observe({ key = "902,900,0:crate:0", x = 902, y = 900, z = 0, type = "crate", items = {}, count = 0, at = 2 }, true)
         local step = Memory.saveJob(frozen)
         while not step() do end
-        eq(written["seen-0_0"], 1, "as it was at the freeze, not at 2") eq(written["seen-3_3"], 1)
+        eq(counts["seen-0_0"], 1) eq(counts["seen-3_3"], 1, "the cell as it was: the container first seen since is not in it")
+        eq(written["seen-0_0"], 1, "as it was at the cut, not at 2") eq(written["seen-3_3"], 1)
         eq(Memory.dirtyCells["0_0"], true, "the look waits for the next round") eq(Memory.dirtyCells["3_3"], true)
         -- The next round writes them as they are.
         written = {}
-        step = Memory.saveJob(Memory.freeze())
+        step = Memory.saveJob()
         while not step() do end
         eq(written["seen-0_0"], 2) eq(written["seen-3_3"], 2)
         eq(Memory.dirtyCells["3_3"], nil)
     end)
     Store.saveJob = saved.saveJob
-    Memory.FREEZE_STEP = 500
+    Memory.FREEZE_STEP = 60
     Memory.reset()
     if not ok then error(why, 0) end
 end)

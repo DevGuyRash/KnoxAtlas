@@ -11,7 +11,7 @@ local Util = require "KnoxAtlas/Util"
 local Memory = { cells = {}, buildings = {}, buildingList = {}, vehicles = {}, dirtyCells = {}, dirty = false, byItem = {}, version = 0, total = 0,
     -- Basements under each building, by id; what the map is, not what was seen, so reset() leaves it.
     under = {} }
--- Counts the resets (and so the loads): a save round that began before one is over (see Memory.freezeJob).
+-- Counts the resets (and so the loads): a save round that began before one is over (see Memory.saveJob).
 Memory.epoch = 0
 
 local CELL = 300
@@ -35,12 +35,13 @@ function Memory.reset()
 end
 
 -- A save round writes the memory as it was when the round took the rows of the files made from it, the cut (see
--- Memory.freezeJob). The memory is written as parts, each a file of rows kept by a key: a cell's containers
+-- Memory.cutBegin). The memory is written as parts, each a file of rows kept by a key: a cell's containers
 -- ("seen-<cell>", by key), the buildings' states ("buildings", by id), the vehicles ("vehicles", by key) and the names
--- of the cells ("cells"). The cut is text: a part is turned into the lines it would be saved as, a few at a time, and
--- before anything in a part that has not been is changed (looked at, let go of, set aside, flagged, counted...) the
--- row it is about is turned into its line first, so that what was cut cannot change afterwards. Every change of a
--- part says so (Memory.gen), which is how a round knows what to leave marked for the next.
+-- of the cells ("cells"). A part is turned into the lines it would be saved as, a few rows at a time, when the round
+-- gets to it, and written at once, so only one part is text at a time. Before anything in a part that has not been cut yet
+-- is changed (looked at, let go of, set aside, flagged, counted...) the row it is about is copied (a copy, not text: the
+-- copy is made in a few table fields, however many rows a call changes), so that the cut cannot change afterwards.
+-- Every change of a part says so (Memory.gen), which is how a round knows what to leave marked for the next.
 local stored
 local function cellPart(cellKey) return "seen-" .. cellKey end
 local function liveTable(part)
@@ -57,6 +58,21 @@ local function line(part, row)
     if string.sub(part, 1, 5) == "seen-" then return Json.encode(stored(row)) end
     return Json.encode(row)
 end
+local function shallow(t)
+    local c = {}
+    for k, v in pairs(t) do c[k] = v end
+    return c
+end
+-- A row as it is now, to be turned into its line later: the row's own fields, and for a vehicle the cargo map and
+-- the records in it (the only tables inside a row that are changed in place; items and the rest are put in place whole).
+local function copyOf(part, row)
+    local c = shallow(row)
+    if part == "vehicles" and row.cargo then
+        c.cargo = {}
+        for id, record in pairs(row.cargo) do c.cargo[id] = shallow(record) end
+    end
+    return c
+end
 local function mutate(part, key)
     Memory.gen[part] = (Memory.gen[part] or 0) + 1
     local f = Memory.freezing
@@ -66,10 +82,10 @@ local function mutate(part, key)
         kept = {}
         f.kept[part] = kept
     end
-    -- What the row was first: its line, or false when there was none.
+    -- What the row was first: a copy of it, or false when there was none.
     if kept[key] == nil then
         local value = liveTable(part)[key]
-        kept[key] = value ~= nil and line(part, rowOf(part, key, value)) or false
+        kept[key] = value ~= nil and copyOf(part, rowOf(part, key, value)) or false
     end
 end
 Memory.gen = {}
@@ -712,21 +728,36 @@ function Memory.load()
     while not step() do end
 end
 
--- What is waiting to be written now, to be given to saveJob: the lines of each part that is waiting (every dirty cell,
--- and the cells' names, the buildings and the vehicles when those are), as they were when this job was made, whatever
--- is looked at, let go of or counted while it works (Memory.mutate turns a row into its line before it changes). So
--- what is written of the memory is the cut the rows of the files made from it were taken at: no baseline newer than an
--- entry they hold, none older than the one the newest of them was made from, and the buildings' counts and the
--- vehicles as they were. As a job, FREEZE_STEP rows a step, counted by row whatever is done with it: step, and a table
--- that then holds `frozen` (`names` in the order they are written, `parts` their lines, `gen` what each part's count
--- of changes was at the cut). Its stop() gives up, and it is over, and writes nothing, if the memory is read again
--- meanwhile (Memory.reset).
-Memory.FREEZE_STEP = 25
-function Memory.freezeJob()
-    local out = { work = 0 }
-    local frozen = { names = {}, parts = {}, gen = {} }
+-- What it costs to turn a row into its line, in units a step is budgeted in (measured: docs/developing.md): a container
+-- by its items, a vehicle by the cargo it carries, the rest a few fields. Walking past a row, or ending a part, is one.
+local function count(t)
+    local n = 0
+    for _ in pairs(t or {}) do n = n + 1 end
+    return n
+end
+local function weight(part, row)
+    if part == "cells" then return 2 end
+    if part == "buildings" then return 3 end
+    if part == "vehicles" then
+        local w = 4
+        for _, record in pairs(row.cargo or {}) do w = w + 3 + count(record.items) end
+        return w
+    end
+    return 3 + count(row.items)
+end
+
+-- What is waiting to be written now, to be given to saveJob: the parts (every dirty cell, and the cells' names, the
+-- buildings and the vehicles when those are) that the round will write, and the counts of their changes at this moment.
+-- This moment is the cut: nothing is turned into text yet, but from here a row is copied before it changes
+-- (Memory.mutate), so each part, when it is turned into its lines by saveJob, is as it is now, whatever is looked at, let
+-- go of or counted meanwhile. So what is written of the memory is one cut with the rows of the files made from it: no
+-- baseline newer than an entry they hold, none older than the one the newest of them was made from, the buildings'
+-- counts and the vehicles as they were. `frozen` holds `names` in the order they are written and `gen`, and stop(), which
+-- ends the cut (the round gave it up, or has written it).
+function Memory.cutBegin()
+    local frozen = { names = {}, gen = {} }
     local state = { pending = {}, kept = {} }
-    local names, k = frozen.names, 1
+    local names = frozen.names
     for key in pairs(Memory.dirtyCells) do names[#names + 1] = cellPart(key) end
     table.sort(names)
     if Memory.dirty then
@@ -739,120 +770,123 @@ function Memory.freezeJob()
         frozen.gen[name] = Memory.gen[name] or 0
     end
     Memory.freezing = state
-    local epoch = Memory.epoch
-    out.stop = function() if Memory.freezing == state then Memory.freezing = nil end end
-    -- The part being cut: its lines so far, the rows already done, where the walk is, and the part's count of changes
-    -- when it was begun.
-    local lines, done, phase, iter, walk, ctl, gen = nil, nil, nil, nil, nil, nil, nil
-    return function()
-        if Memory.epoch ~= epoch then
-            out.stop()
-            out.aborted = true
-            return true
-        end
-        local budget = Memory.FREEZE_STEP
-        while budget > 0 do
-            local name = names[k]
-            if not name then
-                out.stop()
-                out.frozen = frozen
-                return true
-            end
-            if not lines then
-                lines, done, phase = {}, {}, "live"
-                gen = Memory.gen[name] or 0
-                iter, walk, ctl = pairs(liveTable(name))
-            end
-            if phase == "live" then
-                -- A table is not to be walked a piece at a time while it is added to: the walk begins again, and what it
-                -- has done is not done twice.
-                if (Memory.gen[name] or 0) ~= gen then
-                    gen = Memory.gen[name] or 0
-                    iter, walk, ctl = pairs(liveTable(name))
-                end
-                local key, value = iter(walk, ctl)
-                budget = budget - 1
-                out.work = out.work + 1
-                if key == nil then
-                    -- From here nothing of the part is kept any more: what was changed is in `kept`, and the walk of it is
-                    -- over a table that does not grow.
-                    state.pending[name] = nil
-                    phase = "kept"
-                    iter, walk, ctl = pairs(state.kept[name] or {})
-                else
-                    ctl = key
-                    if not done[key] then
-                        done[key] = true
-                        local first = (state.kept[name] or {})[key]
-                        if first == nil then lines[#lines + 1] = line(name, rowOf(name, key, value))
-                        elseif first then lines[#lines + 1] = first end
-                    end
-                end
-            else
-                local key, first = iter(walk, ctl)
-                budget = budget - 1
-                out.work = out.work + 1
-                if key == nil then
-                    frozen.parts[name] = lines
-                    state.kept[name] = nil
-                    lines, k = nil, k + 1
-                else
-                    ctl = key
-                    if first and not done[key] then lines[#lines + 1] = first end
-                end
-            end
-        end
-        return false
-    end, out
+    frozen.state = state
+    frozen.stop = function() if Memory.freezing == state then Memory.freezing = nil end end
+    return frozen
 end
 
--- The same at once (the full save).
-function Memory.freeze()
-    local step, out = Memory.freezeJob()
-    while not step() do end
-    return out.frozen
-end
-
--- Writes what the cut says, as a job: step, and a table that then holds how many cells were `written`. A part
--- that could not be written stays marked for the next save, and so does one that changed after the cut (its count
--- of changes is not what the cut's was): the next round writes it as it is then. `frozen` is Memory.freeze's, or
--- made here, at once, when the memory is saved all of it as it is (the full save, and the tests).
+-- Cuts and writes the parts of `frozen` (Memory.cutBegin's, or made here: the memory saved all of it as it is, the full
+-- save and the tests), as a job: step, and a table that then holds how many cells were `written`, the units of work done
+-- (`work`) and its stop()-like abandon(). A part is turned into its lines Memory.FREEZE_STEP units a step, written, and let
+-- go of before the next is begun. A part that could not be written stays marked for the next save, and so does one that
+-- changed after the cut (its count of changes is not what the cut's was): the next round writes it as it is then. The
+-- memory read again meanwhile (Memory.reset counts an epoch) ends it, and writes nothing more.
+Memory.FREEZE_STEP = 60
 function Memory.saveJob(frozen)
-    local result = { written = 0 }
-    frozen = frozen or Memory.freeze()
-    local n, step, out, current = 1, nil, nil, nil
+    local result = { written = 0, work = 0, text = 0, textPeak = 0 }
+    frozen = frozen or Memory.cutBegin()
+    local state, names = frozen.state, frozen.names
     local epoch = Memory.epoch
-    -- The parts that make up the rest (cells' names, buildings, vehicles) are clean when all of them were written as
-    -- they still are.
-    local rest, restDone = 0, 0
-    for _, name in ipairs(frozen.names) do if string.sub(name, 1, 5) ~= "seen-" then rest = rest + 1 end end
-    result.abandon = function() if step then out.stop() end end
+    local n = 1
+    -- The part being cut: its lines so far, the rows already done, where the walk is, and the part's count of changes when
+    -- it was begun.
+    local lines, done, phase, iter, walk, ctl, gen = nil, nil, nil, nil, nil, nil, nil
+    -- The part being written.
+    local step, out, current = nil, nil, nil
+    -- The parts that make up the rest (cells' names, buildings, vehicles) are clean when all of them were written, and
+    -- none has changed since the cut.
+    local rest, restOk = {}, {}
+    for _, name in ipairs(names) do if string.sub(name, 1, 5) ~= "seen-" then rest[#rest + 1] = name end end
+    local function over()
+        if step then out.stop() step = nil end
+        frozen.stop()
+    end
+    result.abandon = over
     return function()
         if Memory.epoch ~= epoch then
-            -- The memory was read again: this round is over, and nothing more of it is written.
-            if step then out.stop() step = nil end
+            over()
             return true
         end
         if step then
             if step() then
                 step = nil
+                result.text = result.text - 1
                 if out.ok then
-                    local same = (Memory.gen[current] or 0) == frozen.gen[current]
                     if string.sub(current, 1, 5) == "seen-" then
                         result.written = result.written + 1
-                        if same then Memory.dirtyCells[string.sub(current, 6)] = nil end
-                    elseif same then
-                        restDone = restDone + 1
-                        if restDone == rest then Memory.dirty = false end
+                        if (Memory.gen[current] or 0) == frozen.gen[current] then Memory.dirtyCells[string.sub(current, 6)] = nil end
+                    else
+                        restOk[current] = true
+                        local all = true
+                        for _, name in ipairs(rest) do
+                            if not restOk[name] or (Memory.gen[name] or 0) ~= frozen.gen[name] then all = false end
+                        end
+                        if all then Memory.dirty = false end
                     end
                 end
             end
             return false
         end
-        current = frozen.names[n]
-        if not current then return true end
-        n = n + 1
-        step, out = Store.saveJob(current, frozen.parts[current], nil, true)
+        local budget = Memory.FREEZE_STEP
+        while budget > 0 do
+            current = names[n]
+            if not current then
+                frozen.stop()
+                return true
+            end
+            if not lines then
+                lines, done, phase = {}, {}, "live"
+                result.text = result.text + 1
+                if result.text > result.textPeak then result.textPeak = result.text end
+                gen = Memory.gen[current] or 0
+                iter, walk, ctl = pairs(liveTable(current))
+            end
+            if phase == "live" then
+                -- A table is not to be walked a piece at a time while it is added to: the walk begins again, and what it
+                -- has done is not done twice.
+                if (Memory.gen[current] or 0) ~= gen then
+                    gen = Memory.gen[current] or 0
+                    iter, walk, ctl = pairs(liveTable(current))
+                end
+                local key, value = iter(walk, ctl)
+                if key == nil then
+                    -- From here nothing of the part is kept any more: what was changed is in `kept`, and the walk of it is
+                    -- over a table that does not grow.
+                    state.pending[current] = nil
+                    phase = "kept"
+                    iter, walk, ctl = pairs(state.kept[current] or {})
+                    budget, result.work = budget - 1, result.work + 1
+                else
+                    local first = (state.kept[current] or {})[key]
+                    local cost = 1
+                    if not done[key] and first ~= false then cost = weight(current, rowOf(current, key, first or value)) end
+                    -- A row dearer than what is left of the step waits for the next, unless it would wait for ever.
+                    if cost > budget and budget < Memory.FREEZE_STEP then return false end
+                    ctl = key
+                    budget, result.work = budget - cost, result.work + cost
+                    if not done[key] then
+                        done[key] = true
+                        if first == nil then lines[#lines + 1] = line(current, rowOf(current, key, value))
+                        elseif first then lines[#lines + 1] = line(current, rowOf(current, key, first)) end
+                    end
+                end
+            else
+                local key, first = iter(walk, ctl)
+                if key == nil then
+                    state.kept[current] = nil
+                    step, out = Store.saveJob(current, lines, nil, true)
+                    lines = nil
+                    n = n + 1
+                    budget, result.work = budget - 1, result.work + 1
+                    return false
+                end
+                local cost = first and not done[key] and weight(current, rowOf(current, key, first)) or 1
+                if cost > budget and budget < Memory.FREEZE_STEP then return false end
+                ctl = key
+                budget, result.work = budget - cost, result.work + cost
+                if first and not done[key] then lines[#lines + 1] = line(current, rowOf(current, key, first)) end
+            end
+        end
         return false
     end, result
 end

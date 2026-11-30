@@ -898,7 +898,7 @@ end
 --     this round, and up to what hour. A crash before it leaves the memory older than the files, which is not a
 --     gap but a change found again (below); a crash after it, with a file that failed, leaves that file older
 --     than the memory, which is the gap. The ledger can only claim more of the memory than is on disk, never
---     less: what the round writes of the memory is what was waiting when it took the rows (Memory.freeze), so
+--     less: what the round writes of the memory is what was waiting when it took the rows (Memory.cutBegin), so
 --     a baseline moved later waits for the next round and its ledger;
 --   * the memory waits when the ledger could not be written (a crash then would leave it newer than a file with no
 --     record of it), unless every file that had something to write was written whole this round: then the old
@@ -909,7 +909,7 @@ end
 --     so the memory goes last: a crash between them keeps the entry and the old baseline, the same change is
 --     found again, and Journal.add and Revisit.observe know it by container and baseline and enter or count it
 --     once. The rows are taken at one moment and the memory written is the memory as it was at that moment
---     (Memory.freezeJob cuts it as text, row by row, and a row is cut before it changes): what was looked at since,
+--     (Memory.cutBegin: a row is copied before it changes, and each part is cut when it is written): what was looked at since,
 --     in a cell waiting or not, waits for the next round, with its entries. So what is on disk is one cut, the
 --     memory never holds a baseline newer than the entries the rows hold, and none older than the one the newest
 --     of them was made from.
@@ -986,8 +986,9 @@ local function saveDerived()
     if Work.busy("derivedSave") then return end
     -- What the round covers, taken at once, at this call: the number, the hour its rows are taken at (a change after it
     -- is in the next round's), the rows (a rowsJob takes what was counted in its first step, run here, and the rest of
-    -- what it holds up to then in steps after), and the memory that waits, which Memory.freezeJob copies in steps (a
-    -- first phase of the job) as it is at this call: what is looked at while it copies is put back as it was.
+    -- what it holds up to then in steps after), and the cut of the memory that waits (Memory.cutBegin): from here a row
+    -- is copied before it changes, and the parts are turned into lines and written, one at a time, when the round gets
+    -- to the memory, each as it is at this call.
     local round, takenAt = Rounds.next(), getGameTime():getWorldAgeHours()
     local files, stamped = {}, {}
     for _, name in ipairs(Rounds.FILES) do
@@ -1007,12 +1008,13 @@ local function saveDerived()
             stamped[name] = { r = round, at = takenAt }
         end
     end
-    local frozen, frozenAt, memory, needed
+    local frozen = Memory.cutBegin()
+    local memory = frozenDirty(frozen)
+    local needed = #files > 0 or memory or Rounds.dirty
     -- Reading the memory again (Memory.reset, a load) ends the round: what it holds of the old memory is not to be
     -- written, nor the memory it would go on to write.
     local epoch, aborted = Memory.epoch, false
-    local fstep, fout = Memory.freezeJob()
-    local phase, i, step, out = "freeze", 1, nil, nil
+    local phase, i, step, out = "files", 1, nil, nil
     local row, ledgerStep, ledger = nil, nil, nil
     local mirrors, mi, mstep, mout = {}, 1, nil, nil
     local waits = {}
@@ -1021,7 +1023,7 @@ local function saveDerived()
         if out then out.stop() end
         if ledger then ledger.stop() end
         if mout then mout.stop() end
-        fout.stop()
+        frozen.stop()
         for j = i, #files do files[j].module.dirty = true end
     end
     derivedSaving = { stop = release }
@@ -1030,15 +1032,7 @@ local function saveDerived()
             aborted = true
             return true
         end
-        if phase == "freeze" then
-            if fstep() then
-                frozen, frozenAt = fout.frozen, getGameTime():getWorldAgeHours()
-                memory = frozenDirty(frozen)
-                needed = #files > 0 or memory or Rounds.dirty
-                phase = "files"
-            end
-            return false
-        elseif phase == "files" then
+        if phase == "files" then
             local file = files[i]
             if not file then
                 phase = needed and "ledger" or "done"
@@ -1064,7 +1058,7 @@ local function saveDerived()
         elseif phase == "ledger" then
             if not ledgerStep then
                 markLedger(takenAt)
-                row = Rounds.row(round, stamped, memory, frozenAt)
+                row = Rounds.row(round, stamped, memory, takenAt)
                 ledgerStep, ledger = Store.saveJob("rounds", { row })
                 return false
             end
@@ -1076,7 +1070,7 @@ local function saveDerived()
             end
             -- The span for 2.3.x whenever the memory may go over files that are not whole, a ledger that could not be
             -- written (blocked) included.
-            mirrors = mirrorsFor(row, round, frozenAt)
+            mirrors = mirrorsFor(row, round, takenAt)
             phase = "mirrors"
             return false
         elseif phase == "mirrors" then
@@ -1101,7 +1095,7 @@ local function saveDerived()
             if out then out.stop() end
             if ledger then ledger.stop() end
             if mout then mout.stop() end
-            fout.stop()
+            frozen.stop()
             Log.warn("save", { what = "the memory was read again during a save round; the round is over", round = round })
             return
         end
@@ -1112,6 +1106,7 @@ local function saveDerived()
         local recorded = not ledger or ledger.ok
         if not mayWriteMemory(recorded, whole) then
             Log.warn("save", { what = "the round could not be recorded; the container memory waits for the next round", round = round, files = waits })
+            frozen.stop()
             return
         end
         saveMemory(frozen)
@@ -1190,7 +1185,7 @@ function Game.save(why)
             stamped[name] = { r = round, at = takenAt }
         end
     end
-    local frozen = Memory.freeze()
+    local frozen = Memory.cutBegin()
     local memory = frozenDirty(frozen)
     local recorded = true
     if wrote or memory or Rounds.dirty then
@@ -1211,7 +1206,10 @@ function Game.save(why)
     end
     local cells = 0
     if mayWriteMemory(recorded, whole) then cells = Memory.save(frozen)
-    else Log.warn("save", { what = "the round could not be recorded; the container memory not written", why = why }) end
+    else
+        frozen.stop()
+        Log.warn("save", { what = "the round could not be recorded; the container memory not written", why = why })
+    end
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
         if not OWN[k.name] and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
