@@ -264,16 +264,21 @@ test("the route says what a quiet route goes by: both layers, the sightings, or 
         eq(Navigate.riskRow(), nil, "not a quiet route: nothing to say")
         Route.setObjective("quiet")
         Sightings.reset()
-        eq(Navigate.riskRow().title, "quietNoSightings()")
+        -- Each state has a title and a short tag on the row, and the full sentence behind them as the row's explanation.
+        local none = Navigate.riskRow()
+        eq(none.title, "quietNoSightings()") eq(none.sub, "quietNoSightingsTag()") eq(none.explain[1], "quietNoSightingsHelp()")
         Sightings.see({ 100, 100, 101, 100 }, 90)
         local row = Navigate.riskRow()
-        eq(row.title, "quietSightings(1)") eq(string.find(row.sub, "quietSightingsHelp(10 h", 1, true) ~= nil, true, row.sub)
+        eq(row.title, "quietSightings(1)") eq(row.sub, "quietSightingsTag(10 h 00 min)") eq(row.explain[1], "quietSightingsHelp(10 h 00 min)")
         Options.world.riskMap = false
-        eq(Navigate.riskRow().title, "quietSightingsOnly(1)")
+        row = Navigate.riskRow()
+        eq(row.title, "quietSightingsOnly(1)") eq(row.sub, "quietSightingsTag(10 h 00 min)")
         Options.world.sightings = false
-        eq(Navigate.riskRow().title, "quietNone()")
+        row = Navigate.riskRow()
+        eq(row.title, "quietNone()") eq(row.sub, "quietNoneTag()") eq(row.explain[1], "quietNoneHelp()")
         Options.world.riskMap = nil
-        eq(Navigate.riskRow().title, "quietMapOnly()")
+        row = Navigate.riskRow()
+        eq(row.title, "quietMapOnly()") eq(row.sub, "quietMapOnlyTag()") eq(row.explain[1], "quietMapOnlyHelp()")
     end)
     Options.world.riskMap, Options.world.sightings = nil, nil
     getGameTime, getText = sg, st

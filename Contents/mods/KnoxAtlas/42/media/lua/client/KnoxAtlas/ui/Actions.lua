@@ -646,6 +646,12 @@ local function gasJob(ctx) return Gas.job(Game.discovered()) end
 local function infoRows(prefix, text, rows)
     for _, piece in ipairs(Theme.wrap(text, 420)) do rows[#rows + 1] = { id = prefix .. tostring(#rows), info = true, label = piece } end
 end
+-- The full sentences behind a row's short tag, as the rows of a menu (Rows `explain`).
+function Actions.explainActions(sentences)
+    local rows = {}
+    for _, text in ipairs(sentences or {}) do infoRows("explain", text, rows) end
+    return rows
+end
 local function gasChildren(ctx, out)
     local rows, logged = {}, {}
     local ok, why = Gas.publish(out, currentReach())

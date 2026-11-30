@@ -192,9 +192,7 @@ local function itemView(sel)
     if w.hidden > 0 then rows[#rows + 1] = moreRow(w.hidden) end
     -- Loot off: no likely place because nothing spawns, not because none was found (Search.lootOff).
     local off = Search.lootOff()
-    if off then
-        for _, line in ipairs(Theme.wrap(Why.lootOff(off, t), 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
-    end
+    if off then rows[#rows + 1] = { title = Why.lootOffShort(off, t), color = Theme.dim, explain = { Why.lootOff(off, t) } } end
     local other = {}
     if not Util.isEmpty(w.sources.anywhere) then other[#other + 1] = t("anyRoom", containerNames(w.sources.anywhere)) end
     if not Util.isEmpty(w.sources.zombies) then
@@ -263,12 +261,13 @@ local function buildingRows(b, rows, sel)
         -- nothing left to list, only where that is why (all of it in a region with no name).
         local loot = Why.loot(contents.loot, t)
         if loot then
-            for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
+            local tag = Why.lootTag(contents.loot, t)
+            if tag then rows[#rows + 1] = { title = t("lootHere", tag), color = Theme.dim, explain = { loot } }
+            else for _, line in ipairs(Theme.wrap(loot, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end end
         end
         -- Loot off: nothing listed because nothing spawns (Search.lootOff), said as that.
         local off = Search.lootOff()
-        if off then
-            for _, line in ipairs(Theme.wrap(Why.lootOff(off, t), 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end
+        if off then rows[#rows + 1] = { title = Why.lootOffShort(off, t), color = Theme.dim, explain = { Why.lootOff(off, t) } }
         elseif #contents == 0 then rows[#rows + 1] = { title = t("couldBeNothing") } end
         local used, n = {}, 0
         for _, row in ipairs(contents) do
@@ -519,7 +518,7 @@ local function tripView()
     -- and said for as long as it lasts.
     local bad, need = Route.orderProblem(Route.plan.stops)
     if bad then
-        rows[#rows + 1] = { title = t("orderBroken", bad.name, need.name), sub = t("orderBrokenHelp"), color = Theme.bad, icon = "map_exclamation",
+        rows[#rows + 1] = { title = t("orderBroken", bad.name, need.name), sub = t("orderBrokenTag"), explain = { t("orderBrokenHelp") }, color = Theme.bad, icon = "map_exclamation",
             run = function() Actions.centerOn(bad.x, bad.y) end }
     end
     -- A chosen road that the roads never driven keep out of reach: shown with the ways
@@ -527,7 +526,7 @@ local function tripView()
     for _, leg in ipairs(Route.legs) do
         if leg.direct and leg.why == "the chosen road cannot be reached" then
             local stop = leg.stop
-            rows[#rows + 1] = { title = t("conflict"), sub = t("conflictHelp"), color = Theme.bad, icon = "map_exclamation", run = function() Actions.centerOn(stop.x, stop.y) end,
+            rows[#rows + 1] = { title = t("conflict"), sub = t("conflictTag"), color = Theme.bad, icon = "map_exclamation", run = function() Actions.centerOn(stop.x, stop.y) end,
                 menu = function(_, sx, sy, list)
                     local choices = { { id = "soften", label = t("conflictSoften"), when = function() return Route.plan ~= nil and (#Route.plan.avoid + #(Route.plan.areas or {})) > 0, "nothing avoided" end,
                         run = function() return Actions.edit(t("conflictSoften"), function() return Route.softenAvoided() end) end } }
@@ -538,6 +537,8 @@ local function tripView()
                             end }
                         end
                     end
+                    -- What keeps the road out of reach, said once, before the choices.
+                    for i, row in ipairs(Actions.explainActions({ t("conflictHelp") })) do table.insert(choices, i, row) end
                     Menus.open(choices, { surface = "trip", focus = list }, sx, sy)
                 end }
         end
