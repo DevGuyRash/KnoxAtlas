@@ -90,12 +90,43 @@ function Ask.choose(intent, text, firstLabel, first, secondLabel, second)
     return panel
 end
 
--- A yes or no question, for what cannot be undone.
+-- The widest a line of a dialog's text may be: 40% of the screen's width, but never less
+-- than the dialog's own 380 px (less its 10 px of padding) and never wider than the screen
+-- less 40 px. The game's ISModalDialog sizes itself to the longest line it is given (and
+-- breaks lines only at "\n"), so one long sentence made a dialog wider than the screen.
+function Ask.maxTextWidth()
+    local screen = getCore():getScreenWidth()
+    return math.min(math.max(370, math.floor(screen * 0.4)), screen - 40)
+end
+
+-- `text` as the lines of a dialog, joined by "\n" as ISModalDialog reads them: each
+-- sentence starts a line and a sentence longer than `width` is broken between its words
+-- (Theme.wrap; in the dialog's own font, UIFont.Small, which is the one it measures with).
+-- A word wider than the width alone is cut with "...", not left to widen the dialog.
+function Ask.wrap(text, width)
+    width = width or Ask.maxTextWidth()
+    local lines = {}
+    -- The text's own line breaks ("\\n" as the game writes them) stay; a sentence ends at . ? or !
+    -- followed by a space and a capital letter or a digit.
+    for paragraph in string.gmatch(string.gsub(text, "\\n", "\n") .. "\n", "(.-)\n") do
+        local rest = paragraph
+        while rest ~= "" do
+            local s, e = string.find(rest, "[%.%?!]%s+[%u%d]")
+            local sentence
+            if s then sentence, rest = string.sub(rest, 1, s), string.sub(rest, e) else sentence, rest = rest, "" end
+            for _, line in ipairs(Theme.wrap(sentence, width, UIFont.Small)) do lines[#lines + 1] = Theme.fit(line, width, UIFont.Small) end
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+-- A yes or no question, for what cannot be undone. The text is wrapped to fit the screen
+-- (Ask.wrap); what is logged is the text as it was given.
 function Ask.confirm(intent, text, fn)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
     local w, h = 380, 120
-    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, text, true, nil, function(_, button)
+    local box = ISModalDialog:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, Ask.wrap(text), true, nil, function(_, button)
         if button.internal ~= "YES" then
             trace:finish(false, "cancelled")
             return

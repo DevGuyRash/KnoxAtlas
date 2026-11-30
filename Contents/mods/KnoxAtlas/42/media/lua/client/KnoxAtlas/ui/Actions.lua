@@ -489,7 +489,7 @@ function Actions.preview(label, change, adding, start, edit)
             elseif b.why == "inside a no-go area" then reason = t("brokeArea")
             elseif b.why == "roads not ready" then reason = t("brokeNotReady")
             else reason = t("brokeNoRoad") end
-            text = t("brokeAsk", b.stop or "?", reason, tostring(#p.broke)) .. " " .. text
+            text = (#p.broke == 1 and t("brokeAsk", b.stop or "?", reason) or t("brokeAskMany", b.stop or "?", reason, tostring(#p.broke))) .. " " .. text
             Log.step("preview leaves a leg without a road", { label = label, legs = #p.broke, why = b.why, stop = b.stop })
         end
         -- A stop added: how much longer, by road, and in time.
