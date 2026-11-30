@@ -101,6 +101,37 @@ end
 -- word of a chance (Loot.word), source(id) = the name of a source }.
 local SEEABLE = { item = true, model = true }
 
+-- How many whole days before `now` (real seconds, UTC) a source's date ("2026-11-20", the
+-- manifest's `updated`) was, or nil when there is no date, it is not a real calendar day or it
+-- is a day ahead of now: then the age is not known, and nothing is made up for it.
+local MONTH = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+function Why.dateDays(date, now)
+    if type(date) ~= "string" or type(now) ~= "number" then return nil end
+    local y, m, d = string.match(date, "^(%d%d%d%d)-(%d%d)-(%d%d)$")
+    if not y then return nil end
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    if y < 1970 or m < 1 or m > 12 then return nil end
+    local leap = (y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0
+    if d < 1 or d > (m == 2 and leap and 29 or MONTH[m]) then return nil end
+    -- Days from 1970-01-01 to that day (the civil calendar's own count).
+    local yy = m <= 2 and y - 1 or y
+    local era = math.floor(yy / 400)
+    local yoe = yy - era * 400
+    local doy = math.floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    local days = era * 146097 + doe - 719468
+    local age = math.floor((now - days * 86400) / 86400)
+    if age < -1 then return nil end
+    return math.max(age, 0)
+end
+
+-- The age of a listed place's data in words, "today", "yesterday" or "N days ago", or nil.
+function Why.listedAge(v, now, say)
+    local days = Why.dateDays(v.updated, now)
+    if not days then return nil end
+    return days == 0 and say("listedToday") or (days == 1 and say("listedYesterday") or say("daysAgo", tostring(days)))
+end
+
 function Why.lines(result, env)
     local say, out = env.say, {}
     out[#out + 1] = say("why_kind", say("kind_" .. tostring(result.kind)))
@@ -133,6 +164,10 @@ function Why.lines(result, env)
             if o.field == "name" then out[#out + 1] = say("why_listedNote", say("listedOther", name(o.from), tostring(o.value))) end
         end
         if v.z == nil then out[#out + 1] = say("why_listedNote", say("listedNoFloor")) end
+        -- How old the listing is: the date its source gives for its data, or that it gives none.
+        local age = Why.listedAge(v, env.now, say)
+        if age then out[#out + 1] = say("why_listedAge", name(v.placeFrom or sources[1] or ""), v.updated, age)
+        else out[#out + 1] = say("why_listedAgeNone") end
     end
     for _, line in ipairs(Why.access(result, say, env.ago)) do out[#out + 1] = line end
     local seen = false

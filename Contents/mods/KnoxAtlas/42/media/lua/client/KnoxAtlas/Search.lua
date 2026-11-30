@@ -438,6 +438,9 @@ function Search.job(text, x, y, limit, env)
     -- tables'). A query with neither asks about loot only if it finds items (SearchBox looks at
     -- the kind facet for that).
     job.lootAsked = (kinds ~= nil and looks("item")) or fields.evidence ~= nil
+    -- Whether a place a source lists could be among the answers (no kind condition rules them
+    -- out), so that sources not in use are worth naming: what they would list is not known.
+    job.listedAsked = looks("listed")
     -- A pattern's work is charged as it is done (COST.regexWork), so it needs no smaller batch.
     local batch = 20
 

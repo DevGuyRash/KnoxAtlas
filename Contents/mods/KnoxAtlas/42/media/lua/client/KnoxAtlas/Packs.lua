@@ -442,6 +442,8 @@ function Packs.view(id, i)
     v.cat, v.catFrom = pick("cat", function(c, at) return c.cat[at] end)
     local where, from = pick("place", function(c, at) return { c.x[at], c.y[at], c.z[at] } end)
     v.placeFrom = from
+    -- The date its source gives for its data, if it gives one: the listing's age is that.
+    v.updated = from and Packs.providers[from].manifest and Packs.providers[from].manifest.updated or nil
     if where then
         v.x, v.y = where[1], where[2]
         if where[3] ~= false then v.z = where[3] end

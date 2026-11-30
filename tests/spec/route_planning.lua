@@ -330,6 +330,28 @@ test("undo brings back the plan, not the trip: a stop reached since stays reache
     Route.undoLast()
     eq(#(Route.plan.areas or {}), 0, "the area is undone") eq(stopNamed("One").done, true, "the stop stays reached")
 end)
+test("undo of Skip optional stops puts the skipped stops back and leaves the stop reached since", function()
+    town2() px, py = 0, 100
+    Route.goTo({ name = "A", x = 100, y = 100 })
+    for _, s in ipairs({ { "B", 200 }, { "C", 300 }, { "D", 400 } }) do Route.addStop({ name = s[1], x = s[2], y = 100 }, "last") end
+    Route.setRule(stopNamed("B"), "optional", true) Route.setRule(stopNamed("C"), "optional", true)
+    -- By hand: B and C are optional, D is not; before the skip nothing is reached or skipped.
+    local function state()
+        local out = {}
+        for _, s in ipairs(Route.plan.stops) do out[#out + 1] = s.name .. ":" .. (s.done and (s.skipped and "skipped" or "reached") or "open") end
+        return table.concat(out, ",")
+    end
+    eq(state(), "A:open,B:open,C:open,D:open")
+    eq(Route.skipOptional(), 2) eq(state(), "A:open,B:skipped,C:skipped,D:open")
+    -- A is reached after the skip: that is the trip, not an edit.
+    px, py = 100, 100
+    Trip.update(px, py)
+    eq(state(), "A:reached,B:skipped,C:skipped,D:open")
+    eq(Route.undoLast(), true)
+    eq(state(), "A:reached,B:open,C:open,D:open", "the skip is undone, the stop reached stays reached")
+    eq(Route.redoLast(), true)
+    eq(state(), "A:reached,B:skipped,C:skipped,D:open", "redo skips them again")
+end)
 test("review: undo after loading another route does not mark that route's stops reached", function()
     files = {} Store.open(1) Places.load()
     town2() px, py = 0, 100

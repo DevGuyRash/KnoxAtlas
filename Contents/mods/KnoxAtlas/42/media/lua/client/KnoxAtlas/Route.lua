@@ -421,7 +421,8 @@ local function changed(reason)
 end
 
 -- Reaching a stop is not an edit: undo and redo bring back the plan, not the trip, so
--- stops reached since stay reached (and roads driven, driven).
+-- stops reached since stay reached (and roads driven, driven). A stop passed over (skipped)
+-- is not a stop reached: it is a change of the plan, so undo puts it back.
 local function keepProgress(restored, live)
     -- Only within one trip: another route's stop 1 is not this one's.
     if not restored or not live or restored.trip == nil or restored.trip ~= live.trip then return false end
@@ -429,11 +430,11 @@ local function keepProgress(restored, live)
     -- The name it is saved under now, if it was renamed since.
     restored.name, restored.from = live.name, live.from
     local reached, passed = {}, {}
-    for _, s in ipairs(live.stops) do if s.done then reached[s.id] = s end end
+    for _, s in ipairs(live.stops) do if s.done and not s.skipped then reached[s.id] = s end end
     for _, v in ipairs(live.vias or {}) do if v.passed then passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] = true end end
     for _, s in ipairs(restored.stops) do
         local r = reached[s.id]
-        if r and not s.done then s.done, s.skipped, s.withoutRoad, changedAny = true, r.skipped, r.withoutRoad, true end
+        if r and not s.done then s.done, s.skipped, s.withoutRoad, changedAny = true, nil, r.withoutRoad, true end
     end
     for _, v in ipairs(restored.vias or {}) do
         if passed[v.stop .. ":" .. v.key.x .. "," .. v.key.y] and not v.passed then v.passed, changedAny = true, true end

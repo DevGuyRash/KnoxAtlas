@@ -560,6 +560,9 @@ function SearchBox:show(text, job, began)
                 if v.independent > 1 then parts[#parts + 1] = t("listedAgree", tostring(v.independent)) end
                 for _, o in ipairs(v.others) do if o.field == "name" then parts[#parts + 1] = t("listedOther", name(o.from), o.value) end end
                 if v.z == nil then parts[#parts + 1] = t("listedNoFloor") end
+                -- Its age, or that it is not known (the sentence is in Why this result).
+                local age = Why.listedAge(v, getTimestamp(), t)
+                parts[#parts + 1] = age and t("listedAge", age) or t("listedAgeNone")
                 for _, text in ipairs(Why.reasons(result.why, t)) do parts[#parts + 1] = text end
                 row.sub = table.concat(parts, "  -  ")
                 row.right = Game.distance(result.d)
@@ -620,8 +623,9 @@ function SearchBox:show(text, job, began)
     local itemsFound = job.facets and job.facets.kind and (job.facets.kind.item or 0) > 0
     local off = (job.lootAsked or itemsFound) and Search.lootOff() or nil
     if off then rows[#rows + 1] = { title = Why.lootOffShort(off, t), explain = { Why.lootOff(off, t) } } end
-    -- Shown when listed places were found, and when nothing was: either may be missing some.
-    if missing > 0 and (#results == 0 or (job.facets and job.facets.kind and job.facets.kind.listed)) then
+    -- Shown when nothing was found, and whenever the query could have had listed places among its
+    -- results (Search.job's listedAsked): a source not in use may have given one that is not here.
+    if missing > 0 and (#results == 0 or job.listedAsked) then
         rows[#rows + 1] = { title = t("sourcesProblem", tostring(missing)), icon = "map_book", run = function()
             -- The field searches again by itself once its text changes.
             self.entry:setText("kind:source")
