@@ -30,7 +30,18 @@ function Ask.text(intent, title, default, fn, empty, longest)
     box.entry:setMaxTextLength(longest or 200)
     box:addToUIManager()
     box:setAlwaysOnTop(true)
-    box.entry.onCommandEntered = function() if box.yes.enable then box:onClick(box.yes) end end
+    -- The Enter that entered the text is eaten, as the game's own spawn screen does (MapSpawnSelect: unfocus, then
+    -- GameKeyboard.eatKeyPress(KEY_RETURN)): the entry hears the key from the event queue before GameKeyboard.update sees it
+    -- in its snapshot (javap: Core.updateKeyboard at the end of the frame; KeyboardStateCache swapped once a frame), so once the
+    -- entry has let the keyboard go that same press would reach the map or a question the answer asks ("replace it?") and
+    -- answer it. An eaten key's press is not passed on and its release clears the eating (GameKeyboard.update), so only the
+    -- key that is down is eaten: Return, or the keypad's Enter.
+    box.entry.onCommandEntered = function()
+        if not box.yes.enable then return end
+        local numpad = Keyboard.isKeyDown(Keyboard.KEY_NUMPADENTER) and not Keyboard.isKeyDown(Keyboard.KEY_RETURN)
+        GameKeyboard.eatKeyPress(numpad and Keyboard.KEY_NUMPADENTER or Keyboard.KEY_RETURN)
+        box:onClick(box.yes)
+    end
     box.entry.onOtherKey = function(_, key) if key == Keyboard.KEY_ESCAPE then box:onClick(box.no) end end
     box.entry:focus()
     box.entry:selectAll()
@@ -124,8 +135,8 @@ end
 -- sentences and paragraphs end, with a line break ("\n" as the game writes them, or a real one): each
 -- starts a line, and a blank line stays. Nothing is guessed from a full stop, which also ends "St." in a
 -- name. A paragraph longer than `width` is broken between its words (Theme.wrap, in `font`, by default the
--- dialog's own UIFont.Small, which is the one it measures with). A word wider than the width alone is cut
--- with "...", not left to widen the dialog.
+-- dialog's own UIFont.Small, which is the one it measures with). A word wider than the width alone is broken
+-- into pieces that fit (Theme.wrap), not left to widen the dialog.
 function Ask.wrap(text, width, font)
     width = width or Ask.maxTextWidth()
     font = font or UIFont.Small
@@ -147,13 +158,24 @@ end
 -- the game's OnKeyPressed (javap: UIManager.onKeyPress and onKeyRelease, UIElement.onConsumeKeyPress, GameKeyboard.update).
 -- A key answers on its release and only if it was pressed while the question was up, so the key that asked the question
 -- does not answer it too; both halves of those keys are kept from the map and the game. Other keys are left to them.
+-- A key already held down when the question opens is not taken until it has been let go: the game's snapshot of the keys
+-- runs a frame behind its events, so the press of the key that asked can arrive after the question is up. Its letting go
+-- is looked for each frame in the live state (the element's update, which the UI manager calls every frame), since the
+-- release of an eaten key is passed to no one (GameKeyboard.update, javap).
 function Ask.keys(box, answers)
-    local down = {}
+    local down, held = {}, {}
+    for key in pairs(answers) do if Keyboard.isKeyDown(key) then held[key] = true end end
+    local update = box.update
+    box.update = function(self, ...)
+        for key in pairs(held) do if not Keyboard.isKeyDown(key) then held[key] = nil end end
+        if update then return update(self, ...) end
+    end
     box:setWantKeyEvents(true)
     box.isKeyConsumed = function(_, key) return answers[key] ~= nil end
-    box.onKeyPress = function(_, key) if answers[key] then down[key] = true end end
+    box.onKeyPress = function(_, key) if answers[key] and not held[key] then down[key] = true end end
     box.onKeyRelease = function(self, key)
         local a = answers[key]
+        held[key] = nil
         if not (a and down[key]) then return end
         down[key] = nil
         if not self:isVisible() then return end

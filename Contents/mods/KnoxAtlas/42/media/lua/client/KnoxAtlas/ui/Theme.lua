@@ -67,15 +67,21 @@ function Theme.fit(text, width, font)
     return string.sub(text, 1, lo) .. "..."
 end
 
--- The longest start of `word` that fits `width` (at least one character, and never half of a UTF-8 character).
+-- The second half of a character outside the basic plane (an emoji): the game's strings are Java strings, and its Lua's
+-- string.byte gives a UTF-16 unit (Kahlua StringLib.stringByte: String.charAt), so a cut before such a unit splits a character.
+local function lowHalf(word, i)
+    local u = string.byte(word, i)
+    return u ~= nil and u >= 0xDC00 and u <= 0xDFFF
+end
+
+-- The longest start of `word` that fits `width`: at least one character, never half of one.
 local function fitting(word, width, font)
     local lo, hi = 1, #word
     while lo < hi do
         local mid = math.ceil((lo + hi) / 2)
         if Theme.width(string.sub(word, 1, mid), font) <= width then lo = mid else hi = mid - 1 end
     end
-    while lo < #word and lo > 1 and string.byte(word, lo + 1) >= 128 and string.byte(word, lo + 1) < 192 do lo = lo - 1 end
-    while lo < #word and string.byte(word, lo + 1) >= 128 and string.byte(word, lo + 1) < 192 do lo = lo + 1 end
+    if lowHalf(word, lo + 1) then lo = lo > 1 and lo - 1 or lo + 1 end
     return lo
 end
 
@@ -110,7 +116,7 @@ function Theme.menuFont()
 end
 
 -- The widest line of an information row in a context menu, in the menu's own font: 560 px, and less on a screen narrower
--- than 1,000 px, so a menu with its margins (about 60 px in Medium) fits the screen with room to be placed.
+-- than 960 px (the screen less 400), so a menu with its margins (about 60 px in Medium) fits the screen with room to be placed.
 function Theme.menuLine()
     return math.min(560, getCore():getScreenWidth() - 400)
 end

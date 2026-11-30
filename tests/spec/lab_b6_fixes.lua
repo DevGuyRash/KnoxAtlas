@@ -96,7 +96,7 @@ ISModalDialog = {
 }
 JoypadState = { players = {} }
 -- The key codes the game's Keyboard class holds (LWJGL), which a question now reads for its keys (Ask.keys).
-Keyboard = { KEY_ESCAPE = 1, KEY_1 = 2, KEY_2 = 3, KEY_RETURN = 28, KEY_NUMPADENTER = 156 }
+Keyboard = { KEY_ESCAPE = 1, KEY_1 = 2, KEY_2 = 3, KEY_RETURN = 28, KEY_NUMPADENTER = 156, isKeyDown = function() return false end }
 
 local function linesOf(text)
     local out = {}

@@ -56,7 +56,14 @@ JoypadState = { players = {} }
 getSpecificPlayer = function() return nil end
 getSandboxOptions = function() return { getOptionByName = function() return nil end } end
 -- The LWJGL key codes the game's Keyboard class holds.
-Keyboard = { KEY_ESCAPE = 1, KEY_RETURN = 28, KEY_SPACE = 57, KEY_NUMPADENTER = 156, KEY_M = 50, KEY_UP = 200, KEY_DOWN = 208 }
+-- Keyboard.isKeyDown: the keys held now (the live state, org.lwjglx.input.Keyboard), as a test sets them.
+local held = {}
+Keyboard = { KEY_ESCAPE = 1, KEY_RETURN = 28, KEY_SPACE = 57, KEY_NUMPADENTER = 156, KEY_M = 50, KEY_UP = 200, KEY_DOWN = 208,
+    isKeyDown = function(key) return held[key] == true end }
+-- GameKeyboard.eatKeyPress as GameKeyboard.update uses it (javap): an eaten key's press is passed to no one, and its release
+-- clears the eating and is passed to no one either.
+local eaten = {}
+GameKeyboard = { eatKeyPress = function(key) eaten[key] = true end }
 
 T.loadKeepingEnv("KnoxAtlas/Game")
 local Ask = require "KnoxAtlas/ui/Ask"
@@ -73,6 +80,10 @@ local Actions = T.loadKeepingEnv("KnoxAtlas/ui/Actions")
 -- press) and OnKeyPressed (on the release) only when the UI manager did not consume the key.
 local UI, gameGot = {}, {}
 local function dispatch(key, half)
+    if eaten[key] then
+        if half == "release" then eaten[key] = nil end
+        return true
+    end
     for i = #UI, 1, -1 do
         local e = UI[i]
         if e.visible and e.wantKeys then
@@ -599,6 +610,8 @@ test("a question the answer of a text prompt asks is answered from the keyboard:
         end)
         eq(focused ~= nil, true, "the prompt's entry has the keyboard")
         typed(Keyboard.KEY_RETURN)
+        -- GameKeyboard sees the same keystroke a frame later (below): eaten.
+        dispatch(Keyboard.KEY_RETURN, "press") dispatch(Keyboard.KEY_RETURN, "release")
         eq(asked, 1, "the name was entered once")
         eq(focused, nil, "the entry gave the keyboard back")
         eq(question.visible, true, "the question is up")
@@ -637,19 +650,6 @@ test("a word wider than the line is broken where it must, nothing cut, at the en
     eq(table.concat(Theme.wrap("a bb ccc dddd", 70, 99), "|"), "a bb ccc|dddd")
 end)
 
-test("a long word is never broken inside a character of more than one byte", function()
-    -- "é" is two bytes (0xC3 0xA9); 7 px a byte, so a width of 35 holds 5 bytes, and a piece ending in the middle of an é gives it back.
-    local word = "aaaé" .. "bbbé" .. "ccc"
-    local lines = Theme.wrap(word, 35, 99)
-    eq(table.concat(lines, ""), word, "every byte kept, in order")
-    for _, line in ipairs(lines) do
-        local last = string.byte(line, #line)
-        assert(not (last == 0xC3), "a piece ends with the first byte of a character: " .. line)
-        local first = string.byte(line, 1)
-        assert(not (first >= 0x80 and first < 0xC0), "a piece begins inside a character: " .. line)
-    end
-end)
-
 test("a source whose attribution is a long address with no space: every menu entry fits 960 px, at the Medium and the Large menu font", function()
     local url = "https://knox-county-survey.example.org/volunteers-and-contributors/public-map-project/attribution-and-thanks/2024-release"
     for _, option in ipairs({ { "Medium", UIFont.Medium }, { "Large", UIFont.Large } }) do
@@ -667,6 +667,87 @@ test("a source whose attribution is a long address with no space: every menu ent
         eq(table.concat(by, ""), url .. "volunteers", option[1] .. ": the whole attribution, nothing cut")
     end
     menuFontOption = "Medium"
+end)
+
+
+-- Second review: the press of the Enter that entered a name reaches GameKeyboard.update a frame after the entry heard it (the entry reads the
+-- event queue at the end of the frame, GameKeyboard a snapshot swapped once a frame; javap). Once the entry has let the keyboard go, that
+-- late press and its release must not answer the question the answer asked, nor reach the map or the game.
+test("the late press of the Return that entered a name is eaten: the replace question stays up, unanswered, and a fresh Return answers it", function()
+    openMap()
+    focused, outcomes, eaten, held = nil, {}, {}, {}
+    local replaced, question = 0, nil
+    Ask.text("route.saveAs", "Save route as", "Home", function(name)
+        question = Ask.confirm("route.replace", "A route named " .. name .. " exists; replace it?", function() replaced = replaced + 1 end)
+    end)
+    held[Keyboard.KEY_RETURN] = true
+    typed(Keyboard.KEY_RETURN)                       -- the entry hears the press from the event queue
+    eq(eaten[Keyboard.KEY_RETURN], true, "the entering Return is eaten, as the game's spawn screen does")
+    dispatch(Keyboard.KEY_RETURN, "press")           -- GameKeyboard sees the same press a frame later
+    held[Keyboard.KEY_RETURN] = nil
+    dispatch(Keyboard.KEY_RETURN, "release")
+    question:update()                                -- a frame: the UI manager calls each element's update
+    eq(replaced, 0, "not answered by the key that entered the name")
+    eq(question.visible, true)
+    eq(#mapGot, 0) eq(#gameGot, 0)
+    eq(eaten[Keyboard.KEY_RETURN], nil, "the release cleared the eating")
+    press(Keyboard.KEY_RETURN)
+    eq(replaced, 1, "a fresh Return answers yes")
+end)
+
+test("the keypad's Enter that entered a name is the key eaten, not Return", function()
+    openMap()
+    focused, eaten, held = nil, {}, {}
+    Ask.text("route.saveAs", "Save route as", "Home", function() end)
+    held[Keyboard.KEY_NUMPADENTER] = true
+    focused.onCommandEntered(focused)
+    eq(eaten[Keyboard.KEY_NUMPADENTER], true)
+    eq(eaten[Keyboard.KEY_RETURN], nil, "Return is not eaten: its next press would be lost")
+    held = {}
+end)
+
+test("a key held down when a question opens does not answer it until it has been let go and pressed again", function()
+    openMap()
+    eaten, held = {}, { [Keyboard.KEY_RETURN] = true }
+    local applied = 0
+    local box = Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    box:update()                                     -- a frame with the key still held changes nothing
+    press(Keyboard.KEY_RETURN)                       -- the held key's late press, then its release
+    held = {}
+    box:update()                                     -- the next frame finds it let go
+    eq(applied, 0)
+    eq(box.visible, true)
+    press(Keyboard.KEY_RETURN)
+    eq(applied, 1)
+end)
+
+-- Kahlua's string.byte gives a UTF-16 unit (StringLib.stringByte: String.charAt), and an emoji is two units, the second 0xDC00 to 0xDFFF.
+-- lua5.1's strings are bytes, so "~" stands for that second unit here, through a string.byte that says so.
+test("a long word is never broken between the two halves of a character outside the basic plane", function()
+    local realByte = string.byte
+    string.byte = function(s, i, j)
+        if j == nil and realByte(s, i or 1) == 126 then return 0xDC00 end
+        return realByte(s, i, j)
+    end
+    local ok, err = pcall(function()
+        -- 7 px a unit, 28 px: 4 units a line. "^~" is one character of two units.
+        eq(table.concat(Theme.wrap("aaa^~bbbcccc", 28, 99), "|"), "aaa|^~bb|bccc|c")
+        -- A line that can hold only the first half takes both.
+        eq(table.concat(Theme.wrap("^~^~", 7, 99), "|"), "^~|^~")
+        -- Units 0x80 to 0xFF are characters of their own (é is one unit in the game): broken like any other.
+        eq(table.concat(Theme.wrap("\233\233\233\233\233\233", 28, 99), "|"), "\233\233\233\233|\233\233")
+    end)
+    string.byte = realByte
+    assert(ok, err)
+end)
+
+test("the menu's font is the one the player chose for the game's menus: Large, Small, or Medium by default (ISContextMenu:setFontFromOption)", function()
+    for option, font in pairs({ Large = UIFont.Large, Small = UIFont.Small, Medium = UIFont.Medium, Other = UIFont.Medium }) do
+        menuFontOption = option
+        eq(Theme.menuFont(), font, option)
+    end
+    menuFontOption = "Medium"
+    eq(Theme.menuLine(), 560, "at 960 px")
 end)
 
 T.finish()
