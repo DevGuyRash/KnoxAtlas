@@ -67,19 +67,52 @@ function Theme.fit(text, width, font)
     return string.sub(text, 1, lo) .. "..."
 end
 
--- Text broken into lines that fit a width, at spaces where it can be.
+-- The longest start of `word` that fits `width` (at least one character, and never half of a UTF-8 character).
+local function fitting(word, width, font)
+    local lo, hi = 1, #word
+    while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        if Theme.width(string.sub(word, 1, mid), font) <= width then lo = mid else hi = mid - 1 end
+    end
+    while lo < #word and lo > 1 and string.byte(word, lo + 1) >= 128 and string.byte(word, lo + 1) < 192 do lo = lo - 1 end
+    while lo < #word and string.byte(word, lo + 1) >= 128 and string.byte(word, lo + 1) < 192 do lo = lo + 1 end
+    return lo
+end
+
+-- Text broken into lines that fit a width, at spaces where it can be. A word wider than the width alone (a long
+-- address with no space) is broken where it must, a line for each piece that fits; nothing is cut or dropped.
 function Theme.wrap(text, width, font)
     local lines, line = {}, ""
     for word in string.gmatch(text, "%S+") do
         local try = line == "" and word or (line .. " " .. word)
-        if Theme.width(try, font) <= width or line == "" then line = try
+        if Theme.width(try, font) <= width then line = try
         else
-            lines[#lines + 1] = line
+            if line ~= "" then lines[#lines + 1] = line end
             line = word
+            while #line > 1 and Theme.width(line, font) > width do
+                local n = fitting(line, width, font)
+                if n >= #line then break end
+                lines[#lines + 1] = string.sub(line, 1, n)
+                line = string.sub(line, n + 1)
+            end
         end
     end
-    if line ~= "" then lines[#lines + 1] = Theme.fit(line, width, font) end
+    if line ~= "" then lines[#lines + 1] = line end
     return lines
+end
+
+-- The font the game draws its context menus in, as the player chose it (ISContextMenu:setFontFromOption: Large, Small,
+-- or Medium by default).
+function Theme.menuFont()
+    local option = getCore():getOptionContextMenuFont()
+    if option == "Large" then return UIFont.Large elseif option == "Small" then return UIFont.Small end
+    return UIFont.Medium
+end
+
+-- The widest line of an information row in a context menu, in the menu's own font: 560 px, and less on a screen narrower
+-- than 1,000 px, so a menu with its margins (about 60 px in Medium) fits the screen with room to be placed.
+function Theme.menuLine()
+    return math.min(560, getCore():getScreenWidth() - 400)
 end
 
 -- A label readable on the light map paper.

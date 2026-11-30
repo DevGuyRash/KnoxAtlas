@@ -687,9 +687,10 @@ local function currentReach()
     return a and a.reach or nil
 end
 local function gasJob(ctx) return Gas.job(Game.discovered()) end
--- One line of an information row is as long as the menu allows: a sentence is broken to fit.
+-- One line of an information row is as long as the menu allows: a sentence is broken to fit, measured in the font the
+-- game draws the menu in (Theme.menuFont, Theme.menuLine).
 local function infoRows(prefix, text, rows)
-    for _, piece in ipairs(Theme.wrap(text, 420)) do rows[#rows + 1] = { id = prefix .. tostring(#rows), info = true, label = piece } end
+    for _, piece in ipairs(Theme.wrap(text, Theme.menuLine(), Theme.menuFont())) do rows[#rows + 1] = { id = prefix .. tostring(#rows), info = true, label = piece } end
 end
 -- The full sentences behind a row's short tag, as the rows of a menu (Rows `explain`).
 function Actions.explainActions(sentences)
@@ -751,7 +752,7 @@ local function aboutChildren()
     local rows = {}
     local function say(lines)
         for _, line in ipairs(lines) do
-            for _, piece in ipairs(Theme.wrap(line, 420)) do rows[#rows + 1] = { id = "about" .. tostring(#rows), info = true, label = piece } end
+            for _, piece in ipairs(Theme.wrap(line, Theme.menuLine(), Theme.menuFont())) do rows[#rows + 1] = { id = "about" .. tostring(#rows), info = true, label = piece } end
         end
     end
     local a, fuel = Navigate.fuel()

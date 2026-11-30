@@ -49,7 +49,9 @@ ISPanelJoypad = { derive = function(self) return setmetatable({}, { __index = se
 ISPanel = ISPanelJoypad
 ISContextMenu = {}
 getTexture = function() return {} end
-getCore = function() return { getScreenWidth = function() return 960 end, getScreenHeight = function() return 540 end, getOptionMeasurementFormat = function() return "Metric" end } end
+local menuFontOption = "Medium"
+getCore = function() return { getScreenWidth = function() return 960 end, getScreenHeight = function() return 540 end, getOptionMeasurementFormat = function() return "Metric" end,
+    getOptionContextMenuFont = function() return menuFontOption end } end
 JoypadState = { players = {} }
 getSpecificPlayer = function() return nil end
 getSandboxOptions = function() return { getOptionByName = function() return nil end } end
@@ -297,8 +299,10 @@ local Memory = require "KnoxAtlas/Memory"
 local Dock = require "KnoxAtlas/ui/Dock"
 local Rows = require "KnoxAtlas/ui/Rows"
 
--- The room a title has at the dock's narrowest, 346 px, beside nothing: 326 px, and 322 with large text (docs/developing.md, Wording).
-local DOCK, ROOM = 346, { normal = 326, large = 322 }
+-- The list on a 960 px screen, the one the defects were seen on: the dock is 0.34 of the map's width (Dock:layout, the world map
+-- covering the screen), 326.4 px, and its list 2 px less, 324.4. The room a title has beside nothing is the list less the padding on
+-- both sides and 4 (Rows.textSpan): 324.4 - 2 * 8 - 4 = 304.4 at normal text, 324.4 - 2 * 10 - 4 = 300.4 at large text.
+local DOCK, ROOM = 324.4, { normal = 304.4, large = 300.4 }
 
 local function revisitRows(large)
     Theme.apply(large, false)
@@ -485,7 +489,7 @@ test("every state Packs can give a source is in that list: ok, stale, older, qua
         assert(facetText(state), state .. " has no text")
     end
     eq(facetText("incompatible"), "Source: newer form")
-    eq(facetText("unapproved"), "Source: use not allowed")
+    eq(facetText("unapproved"), "Source: not allowed yet")
 end)
 
 test("the filter menu offers incompatible and unapproved with their words, and no state's label is a raw key", function()
@@ -500,7 +504,7 @@ test("the filter menu offers incompatible and unapproved with their words, and n
         labels[child.id] = child.label
     end
     eq(labels.stateincompatible, "Source: newer form  1")
-    eq(labels.stateunapproved, "Source: use not allowed  2")
+    eq(labels.stateunapproved, "Source: not allowed yet  2")
     eq(labels.stateerror, "Source: not readable", "the others stay")
     -- Typed, the same words are taken.
     assert(Query.parse("state:incompatible"), "state:incompatible is a query")
@@ -510,10 +514,11 @@ end)
 -- 4. A source's menu fits a 960 px screen --------------------------------------------------------------------------------------
 -- The width the game gives a context menu (ISContextMenu:calcWidth): the widest label, plus the icon column (itemHgt - 12 = the font's
 -- height, plus 2 * 2 + 2), 24, the width of ">" and 4. The menu's font is Medium (setFontFromOption's default).
-local function menuWidth(label)
+local function menuWidth(label, font)
+    font = font or UIFont.Medium
     local tm = getTextManager()
-    local fontHgt = tm:getFontHeight(UIFont.Medium)
-    return (fontHgt + 2 * 2 + 2) + tm:MeasureStringX(UIFont.Medium, label) + 24 + tm:MeasureStringX(UIFont.Medium, ">") + 4
+    local fontHgt = tm:getFontHeight(font)
+    return (fontHgt + 2 * 2 + 2) + tm:MeasureStringX(font, label) + 24 + tm:MeasureStringX(font, ">") + 4
 end
 
 local function source()
@@ -549,5 +554,119 @@ for _, size in ipairs({ "normal", "large" }) do
         Theme.apply(false, false)
     end)
 end
+
+
+-- Review findings ------------------------------------------------------------------------------------------------------------------
+-- A question asked from a text prompt's answer ("A route of that name exists; replace it?" after "Save route as"). While a text entry
+-- has the keyboard (Core.currentTextEntryBox, doingTextEntry), GameKeyboard.update offers no key to the UI manager and Core.updateKeyboard
+-- gives Return to the entry's onCommandEntered and any other key to its onOtherKey (javap); removing the box does not take the keyboard
+-- from its entry (only a left click does, Core.UnfocusActiveTextEntryBox). ISTextBox:onClick runs its onclick, then destroys the box
+-- (its Lua). The entry as ISTextEntryBox has it: focus and unfocus (its Lua).
+local focused
+local function typed(key)
+    if focused then
+        if key == Keyboard.KEY_RETURN then focused.onCommandEntered(focused) else focused.onOtherKey(focused, key) end
+        return
+    end
+    press(key)
+end
+ISTextBox = {
+    new = function(_, x, y, w, h, title, default, target, onclick, player)
+        local o = element({ title = title, target = target, onclick = onclick, player = player })
+        function o:initialise()
+            self.entry = { text = default, getText = function(e) return e.text end, setMaxTextLength = function() end, selectAll = function() end,
+                focus = function(e) focused = e end, unfocus = function(e) if focused == e then focused = nil end end }
+            self.yes = { internal = "OK", enable = true, parent = self }
+            self.no = { internal = "CANCEL", parent = self }
+        end
+        function o:destroy() self:setVisible(false) self:removeFromUIManager() end
+        function o:onClick(button)
+            if self.onclick then self.onclick(self.target, button) end
+            self:destroy()
+        end
+        return o
+    end,
+}
+
+test("a question the answer of a text prompt asks is answered from the keyboard: Return yes, Escape no; the prompt's answer runs once", function()
+    for _, case in ipairs({ { key = Keyboard.KEY_RETURN, replaced = 1, result = "done" }, { key = Keyboard.KEY_ESCAPE, replaced = 0, result = "cancelled" } }) do
+        openMap()
+        focused, outcomes = nil, {}
+        local asked, replaced, question = 0, 0, nil
+        Ask.text("route.saveAs", "Save route as", "Home", function(name)
+            asked = asked + 1
+            question = Ask.confirm("route.replace", "A route named " .. name .. " exists; replace it?", function() replaced = replaced + 1 end)
+        end)
+        eq(focused ~= nil, true, "the prompt's entry has the keyboard")
+        typed(Keyboard.KEY_RETURN)
+        eq(asked, 1, "the name was entered once")
+        eq(focused, nil, "the entry gave the keyboard back")
+        eq(question.visible, true, "the question is up")
+        typed(case.key)
+        eq(asked, 1, "the prompt's answer did not run again")
+        eq(replaced, case.replaced)
+        eq(question.visible, false, "the question is answered")
+        eq(outcomes[#outcomes], case.result)
+        eq(#mapGot, 0, "the map saw neither key")
+        eq(#gameGot, 0)
+    end
+end)
+
+test("a prompt cancelled with Escape gives the keyboard back too", function()
+    openMap()
+    focused = nil
+    local box = Ask.text("route.saveAs", "Save route as", "Home", function() error("not entered") end)
+    typed(Keyboard.KEY_ESCAPE)
+    eq(focused, nil)
+    eq(box.visible, false)
+    press(Keyboard.KEY_M)
+    eq(table.concat(mapGot, ","), "press:50,release:50", "keys are the map's again")
+end)
+
+-- A word wider than the width alone: broken into pieces that fit, none cut or dropped, at the end of the text and in its middle.
+-- 7 px a character (the font 99, not one of the measured ones), a width of 70: 10 characters a line.
+test("a word wider than the line is broken where it must, nothing cut, at the end and in the middle", function()
+    local long = "https://example.org/knox/survey/volunteers/contributors/map"   -- 59 characters
+    eq(#long, 59)
+    local lines = Theme.wrap("by " .. long, 70, 99)
+    eq(table.concat(lines, "|"), "by|https://ex|ample.org/|knox/surve|y/voluntee|rs/contrib|utors/map")
+    lines = Theme.wrap("by " .. long .. " volunteers", 70, 99)
+    eq(table.concat(lines, "|"), "by|https://ex|ample.org/|knox/surve|y/voluntee|rs/contrib|utors/map|volunteers")
+    for _, line in ipairs(lines) do assert(#line * 7 <= 70, "wider than the line: " .. line) end
+    -- Words that fit are not touched.
+    eq(table.concat(Theme.wrap("a bb ccc dddd", 70, 99), "|"), "a bb ccc|dddd")
+end)
+
+test("a long word is never broken inside a character of more than one byte", function()
+    -- "é" is two bytes (0xC3 0xA9); 7 px a byte, so a width of 35 holds 5 bytes, and a piece ending in the middle of an é gives it back.
+    local word = "aaaé" .. "bbbé" .. "ccc"
+    local lines = Theme.wrap(word, 35, 99)
+    eq(table.concat(lines, ""), word, "every byte kept, in order")
+    for _, line in ipairs(lines) do
+        local last = string.byte(line, #line)
+        assert(not (last == 0xC3), "a piece ends with the first byte of a character: " .. line)
+        local first = string.byte(line, 1)
+        assert(not (first >= 0x80 and first < 0xC0), "a piece begins inside a character: " .. line)
+    end
+end)
+
+test("a source whose attribution is a long address with no space: every menu entry fits 960 px, at the Medium and the Large menu font", function()
+    local url = "https://knox-county-survey.example.org/volunteers-and-contributors/public-map-project/attribution-and-thanks/2024-release"
+    for _, option in ipairs({ { "Medium", UIFont.Medium }, { "Large", UIFont.Large } }) do
+        menuFontOption = option[1]
+        source()
+        Packs.providers.atlas.manifest.attribution = url .. " volunteers"
+        local rows = Actions.sourceMenu("atlas")
+        local by = {}
+        for _, r in ipairs(rows) do
+            local label = type(r.label) == "function" and r.label() or r.label
+            assert(menuWidth(label, option[2]) <= 960, option[1] .. ": wider than the screen: " .. label .. " (" .. menuWidth(label, option[2]) .. " px)")
+            if string.find(r.id or "", "^by") then by[#by + 1] = label end
+        end
+        assert(#by >= 2, "the address is on more than one line")
+        eq(table.concat(by, ""), url .. "volunteers", option[1] .. ": the whole attribution, nothing cut")
+    end
+    menuFontOption = "Medium"
+end)
 
 T.finish()

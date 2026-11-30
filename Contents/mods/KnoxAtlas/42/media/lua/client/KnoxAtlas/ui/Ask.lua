@@ -11,6 +11,11 @@ function Ask.text(intent, title, default, fn, empty, longest)
     local w, h = 360, 150
     local box = ISTextBox:new(getCore():getScreenWidth() / 2 - w / 2, getCore():getScreenHeight() / 2 - h / 2, w, h, title, default or "", nil,
         function(_, button)
+            -- The entry gives the keyboard back first: while a text entry has it, the game offers no key to the UI manager
+            -- (GameKeyboard.update skips UIManager.onKeyPress and onKeyRelease; javap) and gives Return and Escape to the entry
+            -- again, and removing the box does not take it away (only a left click does, Core.UnfocusActiveTextEntryBox). So a
+            -- question the answer asks ("replace it?") could not be answered from the keyboard, and Return ran the answer twice.
+            button.parent.entry:unfocus()
             local value = string.gsub(string.gsub(button.parent.entry:getText(), "^%s+", ""), "%s+$", "")
             if button.internal ~= "OK" or (value == "" and not empty) then
                 trace:finish(false, "cancelled")

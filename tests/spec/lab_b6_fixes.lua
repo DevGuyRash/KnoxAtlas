@@ -82,7 +82,7 @@ do
 end
 
 local screenWidth = 1600
-getCore = function() return { getScreenWidth = function() return screenWidth end, getScreenHeight = function() return 900 end } end
+getCore = function() return { getScreenWidth = function() return screenWidth end, getScreenHeight = function() return 900 end, getOptionContextMenuFont = function() return "Medium" end } end
 local made
 local nothing = { __index = function() return function() end end }
 ISModalDialog = {
