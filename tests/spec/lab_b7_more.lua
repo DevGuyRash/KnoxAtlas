@@ -225,16 +225,31 @@ test("a crash at every write of the round leaves each file as it was or as it wi
     eq(whole, 1) eq(empty, 1)
 end)
 
-test("the watch list is not written by the round (its own save path writes and retries it)", function()
+test("the watch list that failed to write is written by the next round, by the one writer, as the list is then", function()
     local Watched = require "KnoxAtlas/Watched"
+    local file = Store.root .. Store.world .. "/watched.txt"
     disk, failing, crashAt, crashed, events = copy(S0), {}, nil, false, 0
     reload(100)
-    Watched.dirty = true
+    Watched.load({})
+    Watched.add("Base.Axe", 100)
+    eq(Game.saveWatched(), true, "A saved")
+    -- B is added while the disk takes nothing: not saved, dirty.
+    failing["/watched."] = true
+    Watched.add("Base.Nails", 100.1)
+    eq(Game.saveWatched(), false) eq(Watched.dirty, true)
+    -- The disk takes writes again; a round (nothing else learned) writes the list as it is now.
+    failing = {}
     hour = 100.7
     periodic()
-    eq(Watched.dirty, true, "left to Game.saveWatched")
-    eq(disk[Store.root .. Store.world .. "/watched.txt"], nil)
-    Watched.dirty = false
+    eq(Watched.dirty, false)
+    -- C added after the round finished is saved by its own call; the file holds all three, nothing older over it.
+    Watched.add("Base.Hammer", 100.8)
+    eq(Game.saveWatched(), true)
+    reload(101)
+    eq(Watched.has("Base.Axe") and Watched.has("Base.Nails") and Watched.has("Base.Hammer"), true, "A, B and C after the reload")
+    eq(Watched.count, 3)
+    Watched.load({})
+    eq(disk[file] ~= nil, true)
 end)
 
 test("a store that is read-only or a file that is blocked is not written to and not asked again every round", function()

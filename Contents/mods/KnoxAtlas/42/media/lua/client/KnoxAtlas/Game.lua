@@ -1155,7 +1155,7 @@ for _, name in ipairs(Rounds.FILES) do OWN[name] = true end
 -- and the memory (a false gap, and the cut held longer). They are not in the ledger (no entry or count is made from a container's baseline for them, so no crash
 -- point leaves one newer or older than the memory in a way that has to be said), and are written the way every file is (Store.saveJob: a copy beside the old one, read back, then the other; none of it where
 -- the store is read-only or the file is blocked, which is left dirty and not asked again every round). The drafts have a routine of their own, and the watch list
--- is written by Game.saveWatched as soon as it changes (and retried there): a second writer of it here could leave the older list on disk with dirty cleared.
+-- is written by Game.saveWatched as soon as it changes, and by the round calling that same function when it is still dirty (one writer, synchronous: no snapshot that can be older than the list).
 local function keptFiles()
     local list = {}
     for _, k in ipairs(Game.KEPT) do
@@ -1357,6 +1357,9 @@ local function saveDerived()
             return false
         elseif phase == "kept" then
             if not kept then
+                -- The watch list has one writer, Game.saveWatched, called here too so that a write that failed is tried again (it is called
+                -- only when the list changes): synchronous, at most 50 rows, and always the list as it is now.
+                if Watched.dirty then Game.saveWatched() end
                 kept = keptFiles()
                 return false
             end
