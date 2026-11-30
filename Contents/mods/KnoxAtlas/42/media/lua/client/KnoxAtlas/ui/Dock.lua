@@ -326,7 +326,8 @@ local function targetView(sel)
         local others = Actions.othersSince(record)
         if others then rows[#rows + 1] = { title = others, color = Theme.accent } end
         local revisit, progress = Actions.revisitText(record)
-        if revisit then rows[#rows + 1] = { title = revisit, color = Theme.dim } end
+        -- The forecast, its score and its bin run long: broken to the list's width as it is now, none of it cut (Rows `wrap`).
+        if revisit then rows[#rows + 1] = { title = revisit, color = Theme.dim, wrap = true } end
         if progress then for _, line in ipairs(Theme.wrap(progress, 360)) do rows[#rows + 1] = { title = line, color = Theme.dim } end end
         local _, list = Actions.contentLines(Memory.itemsOf(record), 1)
         for _, item in ipairs(list) do
@@ -807,6 +808,6 @@ end
 Dock.prerender = Log.guarded("dock:draw", Dock.prerender)
 
 -- The cards' content, for the tests.
-Dock.pickedView, Dock.itemView, Dock.roomsView = pickedView, itemView, roomsView
+Dock.pickedView, Dock.itemView, Dock.roomsView, Dock.targetView = pickedView, itemView, roomsView, targetView
 
 return Dock

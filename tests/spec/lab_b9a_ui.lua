@@ -1,0 +1,378 @@
+-- Fixes for four UI defects of game test batch 9a (42.22.2, 960 by 540; tools/trace.py rows UX-05, RSP-05, DAT-05, PRV-04). Not checked in the game.
+--  1. An edit's preview question ("Avoid this stretch if possible ...", an Ask.confirm) could not be answered from the keyboard: Return,
+--     Space and Escape did nothing. Return now answers yes and Escape no, and neither half of the key reaches the map or the game.
+--  2. The card's revisit row (the forecast, its score against a coin toss and its reliability bin) was cut at the dock's width.
+--  3. A source in a newer schema showed the raw key UI_KnoxAtlas_facet_state_incompatible on its state chip; "incompatible" and
+--     "unapproved" had no text and were not in the filter menu.
+--  4. A source's retention line in its right-click menu was wider than the 960 px screen.
+-- Expected values come from the request, from the game's code (javap of UIManager, UIElement and GameKeyboard; the vanilla Lua of
+-- ISModalDialog and ISContextMenu) or are worked out by hand, never from the code under test. Widths use the game's measured widths for
+-- one string (lab batch 3: "Listed place  -  age not known  -  landmark", 43 characters, 247 px at normal text and 385 px at large text),
+-- every character taken as that over 43: a stand-in for strings that were not measured.
+--   lua5.1 tests/run.lua [path to the game's media folder] lab_b9a_ui
+package.path = "tests/?.lua;" .. package.path
+local T = require "lib"
+local test, eq = T.test, T.eq
+
+local Json = require "KnoxAtlas/Json"
+T.quietLog()
+T.installGame({})
+T.installFonts()
+
+local english
+do
+    local f = assert(io.open("Contents/mods/KnoxAtlas/42/media/lua/shared/Translate/EN/UI.json"))
+    english = assert(Json.decode(f:read("*a")))
+    f:close()
+end
+getText = function(key, ...)
+    local text = english[key]
+    if not text then return key end
+    for i, v in ipairs({ ... }) do text = string.gsub(text, "%%" .. i, (string.gsub(tostring(v), "%%", "%%%%"))) end
+    return text
+end
+
+-- The game's fonts: Small at normal text, Medium at large text (Theme.apply), and Medium for the game's context menu by default
+-- (ISContextMenu:setFontFromOption). Widths a character as measured (above); 12 px high, as the other specs.
+local PX = { [1] = 247 / 43, [2] = 385 / 43, [3] = 385 / 43 }
+getTextManager = function()
+    return { getFontHeight = function() return 12 end, MeasureStringX = function(_, font, x) return #x * (PX[font] or 7) end }
+end
+
+package.preload["ISUI/ISPanelJoypad"] = function() return true end
+package.preload["ISUI/ISButton"] = function() return true end
+package.preload["ISUI/ISPanel"] = function() return true end
+package.preload["ISUI/ISTextEntryBox"] = function() return true end
+ISPanelJoypad = { derive = function(self) return setmetatable({}, { __index = self }) end, setWidth = function(o, w) o.width = w end }
+ISPanel = ISPanelJoypad
+ISContextMenu = {}
+getTexture = function() return {} end
+getCore = function() return { getScreenWidth = function() return 960 end, getScreenHeight = function() return 540 end, getOptionMeasurementFormat = function() return "Metric" end } end
+JoypadState = { players = {} }
+getSpecificPlayer = function() return nil end
+getSandboxOptions = function() return { getOptionByName = function() return nil end } end
+-- The LWJGL key codes the game's Keyboard class holds.
+Keyboard = { KEY_ESCAPE = 1, KEY_RETURN = 28, KEY_SPACE = 57, KEY_NUMPADENTER = 156, KEY_M = 50, KEY_UP = 200, KEY_DOWN = 208 }
+
+T.loadKeepingEnv("KnoxAtlas/Game")
+local Ask = require "KnoxAtlas/ui/Ask"
+local Theme = require "KnoxAtlas/ui/Theme"
+local Query = require "KnoxAtlas/Query"
+local Packs = require "KnoxAtlas/Packs"
+local Log = require "KnoxAtlas/Log"
+local Actions = T.loadKeepingEnv("KnoxAtlas/ui/Actions")
+
+-- 1. The preview question from the keyboard ---------------------------------------------------------------------------------------
+-- The game's UI manager as its bytecode has it: UIManager.onKeyPress(key) and onKeyRelease(key) go through the UI list from the last
+-- element to the first; one that is visible and wants key events is called (UIElement.onConsumeKeyPress: its Lua onKeyPress, then its
+-- Lua isKeyConsumed) and, when that is true, nothing else is asked. GameKeyboard.update fires the game's own OnKeyStartPressed (on the
+-- press) and OnKeyPressed (on the release) only when the UI manager did not consume the key.
+local UI, gameGot = {}, {}
+local function dispatch(key, half)
+    for i = #UI, 1, -1 do
+        local e = UI[i]
+        if e.visible and e.wantKeys then
+            local fn = e[half == "press" and "onKeyPress" or "onKeyRelease"]
+            if fn then fn(e, key) end
+            if e.isKeyConsumed and e:isKeyConsumed(key) then return true end
+        end
+    end
+    gameGot[#gameGot + 1] = half .. ":" .. key
+    return false
+end
+local function press(key) dispatch(key, "press") dispatch(key, "release") end
+
+-- The game's ISModalDialog as its Lua has it (media/lua/client/ISUI/ISModalDialog.lua): initialise makes a YES and a NO button (or an
+-- OK); onClick destroys the dialog (hidden and taken out of the UI manager) and then calls onclick(target, button, param1, param2). It
+-- has no key handling of its own.
+local function element(fields)
+    local e = fields or {}
+    e.visible = true
+    function e:setWantKeyEvents(want) self.wantKeys = want end
+    function e:isVisible() return self.visible end
+    function e:setVisible(v) self.visible = v end
+    function e:addToUIManager() UI[#UI + 1] = self end
+    function e:removeFromUIManager() for i = #UI, 1, -1 do if UI[i] == self then table.remove(UI, i) end end end
+    function e:setAlwaysOnTop() end
+    return e
+end
+ISModalDialog = {
+    CalcSize = function(w, h) return w, h end,
+    new = function(_, x, y, w, h, text, yesno, target, onclick, player)
+        local o = element({ text = text, yesno = yesno, target = target, onclick = onclick, player = player })
+        function o:initialise()
+            if self.yesno then self.yes, self.no = { internal = "YES" }, { internal = "NO" } else self.ok = { internal = "OK" } end
+        end
+        function o:destroy() self:setVisible(false) self:removeFromUIManager() end
+        function o:onClick(button)
+            self:destroy()
+            if self.onclick then button.player = self.player self.onclick(self.target, button) end
+        end
+        return o
+    end,
+}
+
+-- The world map under the question: it wants key events and takes Escape (it closes on it) and the keys it acts on.
+local mapGot
+local function openMap()
+    UI, gameGot, mapGot = {}, {}, {}
+    local map = element({})
+    map:setWantKeyEvents(true)
+    map.onKeyPress = function(_, key) mapGot[#mapGot + 1] = "press:" .. key end
+    map.onKeyRelease = function(_, key) mapGot[#mapGot + 1] = "release:" .. key end
+    map.isKeyConsumed = function(_, key) return key == Keyboard.KEY_ESCAPE or key == Keyboard.KEY_RETURN end
+    map:addToUIManager()
+    return map
+end
+
+local outcomes = {}
+local realFinish
+do
+    -- What each question's trace ended with: done (the answer ran) or cancelled.
+    local trace = Log.begin("probe", {})
+    local Trace = getmetatable(trace).__index
+    realFinish = Trace.finish
+    Trace.finish = function(self, ok, result, fields) outcomes[#outcomes + 1] = result return realFinish(self, ok, result, fields) end
+end
+
+local QUESTION = "Avoid this stretch if possible: the route becomes 1.2 km (it is 1.0 km now). Apply it?"
+
+test("Return answers the preview question yes: the edit is applied once, and neither half of the key reaches the map or the game", function()
+    openMap()
+    outcomes = {}
+    local applied = 0
+    local box = Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    eq(UI[#UI], box, "the question is on top of the map")
+    press(Keyboard.KEY_RETURN)
+    eq(applied, 1, "answered yes")
+    eq(outcomes[#outcomes], "done")
+    eq(box.visible, false, "the question is gone")
+    eq(#mapGot, 0, "the map saw neither the press nor the release")
+    eq(#gameGot, 0, "nor did the game")
+    -- Gone: the next Return is the map's again.
+    press(Keyboard.KEY_RETURN)
+    eq(applied, 1)
+    eq(table.concat(mapGot, ","), "press:28,release:28")
+end)
+
+test("the keypad's Enter answers yes too", function()
+    openMap()
+    local applied = 0
+    Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    press(Keyboard.KEY_NUMPADENTER)
+    eq(applied, 1)
+    eq(#gameGot, 0)
+end)
+
+test("Escape answers no: nothing is applied, the trace says cancelled, and the map is not closed by the same key", function()
+    openMap()
+    outcomes = {}
+    local applied = 0
+    local box = Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    press(Keyboard.KEY_ESCAPE)
+    eq(applied, 0)
+    eq(outcomes[#outcomes], "cancelled")
+    eq(box.visible, false)
+    eq(#mapGot, 0, "the map did not see the Escape that answered the question (it would have closed)")
+    eq(#gameGot, 0, "nor did the game (its pause menu)")
+end)
+
+test("the release of the key that asked the question does not answer it; a whole press then does", function()
+    openMap()
+    local applied = 0
+    local box = Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    -- The Return that chose the edit was pressed before the question was up; only its release comes now.
+    dispatch(Keyboard.KEY_RETURN, "release")
+    eq(applied, 0, "not answered by half a key")
+    eq(box.visible, true)
+    eq(#mapGot, 0, "and that release is not taken for the map's either")
+    press(Keyboard.KEY_RETURN)
+    eq(applied, 1)
+end)
+
+test("other keys are left to the map and the game while the question is up", function()
+    openMap()
+    local box = Ask.confirm("route.preview", QUESTION, function() end)
+    press(Keyboard.KEY_M)
+    eq(box.visible, true)
+    eq(table.concat(mapGot, ","), "press:50,release:50")
+    eq(table.concat(gameGot, ","), "press:50,release:50")
+end)
+
+test("a mouse answer still works as the game's dialog does, and a key after it is not taken for the question", function()
+    openMap()
+    local applied = 0
+    local box = Ask.confirm("route.preview", QUESTION, function() applied = applied + 1 end)
+    dispatch(Keyboard.KEY_RETURN, "press")
+    box:onClick(box.no)
+    dispatch(Keyboard.KEY_RETURN, "release")
+    eq(applied, 0, "the click said no; the Return released after it is the map's")
+end)
+
+-- 2. The revisit row on the card --------------------------------------------------------------------------------------------------
+-- The values the batch 9a operator reported: new contents on 99 in 100 revisits like this, and of forecasts of 80 to 100 in 100, 120 of
+-- 121 came true. The rest (121 comparable revisits, a score of 0.05 against a coin toss of 0.25) are of that size.
+local Revisit = require "KnoxAtlas/Revisit"
+local Restock = require "KnoxAtlas/Restock"
+local Memory = require "KnoxAtlas/Memory"
+local Dock = require "KnoxAtlas/ui/Dock"
+local Rows = require "KnoxAtlas/ui/Rows"
+
+-- The room a title has at the dock's narrowest, 346 px, beside nothing: 326 px, and 322 with large text (docs/developing.md, Wording).
+local DOCK, ROOM = 346, { normal = 326, large = 322 }
+
+local function revisitRows(large)
+    Theme.apply(large, false)
+    local saved = { advice = Revisit.advice, reliability = Revisit.reliability, restock = Actions.restockText, gt = getGameTime }
+    Revisit.advice = function() return { text = "revisit_likely", n = 121, p = 99, raw = 0.99 } end
+    Revisit.reliability = function() return { n = 121, brier = 0.05, base = 0.25, bins = { { from = 0.8, to = 1, n = 121, found = 120 / 121 } } } end
+    Actions.restockText = function() return nil end
+    getGameTime = function() return { getWorldAgeHours = function() return 100 end } end
+    local record = { x = 10, y = 10, z = 0, at = 70, count = 0, looted = true, items = {}, key = "10,10,0:crate:0" }
+    local view = Dock.targetView({ target = { kind = "container", ref = record, x = 10, y = 10, name = "Crate" } })
+    Revisit.advice, Revisit.reliability, Actions.restockText, getGameTime = saved.advice, saved.reliability, saved.restock, saved.gt
+    for _, row in ipairs(view.rows) do
+        if string.find(row.title or "", "new contents on", 1, true) then return row end
+    end
+    error("no revisit row on the card")
+end
+
+-- The row as drawn in a list DOCK px wide: every piece of text it draws.
+local function drawn(row)
+    local list = setmetatable({ width = DOCK, index = 0 }, { __index = function(_, k)
+        if k == "drawText" then return function(self, text) self.out[#self.out + 1] = text end end
+        return function() end
+    end })
+    list.out = {}
+    row.height = Rows.layout(row, DOCK)
+    Rows.drawRow(list, 1, row, 0)
+    return list.out
+end
+
+local SAID = "Likely worth revisiting, from 121 comparable revisits; contents not checked  -  new contents on 99 in 100 revisits like this  -  "
+    .. "forecasts so far: 121, score 0.05 (a coin toss: 0.25; lower is better)  -  of forecasts of 80 to 100 in 100, 120 of 121 came true"
+
+for _, size in ipairs({ "normal", "large" }) do
+    test("the revisit row is broken into lines at the dock's narrowest width at " .. size .. " text, the percentage, score and bin whole", function()
+        local row = revisitRows(size == "large")
+        eq(row.title, SAID, "the card says what the operator saw")
+        assert(Theme.width(SAID) > ROOM[size], "the sentence is wider than one line, so one line would cut it")
+        local lines = drawn(row)
+        assert(#lines >= 2, "on several lines")
+        for _, line in ipairs(lines) do
+            assert(Theme.width(line) <= ROOM[size], "a line wider than the room: " .. line)
+            assert(not string.find(line, "...", 1, true), "a line cut: " .. line)
+        end
+        local all = table.concat(lines, " ")
+        eq((string.gsub(all, "%s+", " ")), (string.gsub(SAID, "%s+", " ")), "every word drawn, in order")
+        for _, part in ipairs({ "99 in 100", "score 0.05 (a coin toss: 0.25; lower is better)", "80 to 100 in 100, 120 of 121 came true" }) do
+            assert(string.find(all, part, 1, true), "shown: " .. part)
+        end
+        assert(row.height >= #lines * Theme.smallH, "the row is as tall as its lines")
+    end)
+end
+Theme.apply(false, false)
+
+-- 3. Every state a chip or the filter menu can show has its words --------------------------------------------------------------
+local function facetText(v) return english["UI_KnoxAtlas_facet_state_" .. v] end
+
+test("every state the query language lists (the chip's and the menu's list) has its words in the English file", function()
+    local order = Query.FIELDS.state.order
+    assert(#order > 0)
+    for _, v in ipairs(order) do assert(facetText(v), "no text for state " .. v .. " (UI_KnoxAtlas_facet_state_" .. v .. ")") end
+end)
+
+test("every state Packs can give a source is in that list: ok, stale, older, quarantined, absent, error, incompatible, unapproved, and off", function()
+    -- Each case made by hand to give one state (Packs.decide's and Packs.refuse's rules as the request and their comments state them).
+    local fits = function() return nil end
+    local wrongBuild = function() return "build" end
+    local function m(version, fields)
+        local o = { version = version, schema = 1, access = "personal use" }
+        for k, v in pairs(fields or {}) do o[k] = v end
+        return o
+    end
+    local got = {}
+    local function add(state) got[#got + 1] = state end
+    add(select(2, Packs.decide({ cols = {}, manifest = m(2) }, nil, fits)))                                   -- a good pack: ok
+    add(select(2, Packs.decide({ cols = {}, manifest = m(2) }, { manifest = m(3) }, fits)))                   -- older than its kept copy
+    add(select(2, Packs.decide({ problem = "bad row", line = 4 }, { manifest = m(2) }, fits)))                -- broken, a copy kept: stale
+    add(select(2, Packs.decide({ problem = "bad row", line = 4 }, nil, fits)))                                -- broken, no copy: error
+    add(select(2, Packs.decide(nil, { manifest = m(2) }, fits)))                                              -- gone: absent
+    add(select(2, Packs.decide({ cols = {}, manifest = m(2) }, nil, wrongBuild)))                             -- for another build
+    add((Packs.refuse(m(2, { schema = Packs.SCHEMA + 1 }), nil)))                                              -- a newer schema
+    add((Packs.refuse(m(2, { access = false }), nil)))                                                        -- use not stated
+    add("off")                                                                                                -- turned off (Search)
+    eq(table.concat(got, ","), "ok,older,stale,error,absent,quarantined,incompatible,unapproved,off")
+    local listed = {}
+    for _, v in ipairs(Query.FIELDS.state.order) do listed[v] = true end
+    for _, state in ipairs(got) do
+        assert(listed[state], state .. " is not in the state list")
+        assert(facetText(state), state .. " has no text")
+    end
+    eq(facetText("incompatible"), "Source: newer form")
+    eq(facetText("unapproved"), "Source: use not allowed")
+end)
+
+test("the filter menu offers incompatible and unapproved with their words, and no state's label is a raw key", function()
+    local FilterMenu = require "KnoxAtlas/ui/FilterMenu"
+    local rows = FilterMenu.add(Query.parse("x"), { facets = { state = { incompatible = 1, unapproved = 2 } }, none = {} }, function() end)
+    local state
+    for _, r in ipairs(rows) do if r.id == "state" then state = r end end
+    assert(state, "a state facet")
+    local labels = {}
+    for _, child in ipairs(state.children()) do
+        assert(not string.find(child.label, "UI_KnoxAtlas_", 1, true), "a raw key: " .. child.label)
+        labels[child.id] = child.label
+    end
+    eq(labels.stateincompatible, "Source: newer form  1")
+    eq(labels.stateunapproved, "Source: use not allowed  2")
+    eq(labels.stateerror, "Source: not readable", "the others stay")
+    -- Typed, the same words are taken.
+    assert(Query.parse("state:incompatible"), "state:incompatible is a query")
+    assert(Query.parse("state:unapproved"), "state:unapproved is a query")
+end)
+
+-- 4. A source's menu fits a 960 px screen --------------------------------------------------------------------------------------
+-- The width the game gives a context menu (ISContextMenu:calcWidth): the widest label, plus the icon column (itemHgt - 12 = the font's
+-- height, plus 2 * 2 + 2), 24, the width of ">" and 4. The menu's font is Medium (setFontFromOption's default).
+local function menuWidth(label)
+    local tm = getTextManager()
+    local fontHgt = tm:getFontHeight(UIFont.Medium)
+    return (fontHgt + 2 * 2 + 2) + tm:MeasureStringX(UIFont.Medium, label) + 24 + tm:MeasureStringX(UIFont.Medium, ">") + 4
+end
+
+local function source()
+    Packs.providers.atlas = { id = "atlas", state = "ok", cols = { n = 12345 }, manifest = { version = 7, schema = 1, retention = 30, access = "personal use in single player and on private servers",
+        attribution = "The Knox County Survey volunteers and contributors to the public map project", license = "CC BY-SA 4.0", lineage = "Hand-surveyed in 42.13 and checked against the game's own map",
+        unsupported = {}, name = "Atlas" } }
+    Packs.ledger.atlas = { mod = "KnoxAtlasSnapshotPackOfKentucky", workshop = "3412345678", since = 1700000000 - 12 * 86400, read = 1700000000 - 3 * 86400,
+        access = "personal use in single player and on private servers" }
+    getTimestamp = function() return 1700000000 end
+end
+
+for _, size in ipairs({ "normal", "large" }) do
+    test("every entry of a source's menu fits a 960 px screen at " .. size .. " text, and the retention line says all it said", function()
+        Theme.apply(size == "large", false)
+        source()
+        local before = getText("UI_KnoxAtlas_source_keepStated", getText("UI_KnoxAtlas_daysCount", "30"))
+        eq(before, "Kept: a copy for 30 days after its pack was last read, as the provider allows; Forget what is kept lets it go at once")
+        assert(menuWidth(before) > 960, "the line as one entry is wider than the screen (" .. menuWidth(before) .. " px)")
+        local rows = Actions.sourceMenu("atlas")
+        local widest = 0
+        local kept = {}
+        for _, r in ipairs(rows) do
+            local label = type(r.label) == "function" and r.label() or r.label
+            widest = math.max(widest, menuWidth(label))
+            assert(menuWidth(label) <= 960, "wider than the screen: " .. label .. " (" .. menuWidth(label) .. " px)")
+            if r.info then kept[#kept + 1] = label end
+        end
+        assert(widest > 0)
+        local said = " " .. table.concat(kept, " ") .. " "
+        assert(string.find(said, " " .. before .. " ", 1, true), "the retention sentence is all there, in order")
+        assert(string.find(said, "From the mod KnoxAtlasSnapshotPackOfKentucky (Workshop item 3412345678); first seen 12 days ago, pack last read 3 days ago", 1, true))
+        assert(string.find(said, "By: The Knox County Survey volunteers", 1, true) or string.find(said, "The Knox County Survey volunteers and contributors to the public map project", 1, true))
+        Theme.apply(false, false)
+    end)
+end
+
+T.finish()

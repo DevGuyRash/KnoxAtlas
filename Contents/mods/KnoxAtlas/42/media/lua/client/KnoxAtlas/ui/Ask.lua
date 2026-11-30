@@ -129,8 +129,34 @@ function Ask.wrap(text, width, font)
     return table.concat(lines, "\n")
 end
 
+-- The keyboard for a question (UX-05): Return or the keypad's Enter answers as `yes` would be clicked, Escape as `no`.
+-- The game's ISModalDialog has no keys of its own (its Lua). The UI manager offers a key to every visible element that
+-- wants key events, the top one first; one whose isKeyConsumed says yes keeps it from those under it (the map) and from
+-- the game's OnKeyPressed (javap: UIManager.onKeyPress and onKeyRelease, UIElement.onConsumeKeyPress, GameKeyboard.update).
+-- A key answers on its release and only if it was pressed while the question was up, so the key that asked the question
+-- does not answer it too; both halves of the key are kept from the map and the game. Other keys are left to them.
+function Ask.keys(box, yes, no)
+    local down = {}
+    local function button(key)
+        if key == Keyboard.KEY_RETURN or key == Keyboard.KEY_NUMPADENTER then return yes end
+        if key == Keyboard.KEY_ESCAPE then return no end
+        return nil
+    end
+    box:setWantKeyEvents(true)
+    box.isKeyConsumed = function(_, key) return button(key) ~= nil end
+    box.onKeyPress = function(_, key) if button(key) then down[key] = true end end
+    box.onKeyRelease = function(self, key)
+        local b = button(key)
+        if not (b and down[key]) then return end
+        down[key] = nil
+        if not self:isVisible() then return end
+        Log.info("ask", { answered = b.internal, by = key == Keyboard.KEY_ESCAPE and "escape" or "return" })
+        self:onClick(b)
+    end
+end
+
 -- A yes or no question, for what cannot be undone. The text is wrapped to fit the screen
--- (Ask.wrap); what is logged is the text as it was given.
+-- (Ask.wrap); what is logged is the text as it was given. Return answers yes and Escape no (Ask.keys).
 function Ask.confirm(intent, text, fn)
     local trace = Log.begin(intent, { asked = text })
     Log.current = trace.parent
@@ -146,6 +172,7 @@ function Ask.confirm(intent, text, fn)
         trace:finish(ok, ok and "done" or "failed")
     end, 0)
     box:initialise()
+    Ask.keys(box, box.yes, box.no)
     box:addToUIManager()
     box:setAlwaysOnTop(true)
     if JoypadState.players[1] then setJoypadFocus(0, box) end
