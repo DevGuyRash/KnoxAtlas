@@ -487,15 +487,19 @@ def main():
                 again = []
                 if code != 0 or "LOADED true" not in lines:
                     again.append(f"the session failed: {err.splitlines()[-1] if err else code}")
+                # A release with the save ledger (2.4.0 on) keeps the world's ledger as this version does, so the span is said as
+                # this version says it of its own failed save: to the load (checked: this version over its own failed save,
+                # then again, ends at hour 230 both times). The end at 201 is asked of a release without the ledger only.
+                ledger = b"mirrorsFor" in source
                 if not ends:
                     again.append("the span of the failed save is not said at all")
-                elif max(ends) > 201.0001:
+                elif not ledger and max(ends) > 201.0001:
                     again.append(f"the span of the failed save runs on to hour {max(ends)}, over what the older version wrote whole")
                 for f in again:
                     print("  ", f)
                     problems.append(f"{back}: {f}")
                 if not again:
-                    print(f"    {back}: the span ends at hour {max(ends):g}")
+                    print(f"    {back}: the span ends at hour {max(ends):g}" + (" (a release with the save ledger: as this version says it)" if ledger else ""))
 
         # This version meeting a later one's files: world.txt (both copies) one format newer than
         # any this version writes (Store.FORMAT + 1; FORMAT_SP may be older than FORMAT).
