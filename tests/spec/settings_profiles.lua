@@ -712,6 +712,17 @@ test("what a profile holds names at most five settings this version does not kno
     eq(#inner, 6) eq(inner[6].label, "and 35 more settings this version does not know")
 end)
 
+test("every change to the profiles or to what was last applied moves the version the search re-runs on (lab batch 13)", function()
+    fresh()
+    local function moved(fn) local v = Options.profilesVersion fn() return Options.profilesVersion > v end
+    local p
+    eq(moved(function() p = assert(Options.saveProfile("V")) end), true, "saved")
+    eq(moved(function() assert(Options.applyProfile(p, "session")) end), true, "applied")
+    eq(moved(function() assert(Options.undoProfile()) end), true, "undone")
+    eq(moved(function() assert(Options.renameProfile(p, "W")) end), true, "renamed")
+    eq(moved(function() assert(Options.deleteProfile(p)) end), true, "deleted")
+end)
+
 -- Export and import -------------------------------------------------------------------------------------------------------------
 
 test("the export holds the profiles and nothing else", function()

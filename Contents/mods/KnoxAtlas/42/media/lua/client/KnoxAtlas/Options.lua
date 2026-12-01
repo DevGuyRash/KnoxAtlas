@@ -9,7 +9,9 @@
 --
 -- A profile is a named set of values, kept in a file every world shares, made from the values in
 -- force and applied to one layer after the player has seen what it would change.
-local Options = { world = {}, worldLoaded = false, session = {}, profiles = {}, profileRows = {}, profilesLoaded = false, lastApplied = nil }
+local Options = { world = {}, worldLoaded = false, session = {}, profiles = {}, profileRows = {}, profilesLoaded = false, lastApplied = nil,
+    -- Moves on with every change to the profiles or to what was last applied, so what shows them is made again.
+    profilesVersion = 0 }
 
 local function revealAllowed()
     -- Revealing the whole map is the server's to allow. In multiplayer only where the
@@ -216,6 +218,7 @@ function Options.resetAll()
     end
     Options.session = {}
     Options.lastApplied = nil
+    Options.profilesVersion = Options.profilesVersion + 1
     for _, s in ipairs(Options.schema) do
         local option = handle and handle:getOption(s.id)
         if option then option:setValue(s.default) end
@@ -245,6 +248,7 @@ function Options.loadWorld(world)
     if world == nil or world ~= Options.sessionWorld then Options.session, Options.lastApplied = {}, nil
     elseif Options.lastApplied and Options.lastApplied.scope == "world" then Options.lastApplied = nil end
     Options.sessionWorld = world
+    Options.profilesVersion = Options.profilesVersion + 1
     Options.rereadWorld()
     Options.worldLoaded = true
     for _, s in ipairs(Options.schema) do Options.changed(s.id) end
@@ -321,6 +325,7 @@ function Options.loadProfiles()
         end
     end
     Options.profilesLoaded = true
+    Options.profilesVersion = Options.profilesVersion + 1
     require("KnoxAtlas/Log").info("options", { what = "profiles read", profiles = #Options.profiles, kept = #Options.profileRows, damaged = damaged or false,
         file = rows ~= nil, newer = Options.profilesNewer })
 end
@@ -343,6 +348,7 @@ local function saveProfiles()
     local rows = { { t = "format", format = Options.PROFILES_FORMAT } }
     for _, p in ipairs(Options.profiles) do rows[#rows + 1] = profileRow(p) end
     for _, row in ipairs(Options.profileRows) do rows[#rows + 1] = row end
+    Options.profilesVersion = Options.profilesVersion + 1
     if Store.save(Options.PROFILES, rows) then return true end
     -- Read back, a profile keeps the number it had (so the undo still finds it), matched by name: those in memory, and the
     -- one last applied if it is no longer among them (a deletion that may not have reached the file).
@@ -550,6 +556,7 @@ function Options.applyProfile(profile, scope, shown)
     if ok or #landed > 0 then
         Options.applied = (Options.applied or 0) + 1
         Options.lastApplied = { name = profile.name, uid = profile.uid, scope = scope, before = landed, serial = Options.applied }
+        Options.profilesVersion = Options.profilesVersion + 1
     end
     if not ok then return nil, why end
     return plan
@@ -597,6 +604,7 @@ function Options.undoProfile(shown)
         restored = described(plan.restore, "from", "to"), kept = #plan.kept })
     if not ok then return nil, why end
     Options.lastApplied = nil
+    Options.profilesVersion = Options.profilesVersion + 1
     return plan
 end
 
