@@ -940,6 +940,7 @@ end
 
 -- Settings profiles ---------------------------------------------------------
 
+local UNKNOWN_NAMED = 5
 local function settingName(id) return Options.byId[id] and getText("UI_KnoxAtlas_opt_" .. id) or id end
 local function names(list, field)
     local out = {}
@@ -968,8 +969,19 @@ function Actions.profileText(profile, scope, plan)
     if #byWorld > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileHeldWorld", heldText(byWorld)) end
     if #bySession > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileHeldSession", heldText(bySession)) end
     if #plan.flagged > 0 then
+        -- Every setting of this version is named. Names it does not know come from a file and are not bounded, so the
+        -- first few are named (each cut short) and the rest counted, and the question stays within the screen.
+        local known, unknown = {}, {}
+        for _, f in ipairs(plan.flagged) do if f.why == "unknown" then unknown[#unknown + 1] = f else known[#known + 1] = f end end
+        local parts = {}
+        for _, f in ipairs(known) do parts[#parts + 1] = t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) end
+        for i, f in ipairs(unknown) do
+            if i > UNKNOWN_NAMED then parts[#parts + 1] = t("profileUnknownMore", tostring(#unknown - UNKNOWN_NAMED)) break end
+            local id = #f.id > 24 and (string.sub(f.id, 1, 23) .. "~") or f.id
+            parts[#parts + 1] = t("profileFlag_unknown", id)
+        end
         lines[#lines + 1] = ""
-        lines[#lines + 1] = t("profileFlagged", names(plan.flagged, function(f) return t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) end))
+        lines[#lines + 1] = t("profileFlagged", table.concat(parts, ", "))
     end
     if #plan.absent > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileAbsent", names(plan.absent)) end
     return table.concat(lines, "\n")
@@ -1054,8 +1066,9 @@ function Actions.profileMenu(profile)
         run = function()
             local plan = Options.undoPlan()
             if not plan then Ask.tell("profile.undo", refusedText("nothing to undo")) return false end
+            local shown = Options.undoKey(plan)
             Ask.confirm("profile.undo", Actions.undoText(plan), function()
-                local done, why = Options.undoProfile()
+                local done, why = Options.undoProfile(shown)
                 if not done then Ask.tell("profile.undo", refusedText(why)) return false end
                 Select.refresh()
                 return true

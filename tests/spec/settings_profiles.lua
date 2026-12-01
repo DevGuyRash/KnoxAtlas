@@ -509,6 +509,44 @@ test("two exports in the same second go to two files", function()
     assert(files["KnoxAtlas/profiles-1700000000.txt"]) assert(files["KnoxAtlas/profiles-1700000000-2.txt"])
 end)
 
+test("a refused rename or deletion in a newer file changes nothing in memory either", function()
+    fresh()
+    files[PROFILES] = '{"t":"format","format":2}\n{"t":"profile","name":"Future","values":{"arrive":20}}\n#end'
+    Options.loadProfiles()
+    local p = Options.profiles[1]
+    eq(select(2, Options.renameProfile(p, "Renamed")), "newer") eq(p.name, "Future")
+    eq(select(2, Options.deleteProfile(p)), "newer") eq(#Options.profiles, 1)
+end)
+
+test("a page value changed under a world's own value while the question is open is caught", function()
+    fresh()
+    Options.set("pins", 60) Options.set("pins", 30, "world")
+    local profile = { name = "H", values = { pins = 90 } }
+    local shown = Options.planKey(Options.profilePlan(profile, "page"))
+    page.pins:setValue(120) -- changed on the Mod Options page meanwhile
+    eq(select(2, Options.applyProfile(profile, "page", shown)), "changed")
+    eq(page.pins:getValue(), 120)
+end)
+
+test("an undo question answered after another profile was applied undoes nothing", function()
+    fresh()
+    assert(Options.applyProfile({ name = "A", values = { arrive = 30 } }, "page"))
+    local shown = Options.undoKey(Options.undoPlan())
+    assert(Options.applyProfile({ name = "B", values = { pins = 90 } }, "page"))
+    eq(select(2, Options.undoProfile(shown)), "changed")
+    eq(Options.get("arrive"), 30) eq(Options.get("pins"), 90)
+end)
+
+test("a profile naming hundreds of settings this version does not know asks a question of bounded length", function()
+    fresh()
+    local values = { arrive = 30 }
+    for i = 1, 150 do values[string.rep("x", 60) .. i] = 1 end
+    local profile = { name = "Hostile", values = values }
+    local text = Actions.profileText(profile, "page", Options.profilePlan(profile, "page"))
+    assert(#text < 2500, "length " .. #text)
+    assert(text:find("and 145 more settings this version does not know", 1, true))
+end)
+
 -- Export and import -------------------------------------------------------------------------------------------------------------
 
 test("the export holds the profiles and nothing else", function()

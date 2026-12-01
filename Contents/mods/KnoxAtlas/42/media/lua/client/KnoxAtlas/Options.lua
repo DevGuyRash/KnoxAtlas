@@ -355,6 +355,7 @@ function Options.saveProfile(name, replace)
 end
 
 function Options.renameProfile(profile, name)
+    if Options.profilesNewer then return refuse("profile not renamed", "newer", { name = profile.name }) end
     if not held(profile) then return refuse("profile not renamed", "not there", { name = profile.name }) end
     local clean, why = Options.profileName(name)
     if not clean then return refuse("profile not renamed", why) end
@@ -369,6 +370,7 @@ function Options.renameProfile(profile, name)
 end
 
 function Options.deleteProfile(profile)
+    if Options.profilesNewer then return refuse("profile not deleted", "newer", { name = profile.name }) end
     local i = held(profile)
     if not i then return refuse("profile not deleted", "not there", { name = profile.name }) end
     table.remove(Options.profiles, i)
@@ -436,8 +438,8 @@ end
 function Options.planKey(plan)
     local parts = {}
     for _, e in ipairs(plan.apply) do parts[#parts + 1] = e.id .. "=" .. tostring(e.value) end
-    for _, c in ipairs(plan.changes) do parts[#parts + 1] = "c:" .. c.id .. ":" .. tostring(c.from) end
-    for _, h in ipairs(plan.held) do parts[#parts + 1] = "h:" .. h.id .. ":" .. h.by end
+    for _, c in ipairs(plan.changes) do parts[#parts + 1] = "c:" .. c.id .. ":" .. tostring(c.from) .. ">" .. tostring(c.to) end
+    for _, h in ipairs(plan.held) do parts[#parts + 1] = "h:" .. h.id .. ":" .. h.by .. ":" .. tostring(h.from) .. ">" .. tostring(h.to) end
     for _, f in ipairs(plan.flagged) do parts[#parts + 1] = "f:" .. f.id .. ":" .. f.why end
     return table.concat(parts, ",")
 end
@@ -494,7 +496,8 @@ function Options.applyProfile(profile, scope, shown)
     require("KnoxAtlas/Log").info("options", { what = "profile applied", name = profile.name, scope = scope, ok = ok, why = why,
         changed = described(plan.changes, "from", "to"), held = described(plan.held, "from", "to"), flagged = #plan.flagged, absent = #plan.absent })
     if not ok then return nil, why end
-    Options.lastApplied = { name = profile.name, scope = scope, before = before }
+    Options.applied = (Options.applied or 0) + 1
+    Options.lastApplied = { name = profile.name, scope = scope, before = before, serial = Options.applied }
     return plan
 end
 
@@ -504,7 +507,7 @@ end
 function Options.undoPlan()
     local last = Options.lastApplied
     if not last then return nil end
-    local plan = { name = last.name, scope = last.scope, restore = {}, kept = {} }
+    local plan = { name = last.name, scope = last.scope, serial = last.serial, restore = {}, kept = {} }
     for _, b in ipairs(last.before) do
         if layerValue(last.scope, b.id) == b.applied then plan.restore[#plan.restore + 1] = { id = b.id, value = b.value, from = b.applied, to = b.value }
         else plan.kept[#plan.kept + 1] = { id = b.id } end
@@ -512,11 +515,22 @@ function Options.undoPlan()
     return plan
 end
 
+-- An undo plan in one line, to tell whether what would be undone is still what the player was shown.
+function Options.undoKey(plan)
+    local parts = { plan.name, plan.scope, tostring(plan.serial) }
+    for _, r in ipairs(plan.restore) do parts[#parts + 1] = r.id .. ":" .. tostring(r.from) .. ">" .. tostring(r.to) end
+    for _, k in ipairs(plan.kept) do parts[#parts + 1] = "k:" .. k.id end
+    return table.concat(parts, ",")
+end
+
 -- Puts back what the last profile applied had written over, in the layer it went to, except what was
--- changed again since. A world loaded since forgets it (loadWorld).
-function Options.undoProfile()
+-- changed again since. `shown`, the undoKey of the plan the player was shown, refuses ("changed") when
+-- what would be undone now is not that (another profile applied since, a setting changed again). A world
+-- loaded since forgets it (loadWorld).
+function Options.undoProfile(shown)
     local plan = Options.undoPlan()
     if not plan then return refuse("profile not undone", "nothing to undo") end
+    if shown and Options.undoKey(plan) ~= shown then return refuse("profile not undone", "changed", { name = plan.name }) end
     local ok, why = writeLayer(plan.scope, plan.restore)
     require("KnoxAtlas/Log").info("options", { what = "profile undone", name = plan.name, scope = plan.scope, ok = ok, why = why,
         restored = described(plan.restore, "from", "to"), kept = #plan.kept })

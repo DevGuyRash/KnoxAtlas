@@ -33,18 +33,21 @@ say("saved: %s %s; the file has %d lines, ends with the marker %s, holds Lab A %
 Options.set("arrive", 15) Options.unsetWorld("voice") Options.unsetSession("pins")
 say("cleared: arrive %s, voice %s, pins %s", state("arrive"), state("voice"), state("pins"))
 local plan = Options.applyProfile(p, "session")
-say("session: %d written, %d changed; arrive %s, voice %s, pins %s (want 30, false, 30 all @session)", #plan.apply, #plan.changes, state("arrive"), state("voice"), state("pins"))
+say("session (only what differs is written): %d written, %d changed; arrive %s, voice %s, pins %s (want 30, false, 30 all @session)", #plan.apply, #plan.changes, state("arrive"), state("voice"), state("pins"))
 Options.loadWorld()
 say("world loaded again: arrive %s, pins %s, undo kept %s (want 15, 60, false)", state("arrive"), state("pins"), tostring(Options.lastApplied ~= nil))
 plan = Options.applyProfile(p, "world")
-say("world: %d changed, %d flagged (the settings the same in every world); arrive %s, voice %s", #plan.changes, #plan.flagged, state("arrive"), state("voice"))
+local own = 0
+for _ in pairs(Options.world) do own = own + 1 end
+say("world: %d written, %d changed, %d flagged (the settings the same in every world); this world's own values %d; arrive %s, voice %s, results %s (want 3, 3, 5, 3, 30@world, false@world, 60@page)",
+    #plan.apply, #plan.changes, #plan.flagged, own, state("arrive"), state("voice"), state("results"))
 Options.undoProfile()
 say("world undone: arrive %s, voice %s", state("arrive"), state("voice"))
-Options.set("labels", false, "world")
+Options.set("labels", false) Options.set("labels", false, "world")
 plan = Options.applyProfile(p, "page")
 say("page: %d changed, %d held by this world; arrive %s, labels %s (want 30@page, false@world)", #plan.changes, #plan.held, state("arrive"), state("labels"))
 Options.undoProfile()
-Options.unsetWorld("labels")
+Options.unsetWorld("labels") Options.set("labels", true)
 say("page undone: arrive %s", state("arrive"))
 
 -- Exported and read back as an import.
