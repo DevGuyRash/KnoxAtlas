@@ -189,17 +189,18 @@ The same run against an earlier commit (`python3 tools/bench.py ec90ae9 b566865`
 
 What a call costs in Kahlua (lab batch 11, 42.22.2, single player, drawn by the CPU on two cores, from the REPL, 20,000 calls each): `MeasureStringX` 0.55 us, a vanilla `drawRect` through its Lua wrapper 1.5 us against 0.45 us for the Java call it makes, `worldToUIX` 0.75 us, `Options.get` 2.45 us, `require` of a loaded module 3.4 us, an empty Lua call 0.15 us, a table of four fields 0.45 us. Drawn inside a frame, a draw call costs more than that (about 3 to 4 us each for a saved place's pin, below).
 
-Lab batch 11, the same world and view before and after the frame changes (500 saved places, 46 of them on show at zoom 15.5, a route of three stops followed, the search panel showing 57 results; the machine's load average was 17 before and 40 to 50 after, so the figures are a guide):
+Lab batch 11: the frame changes against 2.4.0's code in one running game, the old module loaded from git into it (`loadstring` of `git show 19ea523:...`) and put in the new one's place for every other window of 20 s (15 s for the strip), the same view throughout: 500 saved places, 46 of them on show at zoom 15.5, a route of three stops followed, the search panel showing 57 results. The machine was shared and its load moved the frame rate between 9 and 21 a second, which moves every figure, so windows are paired with the one next to them at the same frame rate:
 
-| Hook, map open | Before (ms a frame) | After |
-|---|---|---|
-| map:draw | 2.83 | 1.90 |
-| map:dock | 0.45 | 0.05 |
-| rows:draw | 0.42 | 0.30 |
-| search:draw | 0.13 | 0.21 |
-| hud:draw (map closed, walking) | 0.31 | 0.24 |
+| Hook | Frames a second | 2.4.0 (ms a frame) | Now |
+|---|---|---|---|
+| map:draw | 13.5 | 4.31 | 1.94 |
+| map:draw | 20.6 | 2.83 | 1.97 |
+| map:draw | 20.6 | 2.82 | 1.97 (20.3) |
+| map:draw | 9 | 6.93 | 4.52 |
+| hud:draw (map closed) | 5 | 0.62 | 0.55 |
+| hud:draw (map closed) | 7 to 10 | 0.32 | 0.28 |
 
-The saved places cost 2.7 ms a frame before, when all 500 were visited each frame (the map with the list emptied: 0.60), and 1.4 to 1.6 ms after (emptied: 0.42 to 0.48). What is left is drawing the 46 on show, their labels 0.25 ms of it: the engine's own drawing.
+Measured once each, before and after, in two sessions (not paired, the load average 17 and then 40 to 50): map:dock 0.45 and 0.05 ms a frame, rows:draw 0.42 and 0.30. In the same session the map with the saved places emptied cost 0.4 to 0.7 ms a frame and with them 1.9 to 2.7 ms: what is left is drawing the 46 on show, their labels about 0.25 ms of it, the engine's own drawing.
 
 ### Memory budget (DAT-08)
 
