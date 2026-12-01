@@ -387,7 +387,7 @@ do
         index.requestServerItemsForContainer(c)
         now = 26000 Watch.tick(p)
         now = 27199 Watch.tick(p) eq(Memory.find("83,80,0:freezer:0", 83, 80), nil, "inside the settle wait")
-        now = 27200 Watch.tick(p) eq(Memory.find("83,80,0:freezer:0", 83, 80).count, 0, "26 s after asking: taken as empty")
+        now = 27200 Watch.tick(p) eq(Memory.find("83,80,0:freezer:0", 83, 80).count, 0, "26 s after asking: an ordinary look")
         eq(Watch.askedAt(c), nil, "the request is let go")
         restore() client = false
     end)
@@ -403,24 +403,57 @@ do
         now = 2200 Watch.tick(p) eq(Memory.find("82,80,0:crate:0", 82, 80).count, 0, "1,200 ms: recorded empty")
         restore() client = false
     end)
-    test("the requests kept are bounded: old ones go, and past the limit a request is not held back", function()
+    test("the requests held are bounded: expired ones go, and at the limit the oldest goes so the newest is held", function()
+        -- The review of lab batch 10's fix: refusing the newest at the limit (a car park's parts) brought the defect back.
         Memory.reset() Watch.reset()
-        now = 1000
+        local function bag() return { getType = function() return "crate" end, getItems = function() return java({}) end } end
         local cs = {}
-        for i = 1, 64 do cs[i] = { getType = function() return "crate" end, getItems = function() return java({}) end } Watch.noteAsked(cs[i]) end
-        Watch.noteAsked(cs[1]) eq(Watch.askedCount, 64, "asking again for one does not count it twice")
+        for i = 1, 64 do now = 1000 + i cs[i] = bag() Watch.noteAsked(cs[i]) end
         eq(Watch.askedCount, 64)
-        local extra = { getType = function() return "crate" end, getItems = function() return java({}) end }
-        Watch.noteAsked(extra)
-        eq(Watch.askedAt(extra), nil, "the 65th within the keep time is not held back") eq(Watch.askedCount, 64)
-        now = 1500 Watch.noteAsked(cs[2]) eq(Watch.askedAt(cs[2]), 1500, "one already kept is asked for again at the limit: its time moves on")
-        now = 1000 + 60001
-        eq(Watch.askedAt(cs[1]), nil, "past 60,000 ms a request is let go") eq(Watch.askedCount, 63)
-        Watch.noteAsked(extra)
-        eq(Watch.askedAt(extra), now, "room for one more") eq(Watch.askedCount, 64)
-        local another = { getType = function() return "crate" end, getItems = function() return java({}) end }
-        Watch.noteAsked(another)
-        eq(Watch.askedAt(another), now, "at the limit the old ones are pruned to make room") eq(Watch.askedCount, 3, "kept: the one asked again at 1,500 ms, extra and another")
+        now = 1100 Watch.noteAsked(cs[2]) eq(Watch.askedCount, 64, "asking again for one does not count it twice") eq(Watch.askedAt(cs[2]), 1100)
+        local newest = bag()
+        now = 1200 Watch.noteAsked(newest)
+        eq(Watch.askedAt(newest), 1200, "the 65th is held") eq(Watch.askedCount, 64)
+        eq(Watch.askedAt(cs[1]), nil, "the oldest (asked at 1,001 ms) went") eq(Watch.askedAt(cs[3]), 1003, "the next oldest stays")
+        -- 6,000 ms after a request it changes nothing: let go at the next request.
+        now = 1003 + 6000
+        Watch.noteAsked(bag())
+        eq(Watch.askedAt(cs[3]), nil, "6,000 ms after it: let go") eq(Watch.askedAt(cs[4]), 1004, "5,999 ms after it: held")
+        eq(Watch.askedCount, 64, "cs[3] went, the new one came")
+    end)
+    test("the game's own call reaches the wrapper through the metatable, and the engine's result survives a failing note", function()
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        now = 5000
+        local index, sent = engine()
+        Watch.installAsking()
+        -- A container as Kahlua gives it: its methods are found through the class's __index.
+        local c = setmetatable({ getType = function() return "crate" end, getItems = function() return java({}) end }, { __index = index })
+        eq(c:requestServerItemsForContainer(), "sent") eq(#sent, 1) eq(Watch.askedAt(c), 5000)
+        local broken = setmetatable({}, { __index = index })   -- no getType: noting it fails
+        local snap = Log.snapshot Log.snapshot = nil           -- the fault report's snapshot reads the game's windows
+        eq(broken:requestServerItemsForContainer(), "sent", "the engine's result is returned though the note failed") eq(#sent, 2)
+        Log.snapshot = snap
+        __classmetatables, ItemContainer = nil, nil
+    end)
+    test("a look that ends while it waits for the reply records nothing and says so", function()
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        client, now = true, 1000
+        local c = piece(square(84, 80), { "crate" }).containers[1]
+        local p, restore = looking(c)
+        local index = engine() Watch.installAsking()
+        index.requestServerItemsForContainer(c)
+        Watch.tick(p) now = 2500 Watch.tick(p)
+        eq(Watch.visits[0].waiting, true)
+        local lines, write = {}, Log.write
+        Log.write = function(level, ev, fields) lines[#lines + 1] = { level, ev, fields } end
+        getPlayerLoot = function() return nil end
+        now = 3000 Watch.tick(p)
+        Log.write = write
+        eq(Memory.find("84,80,0:crate:0", 84, 80), nil, "nothing recorded")
+        local said = nil
+        for _, l in ipairs(lines) do if l[2] == "seen" and l[1] == "I" then said = l[3] end end
+        assert(said, "an info line") eq(said.key, "84,80,0:crate:0") eq(said.askedMs, 2000) eq(said.ms, 2000)
+        restore() client = false
     end)
     test("without the engine's class metatable nothing is wrapped, and that is said", function()
         Watch.reset() Watch.askingHooked = false
