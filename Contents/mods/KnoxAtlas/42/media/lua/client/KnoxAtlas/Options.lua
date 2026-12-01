@@ -14,12 +14,7 @@ local Options = { world = {}, worldLoaded = false, session = {}, profiles = {}, 
     profilesVersion = 0 }
 
 local function revealAllowed()
-    -- Revealing the whole map is the server's to allow. In multiplayer only where the
-    -- server already makes the whole map known.
-    if not isClient() then return true end
-    local o = getSandboxOptions():getOptionByName("Map.MapAllKnown")
-    if o and o:getValue() == true then return true end
-    return false, "server"
+    return require("KnoxAtlas/Game").revealAllowed()
 end
 
 -- kind = tick | slider | combo | key. Advanced ones come after the basic ones on the page.
