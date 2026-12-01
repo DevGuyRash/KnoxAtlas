@@ -130,7 +130,14 @@ function Store.worldKey()
     return name .. "-" .. data.world
 end
 
-local function path(name) return Store.root .. Store.world .. "/" .. name .. ".txt" end
+-- A file every world shares (the settings profiles) is named "shared/<name>" and kept outside any world's folder: a newer
+-- version having written this world does not make it read-only, since it is not this world's.
+local function shared(name) return string.sub(name, 1, 7) == "shared/" end
+Store.shared = shared
+local function path(name)
+    if shared(name) then return Store.root .. name .. ".txt" end
+    return Store.root .. Store.world .. "/" .. name .. ".txt"
+end
 
 -- Keeps unreadable lines where the player (or a later version) can get at them, and
 -- says whether that worked. An earlier damaged copy is never written over.
@@ -198,7 +205,7 @@ function Store.loadJob(name, accept)
         out.damaged = true
         -- Written by a newer version: rows this one cannot read are its, and stay where they
         -- are, since nothing is written over them.
-        if Store.readOnly then
+        if Store.readOnly and not shared(name) then
             Store.blocked[name] = true
             Log.warn("store", { what = "rows not read, left where they are (newer version)", file = name, lines = #text })
             return
@@ -261,7 +268,7 @@ function Store.saveJob(name, rows, encode, raw)
     out.stop = function() if file then file.stop() end end
     return function()
         -- Written by a newer version, or what is there could not be put safely aside.
-        if Store.readOnly or Store.blocked[name] then return true end
+        if (Store.readOnly and not shared(name)) or Store.blocked[name] then return true end
         if #lines < #rows then
             local row = rows[#lines + 1]
             lines[#lines + 1] = Json.encode(encode and encode(row) or row)

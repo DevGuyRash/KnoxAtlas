@@ -185,6 +185,10 @@ function SearchBox:pick(result, how)
     elseif result.kind == "listed" then
         Select.target(Targets.listed(result.listed))
         Actions.centerOn(result.x, result.y)
+    elseif result.kind == "profile" then
+        self:openRowMenu(Actions.profileMenu(result.profile), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
+        trace:finish(true, "menu")
+        return
     elseif result.kind == "source" then
         self:openRowMenu(Actions.sourceMenu(result.source), { surface = "results", focus = self.list }, getMouseX(), getMouseY())
         trace:finish(true, "menu")
@@ -226,7 +230,7 @@ local function settingNames()
         -- Its state: as shipped, changed on the Mod Options page, or kept for this world only.
         local source = Options.source(s.id)
         out[#out + 1] = { id = s.id, name = getText("UI_KnoxAtlas_opt_" .. s.id), tip = getText("UI_KnoxAtlas_opt_" .. s.id .. "_tip"),
-            state = source == "world" and "world" or (source == "page" and "changed" or "default") }
+            state = source == "session" and "session" or (source == "world" and "world" or (source == "page" and "changed" or "default")) }
     end
     return out
 end
@@ -251,7 +255,7 @@ end
 
 -- Everything a search may ask of the game, the same for the field and for picking all.
 local function searchEnv(extra)
-    local env = { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours(), typos = Options.get("typos"), settings = settingNames(), along = Route.along,
+    local env = { known = Game.known, knownBuilding = Game.discovered(), now = getGameTime():getWorldAgeHours(), typos = Options.get("typos"), settings = settingNames(), profiles = Options.profiles, along = Route.along,
         stops = tripStops, recipeState = recipeState }
     for k, v in pairs(extra or {}) do env[k] = v end
     return env
@@ -588,7 +592,8 @@ function SearchBox:show(text, job, began)
                 local id = result.setting
                 local parts = { t("kind_setting"), t("opt_group_" .. Options.byId[id].group) }
                 local states = {}
-                if Options.source(id) == "world" then parts[#parts + 1] = t("settingThisWorld") states[#parts] = true end
+                if Options.source(id) == "world" then parts[#parts + 1] = t("settingThisWorld") states[#parts] = true
+                elseif Options.source(id) == "session" then parts[#parts + 1] = t("settingThisSession") states[#parts] = true end
                 subtitle(row, why(result, parts, states))
                 row.right = Options.text(id)
                 row.menu = function(_, sx, sy, list) open(Actions.settingMenu(id), { surface = "results", focus = list }, sx, sy) end
@@ -608,6 +613,15 @@ function SearchBox:show(text, job, began)
             elseif result.kind == "source" then
                 subtitle(row, why(result, { t("kind_source"), Actions.sourceState(result.source) }, { [2] = true }, { [2] = Actions.sourceState(result.source, true) }))
                 row.menu = function(_, sx, sy, list) open(Actions.sourceMenu(result.source), { surface = "results", focus = list }, sx, sy) end
+            elseif result.kind == "profile" then
+                local p = result.profile
+                local n = 0
+                for _ in pairs(p.values) do n = n + 1 end
+                local parts = { t("kind_profile") }
+                if Options.lastApplied and Options.lastApplied.profile == p then parts[2] = t("profileApplied_" .. Options.lastApplied.scope) end
+                subtitle(row, why(result, parts))
+                row.right = t("profileSettings", tostring(n))
+                row.menu = function(_, sx, sy, list) open(Actions.profileMenu(p), { surface = "results", focus = list }, sx, sy) end
             elseif result.kind == "collection" then
                 row.right = t("membersCount", tostring(#result.collection.members))
                 row.menu = function(_, sx, sy, list) open(Actions.savedCollection(result.collection), { surface = "results", focus = list }, sx, sy) end

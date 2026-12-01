@@ -901,7 +901,7 @@ function Actions.settingMenu(id)
         rows[1] = { id = "why", info = true, label = t("settingNotHere_" .. why) }
         return rows
     end
-    local scope = Options.source(id) == "world" and "world" or nil
+    local scope = Options.scope(id)
     local function choice(value)
         return { id = "v" .. tostring(value), label = Options.text(id, value), checked = function() return Options.get(id) == value end,
             run = function() return Options.set(id, value, scope) and Options.text(id, value) end }
@@ -927,6 +927,128 @@ function Actions.settingMenu(id)
                 return Options.set(id, Options.get(id), "world")
             end }
     end
+    if s.kind ~= "key" then
+        rows[#rows + 1] = { id = "session", label = t("settingSession"), checked = function() return Options.source(id) == "session" end,
+            run = function()
+                if Options.source(id) == "session" then return Options.unsetSession(id) end
+                return Options.set(id, Options.get(id), "session")
+            end }
+    end
+    rows[#rows + 1] = { id = "saveProfile", label = t("profileSave"), when = function() return Options.profilesLoaded, "still loading" end, run = function() return Actions.saveProfile() end }
+    return rows
+end
+
+-- Settings profiles ---------------------------------------------------------
+
+local PROFILE_LINES = 12
+local function settingName(id) return Options.byId[id] and getText("UI_KnoxAtlas_opt_" .. id) or id end
+local function names(list, field)
+    local out = {}
+    for i, e in ipairs(list) do
+        if i > PROFILE_LINES then out[#out + 1] = t("profileMore", tostring(#list - PROFILE_LINES)) break end
+        out[#out + 1] = field and field(e) or settingName(e.id or e)
+    end
+    return table.concat(out, ", ")
+end
+
+-- What applying a profile would do, said before it is done: every setting whose value changes (the first few, the rest
+-- counted), those a closer layer still holds, the values not used and why, and the settings it says nothing of.
+function Actions.profileText(profile, scope, plan)
+    local lines = { t("profileApplyAsk_" .. scope, profile.name), "" }
+    if #plan.changes == 0 then lines[#lines + 1] = t("profileNoChange") end
+    for i, c in ipairs(plan.changes) do
+        if i > PROFILE_LINES then lines[#lines + 1] = t("profileMore", tostring(#plan.changes - PROFILE_LINES)) break end
+        lines[#lines + 1] = t("profileChange", settingName(c.id), Options.text(c.id, c.from), Options.text(c.id, c.to))
+    end
+    local bySession, byWorld = {}, {}
+    for _, h in ipairs(plan.held) do if h.by == "session" then bySession[#bySession + 1] = h else byWorld[#byWorld + 1] = h end end
+    if #byWorld > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileHeldWorld", names(byWorld)) end
+    if #bySession > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileHeldSession", names(bySession)) end
+    if #plan.flagged > 0 then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = t("profileFlagged", names(plan.flagged, function(f) return t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) end))
+    end
+    if #plan.absent > 0 then lines[#lines + 1] = "" lines[#lines + 1] = t("profileAbsent", names(plan.absent)) end
+    return table.concat(lines, "\n")
+end
+
+local function refusedText(why) return t("profileRefused_" .. string.gsub(why or "not saved", " ", "_")) end
+
+-- The values in force, saved under a name the player gives (Game.saveProfile asks).
+function Actions.saveProfile()
+    Game.saveProfile()
+    return "asked for a name"
+end
+
+local function applyRow(profile, scope)
+    return { id = "apply." .. scope, label = t("profileApply_" .. scope),
+        when = function() if scope == "world" then return Game.loaded, "still loading" end return true end,
+        run = function()
+            local plan = Options.profilePlan(profile, scope)
+            Ask.confirm("profile.apply", Actions.profileText(profile, scope, plan), function()
+                local done, why = Options.applyProfile(profile, scope)
+                if not done then Ask.tell("profile.apply", refusedText(why)) return false end
+                Select.refresh()
+                return true
+            end)
+            return "asked"
+        end }
+end
+
+-- A profile found by search: what it holds, applied to a layer after seeing what changes, undone, replaced with the
+-- values in force, renamed or deleted.
+function Actions.profileMenu(profile)
+    local rows = {}
+    rows[#rows + 1] = { id = "holds", label = t("profileHolds"), children = function()
+        local inner, plan = {}, Options.profilePlan(profile, "page")
+        local flaggedById = {}
+        for _, f in ipairs(plan.flagged) do flaggedById[f.id] = f end
+        for _, s in ipairs(Options.schema) do
+            local value = profile.values[s.id]
+            if value ~= nil and not flaggedById[s.id] then inner[#inner + 1] = { id = "v." .. s.id, info = true, label = t("profileValue", settingName(s.id), Options.text(s.id, value)) } end
+        end
+        for _, f in ipairs(plan.flagged) do
+            inner[#inner + 1] = { id = "f." .. f.id, info = true, label = t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) }
+        end
+        if #inner == 0 then inner[1] = { id = "none", info = true, label = t("profileEmpty") } end
+        return inner
+    end }
+    rows[#rows + 1] = applyRow(profile, "page")
+    rows[#rows + 1] = applyRow(profile, "world")
+    rows[#rows + 1] = applyRow(profile, "session")
+    rows[#rows + 1] = { id = "undo", label = t("profileUndo", profile.name),
+        when = function() return Options.lastApplied ~= nil and Options.lastApplied.profile == profile, "not the last applied" end,
+        run = function()
+            local ok, why = Options.undoProfile()
+            if not ok then Ask.tell("profile.undo", refusedText(why)) return false end
+            Select.refresh()
+            return true
+        end }
+    rows[#rows + 1] = { id = "replace", label = t("profileReplace"), run = function()
+        Ask.confirm("profile.replace", t("profileReplaceAsk", profile.name), function()
+            local done, why = Options.saveProfile(profile.name, true)
+            if not done then Ask.tell("profile.replace", refusedText(why)) return false end
+            return true
+        end)
+        return "asked"
+    end }
+    rows[#rows + 1] = { id = "rename", label = t("rename"), run = function()
+        Ask.text("profile.rename", t("rename"), profile.name, function(name)
+            local ok, why = Options.renameProfile(profile, name)
+            if not ok then Ask.tell("profile.rename", refusedText(why)) return false end
+            return true
+        end, false, Options.LONGEST_NAME)
+        return "asked for a name"
+    end }
+    rows[#rows + 1] = { id = "delete", label = t("profileDelete"), run = function()
+        Ask.confirm("profile.delete", t("profileDeleteAsk", profile.name), function()
+            local ok, why = Options.deleteProfile(profile)
+            if not ok then Ask.tell("profile.delete", refusedText(why)) return false end
+            Select.refresh()
+            return true
+        end)
+        return "asked"
+    end }
     return rows
 end
 
