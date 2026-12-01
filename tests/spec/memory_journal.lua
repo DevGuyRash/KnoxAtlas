@@ -317,6 +317,125 @@ do
         eq(Watch.visits[1], nil) eq(Watch.visits[0].key, "60,60,0:crate:0")
         getPlayerLoot = savedLoot
     end)
+    -- Lab batch 9b: on a server the game asks for a container's contents and marks it explored on this client before the
+    -- reply (javap -c of RequestItemsForContainerPacket.processServer and AddInventoryItemToContainerPacket.processClient,
+    -- 42.22.2: the server sends every item in one packet, added in one loop, no event), and the mod recorded the freezer
+    -- with 0 items 1.4 s after the click, 4 when they came. The waits are the request's: SETTLE_MP 1,200 ms, UNSYNC_MS 6,000.
+    local function looking(c)
+        local saved = { loot = getPlayerLoot, metas = __classmetatables, IC = ItemContainer }
+        getPlayerLoot = function(n) return { isReallyVisible = function() return true end, isCollapsed = false, inventoryPane = { inventory = n == 0 and c or nil } } end
+        local p = { classes = { IsoPlayer = true }, isLocalPlayer = function() return true end, getPlayerNum = function() return 0 end,
+            isDead = function() return false end, isAsleep = function() return false end }
+        return p, function() getPlayerLoot, __classmetatables, ItemContainer = saved.loot, saved.metas, saved.IC end
+    end
+    -- The engine's class metatable, as Kahlua keeps it: __classmetatables[Class.class].__index holds the methods.
+    local function engine()
+        local sent = {}
+        local index = { requestServerItemsForContainer = function(self) sent[#sent + 1] = self return "sent" end }
+        ItemContainer = { class = "zombie.inventory.ItemContainer" }
+        __classmetatables = { [ItemContainer.class] = { __index = index } }
+        return index, sent
+    end
+    test("on a server, a container asked for is not taken as empty before its contents come", function()
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        client, now = true, 1000
+        local sq = square(80, 80)
+        local c = piece(sq, { "freezer" }).containers[1]
+        local p, restore = looking(c)
+        local index, sent = engine()
+        Watch.installAsking()
+        -- The game's request (ISInventoryPage:checkExplored on a client) goes through the wrapper to the engine.
+        eq(index.requestServerItemsForContainer(c), "sent", "the engine's result is passed on")
+        eq(#sent, 1) assert(sent[1] == c, "the engine is asked for the same container") eq(Watch.askedAt(c), 1000)
+        Watch.tick(p)                      -- the look starts
+        now = 2400 Watch.tick(p)           -- 1.4 s: past the settle wait, nothing has come
+        eq(Memory.find("80,80,0:freezer:0", 80, 80), nil, "not recorded while the reply is on its way")
+        -- The reply: four items at once.
+        for i = 1, 4 do c.list[i] = item("Base.Peas") end
+        now = 2600 Watch.tick(p)
+        local r = Memory.find("80,80,0:freezer:0", 80, 80)
+        assert(r, "recorded once the contents are there") eq(r.count, 4)
+        eq(Watch.askedAt(c), nil, "the request is let go once the contents are seen")
+        restore() client = false
+    end)
+    test("on a server, a container asked for that stays empty past the wait is taken as empty, and said", function()
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        client, now = true, 1000
+        local sq = square(81, 80)
+        local c = piece(sq, { "crate" }).containers[1]
+        local p, restore = looking(c)
+        local index = engine()
+        Watch.installAsking()
+        index.requestServerItemsForContainer(c)
+        Watch.tick(p)
+        now = 6999 Watch.tick(p)
+        eq(Memory.find("81,80,0:crate:0", 81, 80), nil, "5,999 ms after asking: still waiting")
+        now = 7000 Watch.tick(p)
+        local r = Memory.find("81,80,0:crate:0", 81, 80)
+        assert(r, "6,000 ms after asking: recorded") eq(r.count, 0)
+        restore() client = false
+    end)
+    test("on a server, a container first looked at long after it was asked for, still empty, is recorded after the settle wait", function()
+        -- Lab batch 10: the game asks for every container in reach as the player arrives; the look may come much later.
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        client, now = true, 1000
+        local sq = square(83, 80)
+        local c = piece(sq, { "freezer" }).containers[1]
+        local p, restore = looking(c)
+        local index = engine()
+        Watch.installAsking()
+        index.requestServerItemsForContainer(c)
+        now = 26000 Watch.tick(p)
+        now = 27199 Watch.tick(p) eq(Memory.find("83,80,0:freezer:0", 83, 80), nil, "inside the settle wait")
+        now = 27200 Watch.tick(p) eq(Memory.find("83,80,0:freezer:0", 83, 80).count, 0, "26 s after asking: taken as empty")
+        eq(Watch.askedAt(c), nil, "the request is let go")
+        restore() client = false
+    end)
+    test("on a server, a container not asked for (its contents came with the world) is recorded after the settle wait", function()
+        Memory.reset() Watch.reset() Watch.askingHooked = false
+        client, now = true, 1000
+        local sq = square(82, 80)
+        local c = piece(sq, { "crate" }).containers[1]
+        local p, restore = looking(c)
+        engine() Watch.installAsking()
+        Watch.tick(p)
+        now = 2199 Watch.tick(p) eq(Memory.find("82,80,0:crate:0", 82, 80), nil, "inside the settle wait")
+        now = 2200 Watch.tick(p) eq(Memory.find("82,80,0:crate:0", 82, 80).count, 0, "1,200 ms: recorded empty")
+        restore() client = false
+    end)
+    test("the requests kept are bounded: old ones go, and past the limit a request is not held back", function()
+        Memory.reset() Watch.reset()
+        now = 1000
+        local cs = {}
+        for i = 1, 64 do cs[i] = { getType = function() return "crate" end, getItems = function() return java({}) end } Watch.noteAsked(cs[i]) end
+        Watch.noteAsked(cs[1]) eq(Watch.askedCount, 64, "asking again for one does not count it twice")
+        eq(Watch.askedCount, 64)
+        local extra = { getType = function() return "crate" end, getItems = function() return java({}) end }
+        Watch.noteAsked(extra)
+        eq(Watch.askedAt(extra), nil, "the 65th within the keep time is not held back") eq(Watch.askedCount, 64)
+        now = 1500 Watch.noteAsked(cs[2]) eq(Watch.askedAt(cs[2]), 1500, "one already kept is asked for again at the limit: its time moves on")
+        now = 1000 + 60001
+        eq(Watch.askedAt(cs[1]), nil, "past 60,000 ms a request is let go") eq(Watch.askedCount, 63)
+        Watch.noteAsked(extra)
+        eq(Watch.askedAt(extra), now, "room for one more") eq(Watch.askedCount, 64)
+        local another = { getType = function() return "crate" end, getItems = function() return java({}) end }
+        Watch.noteAsked(another)
+        eq(Watch.askedAt(another), now, "at the limit the old ones are pruned to make room") eq(Watch.askedCount, 3, "kept: the one asked again at 1,500 ms, extra and another")
+    end)
+    test("without the engine's class metatable nothing is wrapped, and that is said", function()
+        Watch.reset() Watch.askingHooked = false
+        local saved = { metas = __classmetatables, IC = ItemContainer }
+        __classmetatables, ItemContainer = nil, { class = "x" }
+        Watch.installAsking()
+        eq(Watch.askingHooked, false)
+        local index = engine()
+        local original = index.requestServerItemsForContainer
+        Watch.installAsking() Watch.installAsking()
+        assert(index.requestServerItemsForContainer ~= original, "wrapped once the metatable is there")
+        local once = index.requestServerItemsForContainer
+        Watch.installAsking() assert(index.requestServerItemsForContainer == once, "hooking twice does not stack")
+        __classmetatables, ItemContainer = saved.metas, saved.IC
+    end)
     test("a rotation whose put down did not happen is not taken for part of a later put down", function()
         Memory.reset() Watch.reset() Watch.moveHooked = false Watch.rotating = {}
         local itemA, itemB, made, placed = item("Moveables.Crate"), item("Moveables.Crate"), nil, nil
