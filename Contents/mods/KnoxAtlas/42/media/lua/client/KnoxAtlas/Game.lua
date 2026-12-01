@@ -931,6 +931,7 @@ Game.KEPT = {
             if gap then Log.info("journal", { what = "gap since last session", why = gap.why, since = gap.since, now = now }) end
         end },
     { name = "revisit", module = require "KnoxAtlas/Revisit" },
+    { name = "mechanics", module = Revisit.Mechanics },
     { name = "travel", module = require "KnoxAtlas/Travel" },
     -- The statistics of the estimate that counts road speed: a file an older version does not know (Travel.Road).
     { name = "roadtravel", module = require("KnoxAtlas/Travel").Road },
