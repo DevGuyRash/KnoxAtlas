@@ -941,6 +941,12 @@ end
 -- Settings profiles ---------------------------------------------------------
 
 local UNKNOWN_NAMED = 5
+-- A setting's name from a file, as one short line: line breaks (real, or written as \n, which a dialog also breaks at) made
+-- one mark, and cut to 24 letters.
+local function oneLine(id)
+    local text = string.gsub(tostring(id), "[%c\\]+", "?")
+    return #text > 24 and (string.sub(text, 1, 23) .. "~") or text
+end
 local function settingName(id) return Options.byId[id] and getText("UI_KnoxAtlas_opt_" .. id) or id end
 local function names(list, field)
     local out = {}
@@ -977,8 +983,7 @@ function Actions.profileText(profile, scope, plan)
         for _, f in ipairs(known) do parts[#parts + 1] = t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) end
         for i, f in ipairs(unknown) do
             if i > UNKNOWN_NAMED then parts[#parts + 1] = t("profileUnknownMore", tostring(#unknown - UNKNOWN_NAMED)) break end
-            local id = #f.id > 24 and (string.sub(f.id, 1, 23) .. "~") or f.id
-            parts[#parts + 1] = t("profileFlag_unknown", id)
+            parts[#parts + 1] = t("profileFlag_unknown", oneLine(f.id))
         end
         lines[#lines + 1] = ""
         lines[#lines + 1] = t("profileFlagged", table.concat(parts, ", "))
@@ -1002,7 +1007,8 @@ function Actions.undoText(plan)
     else
         local back = {}
         for i, r in ipairs(plan.restore) do
-            back[i] = t("profileChange", settingName(r.id), Options.text(r.id, r.from), r.to == nil and t("profileUndoFollows") or Options.text(r.id, r.to))
+            back[i] = t("profileChange", settingName(r.id), Options.text(r.id, r.from), Options.text(r.id, r.after))
+            if r.to == nil then back[i] = back[i] .. " " .. t("profileUndoFollows_" .. plan.scope) end
         end
         lines[#lines + 1] = t("profileUndoBack", table.concat(back, "; "))
     end
@@ -1053,9 +1059,15 @@ function Actions.profileMenu(profile)
             local value = p.values[s.id]
             if value ~= nil and not flagged[s.id] then inner[#inner + 1] = { id = "v." .. s.id, info = true, label = t("profileValue", settingName(s.id), Options.text(s.id, value)) } end
         end
+        local unknown = 0
         for _, f in ipairs(flaggedList) do
-            inner[#inner + 1] = { id = "f." .. f.id, info = true, label = t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) }
+            if f.why ~= "unknown" then inner[#inner + 1] = { id = "f." .. f.id, info = true, label = t("profileFlag_" .. string.gsub(f.why, " ", "_"), settingName(f.id)) }
+            else
+                unknown = unknown + 1
+                if unknown <= UNKNOWN_NAMED then inner[#inner + 1] = { id = "u." .. unknown, info = true, label = t("profileFlag_unknown", oneLine(f.id)) } end
+            end
         end
+        if unknown > UNKNOWN_NAMED then inner[#inner + 1] = { id = "u.more", info = true, label = t("profileUnknownMore", tostring(unknown - UNKNOWN_NAMED)) } end
         if #inner == 0 then inner[1] = { id = "none", info = true, label = t("profileEmpty") } end
         return inner
     end }

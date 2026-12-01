@@ -1629,11 +1629,13 @@ function Game.exportProfiles()
     local stamp, name, ok = getTimestamp(), nil, false
     for n = 1, 20 do
         name = n == 1 and string.format("profiles-%d.txt", stamp) or string.format("profiles-%d-%d.txt", stamp, n)
-        ok = Store.writeFile(name, Options.exportRows())
-        if ok then break end
-        -- Refused because a file of that name is there (whole or not): the next name. Not there: the write failed.
+        -- A name taken by a file (whole or not) is passed over; a write to a free name that fails stops the export, so a
+        -- failing disk is not left holding a broken file for every name tried.
         local _, why = Store.readFile(name, 1000)
-        if why == "missing" then break end
+        if why == "missing" then
+            ok = Store.writeFile(name, Options.exportRows())
+            break
+        end
     end
     Log.info("store", { what = "profiles exported", ok = ok, profiles = #Options.profiles, file = name })
     if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end

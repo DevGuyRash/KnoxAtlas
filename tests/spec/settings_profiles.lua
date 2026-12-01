@@ -616,6 +616,102 @@ test("what a profile deleted since holds says it is not there", function()
     eq(#inner, 1) eq(inner[1].label, "That profile is not there any more.")
 end)
 
+test("reset all before any world is loaded resets the page and does not fail", function()
+    fresh()
+    Options.set("arrive", 45)
+    Options.worldLoaded = false
+    local ok, err = pcall(Options.resetAll)
+    Options.worldLoaded = true
+    eq(ok, true, tostring(err)) eq(page.arrive:getValue(), 15)
+end)
+
+test("a profile save that failed keeps the undo of the profile applied", function()
+    fresh()
+    local a = assert(Options.saveProfile("A"))
+    assert(Options.applyProfile(a, "session"))
+    failMainOnce(PROFILES)
+    eq(select(2, Options.saveProfile("B")), "not saved")
+    local undo
+    for _, r in ipairs(Actions.profileMenu(Options.findProfile("A"))) do if r.id == "undo" then undo = r end end
+    eq(undo.when(), true)
+end)
+
+test("line breaks in a name this version does not know do not lengthen the question", function()
+    fresh()
+    local values = { arrive = 30 }
+    for i = 1, 5 do values[string.rep("\n", 23) .. i] = 1 end
+    values[string.rep("\\n", 11) .. "x"] = 1
+    local profile = { name = "Breaks", values = values }
+    local text = Actions.profileText(profile, "page", Options.profilePlan(profile, "page"))
+    local _, breaks = text:gsub("\n", "")
+    local _, written = text:gsub("\\n", "")
+    eq(written, 0, "no \\n left for the dialog to break at")
+    assert(breaks <= 8, "line breaks " .. breaks)
+end)
+
+test("the undo question says the profile's name now and what a setting goes back to (lab batch 13)", function()
+    fresh()
+    local p = assert(Options.saveProfile("Night"))
+    Options.set("arrive", 15)
+    assert(Options.applyProfile({ name = "Night", values = { arrive = 30 } }, "page")) -- a page change to undo later
+    Options.lastApplied = nil
+    p.values.arrive = 45
+    assert(Options.applyProfile(p, "world"))
+    assert(Options.renameProfile(p, "Late"))
+    local text = Actions.undoText(Options.undoPlan())
+    eq(text:match("^[^\n]*"), "Undo applying the settings profile Late to this world?")
+    assert(text:find(getText("UI_KnoxAtlas_opt_arrive") .. ": 45 to 30 (this world follows the value for every world again)", 1, true), text)
+end)
+
+test("a session undo goes back to the world's own value, false included", function()
+    fresh()
+    Options.set("voice", false, "world")
+    assert(Options.applyProfile({ name = "S", values = { voice = true } }, "session"))
+    local plan = Options.undoPlan()
+    eq(plan.restore[1].after, false)
+end)
+
+test("an export whose write fails stops at the first name, leaving one file at most", function()
+    fresh()
+    assert(Options.saveProfile("E"))
+    local stamp = getTimestamp
+    getTimestamp = function() return 1700000999 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    local real = getFileWriter
+    getFileWriter = function(at, ...)
+        local w = real(at, ...)
+        local inner = w.write
+        return { write = function(self, text) if text ~= "#end" then inner(self, text) end end, close = w.close }
+    end
+    local ok = Game.exportProfiles()
+    getFileWriter, getTimestamp = real, stamp
+    eq(ok, false)
+    local n = 0
+    for path in pairs(files) do if path:find("profiles%-1700000999") then n = n + 1 end end
+    eq(n, 1)
+end)
+
+test("reset all resets nothing when this world's file cannot be saved", function()
+    fresh()
+    Options.set("pins", 30) Options.set("arrive", 40, "world") Options.set("voice", false, "session")
+    Store.readOnly = true
+    local ok = Options.resetAll()
+    Store.readOnly = false
+    eq(ok, false)
+    eq(Options.get("arrive"), 40) eq(page.pins:getValue(), 30) eq(Options.get("voice"), false)
+end)
+
+test("what a profile holds names at most five settings this version does not know and counts the rest", function()
+    fresh()
+    local values = {}
+    for i = 1, 40 do values["x" .. i] = 1 end
+    local p = assert(Options.saveProfile("Many"))
+    p.values = values
+    local inner = Actions.profileMenu(p)[1].children()
+    eq(#inner, 6) eq(inner[6].label, "and 35 more settings this version does not know")
+end)
+
 -- Export and import -------------------------------------------------------------------------------------------------------------
 
 test("the export holds the profiles and nothing else", function()

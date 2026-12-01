@@ -147,6 +147,7 @@ function Options.set(id, value, scope)
             if not Options.saveWorld() then
                 Options.rereadWorld()
                 Options.changed(id)
+                require("KnoxAtlas/Log").info("options", { what = "setting refused", id = id, value = value, why = "this world's own value could not be taken out: its file was not saved", scope = "page" })
                 return false, "not saved"
             end
         end
@@ -199,22 +200,30 @@ function Options.unsetWorld(id)
     return true
 end
 
+-- All or nothing: this world's own values are taken out first, and if its file cannot be saved nothing
+-- else is reset (the page, the session, the undo), and false is returned.
 function Options.resetAll()
-    Options.world = {}
+    -- Before a world is loaded (the main menu's Mod Options) there is no world's file to write.
+    if Options.worldLoaded then
+        Options.world = {}
+        if not Options.saveWorld() then
+            Options.rereadWorld()
+            require("KnoxAtlas/Log").error("options", { what = "settings not reset: this world's settings file was not saved, so nothing was reset", kept = Options.world })
+            return false
+        end
+    else
+        Options.world = {}
+    end
     Options.session = {}
     Options.lastApplied = nil
-    local worldSaved = Options.saveWorld()
-    if not worldSaved then
-        Options.rereadWorld()
-        require("KnoxAtlas/Log").error("options", { what = "this world's own values could not be reset: its settings file was not saved", kept = Options.world })
-    end
     for _, s in ipairs(Options.schema) do
         local option = handle and handle:getOption(s.id)
         if option then option:setValue(s.default) end
     end
     if handle then PZAPI.ModOptions:save() end
     for _, s in ipairs(Options.schema) do Options.changed(s.id) end
-    return worldSaved
+    require("KnoxAtlas/Log").info("options", { what = "settings reset", page = handle ~= nil, world = Options.worldLoaded })
+    return true
 end
 
 -- This world's own values as its file holds them.
@@ -335,7 +344,18 @@ local function saveProfiles()
     for _, p in ipairs(Options.profiles) do rows[#rows + 1] = profileRow(p) end
     for _, row in ipairs(Options.profileRows) do rows[#rows + 1] = row end
     if Store.save(Options.PROFILES, rows) then return true end
+    -- Read back, a profile keeps the number it had (so the undo still finds it), matched by name: those in memory, and the
+    -- one last applied if it is no longer among them (a deletion that may not have reached the file).
+    local uidOf = {}
+    for _, p in ipairs(Options.profiles) do uidOf[string.lower(p.name)] = p.uid end
+    local last = Options.lastApplied
+    if last and last.uid and not uidOf[string.lower(last.name)] then
+        local present = false
+        for _, p in ipairs(Options.profiles) do if p.uid == last.uid then present = true end end
+        if not present then uidOf[string.lower(last.name)] = last.uid end
+    end
     Options.loadProfiles()
+    for _, p in ipairs(Options.profiles) do p.uid = uidOf[string.lower(p.name)] or p.uid end
     return false, "not saved"
 end
 
@@ -388,6 +408,8 @@ function Options.renameProfile(profile, name)
     profile.name = clean
     local ok, failed = saveProfiles()
     if not ok then return refuse("profile not renamed", failed, { from = before, to = clean }) end
+    -- The undo is said by the profile's name now (lab batch 13: it said the old one).
+    if Options.lastApplied and Options.lastApplied.uid == profile.uid then Options.lastApplied.name = clean end
     require("KnoxAtlas/Log").info("options", { what = "profile renamed", from = before, to = clean })
     return true
 end
@@ -518,9 +540,9 @@ function Options.applyProfile(profile, scope, shown)
     local ok, why = writeLayer(scope, plan.apply)
     -- A world save that failed may still have left the values in the copy read back: what landed can be undone.
     local landed = before
-    if not ok and scope == "world" then
+    if not ok then
         landed = {}
-        for _, b in ipairs(before) do if Options.world[b.id] == b.applied then landed[#landed + 1] = b end end
+        if scope == "world" then for _, b in ipairs(before) do if Options.world[b.id] == b.applied then landed[#landed + 1] = b end end end
     end
     require("KnoxAtlas/Log").info("options", { what = "profile applied", name = profile.name, scope = scope, ok = ok, why = why,
         changed = described(plan.changes, "from", "to"), held = described(plan.held, "from", "to"), flagged = #plan.flagged, absent = #plan.absent,
@@ -541,7 +563,14 @@ function Options.undoPlan()
     if not last then return nil end
     local plan = { name = last.name, scope = last.scope, serial = last.serial, restore = {}, kept = {} }
     for _, b in ipairs(last.before) do
-        if layerValue(last.scope, b.id) == b.applied then plan.restore[#plan.restore + 1] = { id = b.id, value = b.value, from = b.applied, to = b.value }
+        if layerValue(last.scope, b.id) == b.applied then
+            -- `after`, the value in force once it is put back: where the layer held nothing before, the one under it.
+            local s, after = Options.byId[b.id], b.value
+            if after == nil and s then
+                -- Written out in full: a world value of false must not fall through an and/or to the page's.
+                if last.scope == "session" and not s.everywhere and Options.world[b.id] ~= nil then after = Options.world[b.id] else after = pageOr(s) end
+            end
+            plan.restore[#plan.restore + 1] = { id = b.id, value = b.value, from = b.applied, to = b.value, after = after }
         else plan.kept[#plan.kept + 1] = { id = b.id } end
     end
     return plan

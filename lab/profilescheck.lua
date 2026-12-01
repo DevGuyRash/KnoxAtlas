@@ -9,7 +9,7 @@ local Store = require "KnoxAtlas/Store"
 local out = {}
 local function say(fmt, ...) out[#out + 1] = string.format(fmt, ...) end
 local function state(id) return tostring(Options.get(id)) .. "@" .. Options.source(id) end
-local was = { arrive = Options.get("arrive"), voice = Options.get("voice"), pins = Options.get("pins") }
+local was = { arrive = Options.get("arrive"), voice = Options.get("voice"), pins = Options.get("pins"), labels = Options.get("labels") }
 
 -- Layers.
 Options.set("arrive", 30)
@@ -51,7 +51,7 @@ Options.set("labels", false) Options.set("labels", false, "world")
 plan = Options.applyProfile(p, "page")
 say("page: %d changed, %d held by this world; arrive %s, labels %s (want 30@page, false@world)", #plan.changes, #plan.held, state("arrive"), state("labels"))
 Options.undoProfile()
-Options.unsetWorld("labels") Options.set("labels", true)
+Options.unsetWorld("labels") Options.set("labels", was.labels)
 say("page undone: arrive %s", state("arrive"))
 
 -- Exported and read back as an import.
