@@ -129,7 +129,7 @@ local function reload()
     Memory.load()
 end
 
-test("a row in another cell's file is set aside when read, so it can neither stay for ever nor take the container in its place with it", function()
+test("a row in another cell's file is filed where its place is when read, kept beside the container standing there, and never takes it with it", function()
     fresh()
     Memory.LIMIT = 1
     -- The player's own container at (301, 1), in cell 1_0, and a loose one at (5, 5), in cell 0_0.
@@ -140,16 +140,26 @@ test("a row in another cell's file is set aside when read, so it can neither sta
     local line = '{"at":10,"building":"b1","count":1,"first":10,"held":"Base.Nails=1","key":"x","looted":false,"rid":"r-x","room":"kitchen","type":"crate","x":301,"y":1,"z":0}\n'
     edit("seen-0_0", function(text) return (string.gsub(text, "#end", function() return line .. "#end" end)) end)
     reload()
-    eq(Memory.total, 2, "the two containers in their own cells, not the stray row")
+    -- Filed in 1_0, where its place is; x stands there, so it is kept beside it as no longer there, under x~1.
+    eq(Memory.total, 3, "x, y and the stray row, each once")
     local own = Memory.find("x", 301, 1)
-    eq(own ~= nil and own.mine, true, "the player's own x, from its own cell's file")
-    eq(Memory.cells["0_0"]["x"], nil, "the stray row is not filed under 0_0")
-    local aside = false
-    for path, text in pairs(files) do if string.find(path, "seen-0_0.damaged", 1, true) and string.find(text, '"at":10', 1, true) then aside = true end end
-    eq(aside, true, "it is kept, set aside in the cell's .damaged file")
-    -- One over the limit (2 > 1): the loose one, not the player's own.
+    eq(own ~= nil and own.mine, true, "the player's own x is the one in its place")
+    local stray = Memory.find("x~1", 301, 1)
+    eq(stray ~= nil and stray.gone, true, "the stray row kept, as no longer there") eq(stray.at, 10)
+    eq(Memory.cells["0_0"]["x"], nil, "not filed under 0_0")
+    -- Written again where it is: cell 0_0's file without it, cell 1_0's with it.
+    Memory.save()
+    local zero, one = "", ""
+    for path, text in pairs(files) do
+        if string.find(path, "/seen-0_0.txt", 1, true) then zero = text end
+        if string.find(path, "/seen-1_0.txt", 1, true) then one = text end
+    end
+    eq(string.find(zero, '"key":"x"', 1, true), nil, "cell 0_0's file no longer holds it")
+    eq(string.find(one, '"key":"x~1"', 1, true) ~= nil, true, "cell 1_0's file does")
+    -- Two over the limit (3 > 1): the stray row (the oldest) and y go; the player's own stays.
     run(Memory.tidyJob())
-    eq(Memory.total, 1) eq(Memory.find("x", 301, 1), own, "the player's own stays") eq(Memory.find("y", 5, 5), nil)
+    eq(Memory.total, 1) eq(Memory.find("x", 301, 1), own, "the player's own stays")
+    eq(Memory.find("x~1", 301, 1), nil) eq(Memory.find("y", 5, 5), nil)
     -- And forget lets go only of the record in its place.
     eq(Memory.forget(crate("x", 301, 1, 10)), false, "another table of the same key is not what is there")
     Memory.LIMIT = savedLimit
@@ -188,6 +198,69 @@ test("a container whose hour is not a number the tidy can put on a day is not le
     -- One over the limit: h1 cannot be put on a day, so the oldest that can, h2, goes.
     run(Memory.tidyJob())
     eq(Memory.total, 2) eq(Memory.find("h1", 1, 5), odd) eq(Memory.find("h2", 2, 5), nil) eq(Memory.find("h3", 3, 5) ~= nil, true)
+    Memory.LIMIT = savedLimit
+end)
+
+test("containers with a vast hour (a damaged file) cannot keep a step of the tidy from ending", function()
+    fresh()
+    Memory.LIMIT = 1
+    for i = 1, 3 do Memory.observe(crate("v" .. i, i, 5, 1e20), true) end
+    -- A step that runs more than a million instructions is taken as one that does not end.
+    local job, calls = Memory.tidyJob(), 0
+    repeat
+        calls = calls + 1
+        local count = 0
+        -- (The hook is called every 1,000 instructions: 1,000 calls are a million.)
+        debug.sethook(function() count = count + 1 if count > 1000 then debug.sethook() error("a step that does not end") end end, "", 1000)
+        local ok, done = pcall(job)
+        debug.sethook()
+        assert(ok, done)
+    until done or calls > 1000
+    eq(Memory.total, 1, "two of the three went")
+    Memory.LIMIT = savedLimit
+end)
+
+test("days far apart (a damaged hour among them) are put in order all the same, and the oldest go first", function()
+    fresh()
+    Memory.LIMIT = 2
+    -- Days 1, 2 and 3 and one at hour 1e9 (day 41,666,666): far apart, so they are sorted, not walked. Two are over: days 1 and 2.
+    for d = 1, 3 do Memory.observe(crate("f" .. d, d, 5, d * 24), true) end
+    Memory.observe(crate("far", 9, 5, 1e9), true)
+    run(Memory.tidyJob())
+    eq(Memory.total, 2) eq(Memory.find("f1", 1, 5), nil) eq(Memory.find("f2", 2, 5), nil)
+    eq(Memory.find("f3", 3, 5) ~= nil, true) eq(Memory.find("far", 9, 5) ~= nil, true)
+    Memory.LIMIT = savedLimit
+end)
+
+test("a tidy that was running when the memory was read again lets go of nothing of the new one", function()
+    fresh()
+    Memory.LIMIT = 2
+    for d = 0, 3 do Memory.observe(crate("r" .. d, 10 + d, 10, d * 24 + 1), true) end
+    Memory.save()
+    -- Counted (call 2), then the memory is read again from its files before anything goes: every record is a new table.
+    run(Memory.tidyJob(), function(n) if n == 3 then reload() end end)
+    eq(Memory.total, 4, "none of the new memory went (the next tidy will see it afresh)")
+    Memory.LIMIT = savedLimit
+end)
+
+test("a row in another cell's file, newer than the container standing there, takes its place unless that one is the player's", function()
+    for _, mine in ipairs({ false, true }) do
+        fresh()
+        Memory.LIMIT = 100
+        Memory.observe(crate("w", 301, 1, 50, { mine = mine or nil }), true)
+        Memory.observe(crate("y", 5, 5, 900), true)
+        Memory.save()
+        local line = '{"at":500,"building":"b1","count":2,"first":500,"held":"Base.Nails=2","key":"w","looted":false,"rid":"r-w","room":"kitchen","type":"crate","x":301,"y":1,"z":0}\n'
+        edit("seen-0_0", function(text) return (string.gsub(text, "#end", function() return line .. "#end" end)) end)
+        reload()
+        local here, aside = Memory.find("w", 301, 1), Memory.find("w~1", 301, 1)
+        eq(Memory.total, 3)
+        if mine then
+            eq(here.mine, true, "the player's own keeps its place") eq(here.at, 50) eq(aside.at, 500) eq(aside.gone, true)
+        else
+            eq(here.at, 500, "the one looked into last stands there") eq(aside.at, 50) eq(aside.gone, true)
+        end
+    end
     Memory.LIMIT = savedLimit
 end)
 

@@ -858,7 +858,9 @@ function Memory.loadJob()
     local order = { "buildings", "vehicles", "cells" }
     local i, step, out, waiting = 1, nil, nil, nil
     local seenCells, c = {}, 1
-    local rows, r, cell = nil, 1, nil
+    local rows, r, cell, fileCell = nil, 1, nil, nil
+    -- Rows read from a cell's file whose place is in another cell, filed where their place is once every cell is read.
+    local misplaced = {}
     -- Without the list of cells every place one could be has to be tried.
     local probe = nil
 
@@ -925,6 +927,10 @@ function Memory.loadJob()
                 return false
             end
             r = r + 1
+            if cellOf(row.x, row.y) ~= fileCell then
+                misplaced[#misplaced + 1] = { row = row, from = fileCell }
+                return false
+            end
             if not cell[row.key] then Memory.total = Memory.total + 1 end
             cell[row.key] = row
             if not row.gone then Memory.countSeen(row.building, 1) end
@@ -941,23 +947,52 @@ function Memory.loadJob()
         if not key then
             Memory.dirty = false
             names = {}
+            -- A row read from one cell's file whose place is in another (written so by hand, or by a fault): filed where its
+            -- place is, so that it is found there and letting it go takes only it, and both cells written again at the next save.
+            -- Where a container already stands in that place, the row is kept too, as no longer there, under a key of its own
+            -- (as Memory.retire does): nothing is lost, and nothing stands in for what is there.
+            for _, m in ipairs(misplaced) do
+                local row, at = m.row, cellOf(m.row.x, m.row.y)
+                local target = Memory.cells[at]
+                if not target then
+                    target = {}
+                    Memory.cells[at], Memory.cellNames[at] = target, true
+                end
+                local was = row.key
+                local standing = target[row.key]
+                if standing then
+                    -- The one looked into last stands in the place, unless the one there is the player's own or left out of search;
+                    -- the other is kept beside it, as no longer there.
+                    local n = 1
+                    while target[was .. "~" .. tostring(n)] do n = n + 1 end
+                    local aside = row
+                    if not (standing.mine or standing.ignored) and (tonumber(row.at) or 0) > (tonumber(standing.at) or 0) then
+                        aside = standing
+                        index(standing, false)
+                        if not standing.gone then Memory.countSeen(standing.building, -1) end
+                        target[was] = nil
+                    end
+                    aside.key, aside.gone = was .. "~" .. tostring(n), true
+                    if aside == standing then
+                        target[aside.key] = aside
+                        index(aside, true)
+                    end
+                end
+                target[row.key] = row
+                Memory.total = Memory.total + 1
+                if not row.gone then Memory.countSeen(row.building, 1) end
+                index(row, true)
+                Memory.dirtyCells[at], Memory.dirtyCells[m.from], Memory.dirty = true, true, true
+                Log.warn("memory", { what = "a container's row was in another cell's file: filed where its place is", file = "seen-" .. m.from,
+                    key = was, now = row.key, gone = row.gone or nil, at = { row.x, row.y } })
+            end
             return true
         end
         c = c + 1
-        cell = {}
+        cell, fileCell = {}, key
         Memory.cells[key] = cell
         Memory.cellNames[key] = true
-        -- A row whose place is in another cell is not this cell's: set aside with what cannot be read (Store keeps it in the
-        -- part's .damaged file), not filed here, where nothing could find it by its place and letting it go would take the
-        -- container standing in its place with it.
-        step, out = Store.loadJob("seen-" .. key, function(row, ...)
-            local record = restored(row, ...)
-            if record and cellOf(record.x, record.y) ~= key then
-                Log.warn("memory", { what = "a container's row is in another cell's file: set aside", file = "seen-" .. key, key = record.key, at = { record.x, record.y } })
-                return nil
-            end
-            return record
-        end)
+        step, out = Store.loadJob("seen-" .. key, restored)
         return false
     end
 end
@@ -1251,7 +1286,7 @@ function Memory.tidyJob()
     local function loose(record) return not (record.mine or record.ignored) end
     local function over() return Memory.total - Memory.LIMIT > 0 end
     -- The containers counted, by day: the records and the hour each was last looked into when counted.
-    local byDay, atDay, days = {}, {}, nil
+    local byDay, days = {}, nil
     local d, i = 1, 1
     local held = { containers = 0, vehicles = 0 }
     local dropped, vehiclesDropped = 0, 0
@@ -1263,6 +1298,8 @@ function Memory.tidyJob()
         return n
     end
     local function finish(why)
+        -- A run that found nothing to do says nothing (the periodic check starts one at every save while vehicles are many).
+        if dropped == 0 and vehiclesDropped == 0 and held.containers == 0 and held.vehicles == 0 and Memory.total <= Memory.LIMIT then return true end
         Log.info("memory", { what = "let go of the oldest", containers = dropped, vehicles = vehiclesDropped, left = Memory.total,
             limit = Memory.LIMIT, still = Memory.total - Memory.LIMIT > 0 and Memory.total - Memory.LIMIT or nil, why = why,
             held = (held.containers > 0 or held.vehicles > 0) and held or nil })
@@ -1302,9 +1339,8 @@ function Memory.tidyJob()
                     if loose(record) and type(at) == "number" and at == at and at > -math.huge and at < math.huge then
                         local day = math.floor(record.at / 24)
                         local list = byDay[day]
-                        if not list then list = {} byDay[day] = list atDay[day] = {} end
+                        if not list then list = {} byDay[day] = list end
                         list[#list + 1] = record
-                        atDay[day][#list] = record.at
                     end
                 end
                 return false
@@ -1318,7 +1354,8 @@ function Memory.tidyJob()
                 if not low or day < low then low = day end
                 if not high or day > high then high = day end
             end
-            if n > 0 and high - low <= 4 * n then
+            -- (Walked only while the days are whole numbers a step of 1 can reach: past 2^50 a day + 1 is the same day.)
+            if n > 0 and high - low <= 4 * n and math.abs(low) < 2 ^ 50 and math.abs(high) < 2 ^ 50 then
                 for day = low, high do if byDay[day] then days[#days + 1] = day end end
             else
                 for day in pairs(byDay) do days[#days + 1] = day end
@@ -1336,9 +1373,10 @@ function Memory.tidyJob()
             if not record then
                 d, i = d + 1, 1
             else
-                local at = atDay[day][i]
                 i = i + 1
-                if Memory.find(record.key, record.x, record.y) == record and loose(record) and record.at == at and Memory.forget(record, true) then
+                -- Looked into again, it is another table (Memory.observe makes a new one), and Memory.forget lets go only of the
+                -- one in its place: a container seen since it was counted is held back by that.
+                if loose(record) and Memory.forget(record, true) then
                     dropped = dropped + 1
                 else held.containers = held.containers + 1 end
             end
