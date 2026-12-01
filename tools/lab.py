@@ -115,6 +115,10 @@ class Lab:
             extra = pathlib.Path(extra).resolve()
             link(mods / extra.name, extra)
             enabled.append(extra.name)
+        # A mod linked by an earlier start and not asked for now is unlinked: a continued save names the mods it was
+        # made with, and the game loads any of them still in the folder (lab batch 9b: --no-atlas with --continue-save
+        # ran with KnoxAtlas, whose link the first start had left).
+        unlink_others(mods, enabled)
         (mods / "default.txt").write_text("VERSION = 1,\n\nmods\n{\n" + "".join(f"    mod = {m},\n" for m in enabled) + "}\n\nmaps\n{\n}\n")
         (mods / "reset-mods-42_00.txt").write_text("If this file does not exist, default.txt will be reset to empty (no mods active).")
         w, h = args.size.split("x")
@@ -166,6 +170,7 @@ class Lab:
             shutil.rmtree(cache)
         (cache / "Server").mkdir(parents=True, exist_ok=True)
         (cache / "mods").mkdir(exist_ok=True)
+        unlink_others(cache / "mods", enabled)
         for name in enabled:
             link(cache / "mods" / name, (self.cache / "mods" / name).resolve())
         port = 42760
@@ -285,6 +290,13 @@ def alive(pid):
         return pathlib.Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
     except OSError:
         return False
+
+
+def unlink_others(folder, enabled):
+    """Removes the links in a mods folder that name no mod of `enabled` (only links: nothing else is touched)."""
+    for entry in folder.iterdir():
+        if entry.is_symlink() and entry.name not in enabled:
+            entry.unlink()
 
 
 def link(path, target):
