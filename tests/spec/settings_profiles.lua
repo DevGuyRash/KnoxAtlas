@@ -547,6 +547,75 @@ test("a profile naming hundreds of settings this version does not know asks a qu
     assert(text:find("and 145 more settings this version does not know", 1, true))
 end)
 
+test("a world save that failed after its first copy still offers undo for what reached the file", function()
+    fresh()
+    failMainOnce("KnoxAtlas/" .. Store.world .. "/settings.txt")
+    local done, why = Options.applyProfile({ name = "Half", values = { arrive = 30 } }, "world")
+    eq(done, nil) eq(why, "world not saved")
+    eq(Options.get("arrive"), 30, "the copy read back holds it") eq(Options.source("arrive"), "world")
+    local plan = assert(Options.undoPlan(), "undo offered for it")
+    eq(plan.restore[1].id, "arrive")
+end)
+
+test("the undo follows a profile through a rename, and a new profile given the old name is not taken for it", function()
+    fresh()
+    local a = assert(Options.saveProfile("A"))
+    local function undoRow(name)
+        for _, r in ipairs(Actions.profileMenu(Options.findProfile(name))) do if r.id == "undo" then return r end end
+    end
+    assert(Options.applyProfile(a, "session"))
+    assert(Options.renameProfile(a, "B"))
+    eq(undoRow("B").when(), true)
+    assert(Options.saveProfile("A"))
+    eq(undoRow("A").when(), false)
+end)
+
+test("a value set on the page where the world's own could not be taken out is refused, and the world's stays", function()
+    fresh()
+    Options.set("arrive", 40, "world")
+    Store.readOnly = true
+    local ok, why = Options.set("arrive", 20)
+    Store.readOnly = false
+    eq(ok, false) eq(why, "not saved")
+    eq(Options.get("arrive"), 40) eq(page.arrive:getValue(), 15, "the page was not written")
+end)
+
+test("replacing a profile keeps what cannot be read here: a setting the server does not allow, one this version does not know", function()
+    fresh()
+    page.unexplored:setValue(true)
+    assert(Options.saveProfile("Mine"))
+    Options.findProfile("Mine").values.futureThing = 7
+    local wasClient, wasSandbox = isClient, getSandboxOptions
+    isClient = function() return true end
+    getSandboxOptions = function() return { getOptionByName = function() return { getValue = function() return false end } end } end
+    local p = assert(Options.saveProfile("Mine", true))
+    isClient, getSandboxOptions = wasClient, wasSandbox
+    eq(p.values.unexplored, true) eq(p.values.futureThing, 7)
+end)
+
+test("an export goes past a file of its name that is there but not whole", function()
+    fresh()
+    assert(Options.saveProfile("E"))
+    local stamp = getTimestamp
+    getTimestamp = function() return 1700000777 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    files["KnoxAtlas/profiles-1700000777.txt"] = "half a line"
+    eq(Game.exportProfiles(), true)
+    getTimestamp = stamp
+    eq(files["KnoxAtlas/profiles-1700000777.txt"], "half a line", "not written over")
+    assert(files["KnoxAtlas/profiles-1700000777-2.txt"])
+end)
+
+test("what a profile deleted since holds says it is not there", function()
+    fresh()
+    local p = assert(Options.saveProfile("Gone"))
+    local rows = Actions.profileMenu(p)
+    assert(Options.deleteProfile(p))
+    local inner = rows[1].children()
+    eq(#inner, 1) eq(inner[1].label, "That profile is not there any more.")
+end)
+
 -- Export and import -------------------------------------------------------------------------------------------------------------
 
 test("the export holds the profiles and nothing else", function()

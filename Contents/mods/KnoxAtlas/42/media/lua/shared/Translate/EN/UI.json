@@ -1168,7 +1168,7 @@
   "UI_KnoxAtlas_opt_importProfiles_tip": "Reads Zomboid/Lua/KnoxAtlas/import-profiles.txt and asks before adding the profiles in it.",
   "UI_KnoxAtlas_profileChanges": "%1 would change: %2.",
   "UI_KnoxAtlas_profileRefused_newer": "The settings profiles were written by a newer version of KnoxAtlas. This one reads them but does not write over them.",
-  "UI_KnoxAtlas_profileRefused_world_not_saved": "This world's settings could not be saved. They have been read back from their file as it is now. The log says why.",
+  "UI_KnoxAtlas_profileRefused_world_not_saved": "This world's settings could not be saved completely. They have been read back from their file as it is now, which may or may not hold the change; where it does, Undo puts it back. The log says why.",
   "UI_KnoxAtlas_profileRefused_world_loading": "This world is still loading. Try again in a moment.",
   "UI_KnoxAtlas_profileRefused_changed": "Something changed while the question was open, so nothing was done. Ask again to see what it would do now.",
   "UI_KnoxAtlas_profileUndoAsk_page": "Undo applying the settings profile %1 on the Mod Options page?",

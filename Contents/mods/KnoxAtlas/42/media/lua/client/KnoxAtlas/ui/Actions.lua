@@ -1044,7 +1044,8 @@ function Actions.profileMenu(profile)
     local name = profile.name
     local rows = {}
     rows[#rows + 1] = { id = "holds", label = t("profileHolds"), children = function()
-        local p = Options.findProfile(name) or profile
+        local p = Options.findProfile(name)
+        if not p then return { { id = "gone", info = true, label = refusedText("not there") } } end
         local inner = {}
         local flaggedList, flagged = Options.profilePlan(p, "page").flagged, {}
         for _, f in ipairs(flaggedList) do flagged[f.id] = f end
@@ -1062,7 +1063,10 @@ function Actions.profileMenu(profile)
     rows[#rows + 1] = applyRow(name, "world")
     rows[#rows + 1] = applyRow(name, "session")
     rows[#rows + 1] = { id = "undo", label = t("profileUndo", name),
-        when = function() return Options.lastApplied ~= nil and string.lower(Options.lastApplied.name) == string.lower(name), "not the last applied" end,
+        when = function()
+            local p = Options.findProfile(name)
+            return Options.lastApplied ~= nil and p ~= nil and Options.lastApplied.uid == p.uid, "not the last applied"
+        end,
         run = function()
             local plan = Options.undoPlan()
             if not plan then Ask.tell("profile.undo", refusedText("nothing to undo")) return false end

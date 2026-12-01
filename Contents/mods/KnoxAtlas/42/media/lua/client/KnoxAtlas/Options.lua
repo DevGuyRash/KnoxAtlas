@@ -142,11 +142,15 @@ function Options.set(id, value, scope)
         end
         Options.session[id] = nil
     else
-        Options.session[id] = nil
         if Options.world[id] ~= nil then
             Options.world[id] = nil
-            Options.saveWorld()
+            if not Options.saveWorld() then
+                Options.rereadWorld()
+                Options.changed(id)
+                return false, "not saved"
+            end
         end
+        Options.session[id] = nil
         local option = handle and handle:getOption(id)
         if option then
             if option.type == "combobox" then option:setValue(value) else option:setValue(value) end
@@ -199,13 +203,18 @@ function Options.resetAll()
     Options.world = {}
     Options.session = {}
     Options.lastApplied = nil
-    Options.saveWorld()
+    local worldSaved = Options.saveWorld()
+    if not worldSaved then
+        Options.rereadWorld()
+        require("KnoxAtlas/Log").error("options", { what = "this world's own values could not be reset: its settings file was not saved", kept = Options.world })
+    end
     for _, s in ipairs(Options.schema) do
         local option = handle and handle:getOption(s.id)
         if option then option:setValue(s.default) end
     end
     if handle then PZAPI.ModOptions:save() end
     for _, s in ipairs(Options.schema) do Options.changed(s.id) end
+    return worldSaved
 end
 
 -- This world's own values as its file holds them.
@@ -264,6 +273,11 @@ function Options.findProfile(name)
     return nil
 end
 
+-- Each profile in memory has a number of its own (not saved), so the undo follows it through a rename
+-- and a new profile given an old name is not taken for the one that was applied.
+local uids = 0
+local function stamp(p) uids = uids + 1 p.uid = uids return p end
+
 local function held(profile)
     for i, p in ipairs(Options.profiles) do if p == profile then return i end end
     return nil
@@ -292,7 +306,7 @@ function Options.loadProfiles()
         if row.t == "format" then
             if type(row.format) ~= "number" or row.format > Options.PROFILES_FORMAT then Options.profilesNewer = true end
         elseif name and type(row.values) == "table" and #Options.profiles < Options.MOST_PROFILES then
-            Options.profiles[#Options.profiles + 1] = { name = name, values = row.values, at = type(row.at) == "number" and row.at or nil, row = row }
+            Options.profiles[#Options.profiles + 1] = stamp({ name = name, values = row.values, at = type(row.at) == "number" and row.at or nil, row = row })
         else
             Options.profileRows[#Options.profileRows + 1] = row
         end
@@ -327,7 +341,8 @@ end
 
 local function refuse(what, why, extra)
     local entry = { what = what, refused = why }
-    for k, v in pairs(extra or {}) do entry[k] = v end
+    -- `extra` is often not passed, and the game's Lua can leave a stale value in a parameter not passed.
+    if type(extra) == "table" then for k, v in pairs(extra) do entry[k] = v end end
     require("KnoxAtlas/Log").info("options", entry)
     return nil, why
 end
@@ -344,8 +359,16 @@ function Options.saveProfile(name, replace)
     if there and not replace then return refuse("profile not saved", "taken", { name = clean }) end
     if not there and #Options.profiles >= Options.MOST_PROFILES then return refuse("profile not saved", "too many", { name = clean }) end
     local profile = { name = clean, values = Options.current(), at = getTimestamp() }
-    if there then there.values, there.at, there.name = profile.values, profile.at, clean profile = there
-    else Options.profiles[#Options.profiles + 1] = profile end
+    if there then
+        -- What cannot be read here is kept as the profile had it: a setting the server does not allow
+        -- here, and one this version does not know.
+        for id, value in pairs(there.values) do
+            local st = type(id) == "string" and Options.byId[id]
+            if not st or (st.allowed and not st.allowed()) then profile.values[id] = value end
+        end
+        there.values, there.at, there.name = profile.values, profile.at, clean
+        profile = there
+    else Options.profiles[#Options.profiles + 1] = stamp(profile) end
     local ok, failed = saveProfiles()
     if not ok then return refuse("profile not saved", failed, { name = clean }) end
     local n = 0
@@ -493,11 +516,20 @@ function Options.applyProfile(profile, scope, shown)
     local before = {}
     for i, e in ipairs(plan.apply) do before[i] = { id = e.id, value = layerValue(scope, e.id), applied = e.value } end
     local ok, why = writeLayer(scope, plan.apply)
+    -- A world save that failed may still have left the values in the copy read back: what landed can be undone.
+    local landed = before
+    if not ok and scope == "world" then
+        landed = {}
+        for _, b in ipairs(before) do if Options.world[b.id] == b.applied then landed[#landed + 1] = b end end
+    end
     require("KnoxAtlas/Log").info("options", { what = "profile applied", name = profile.name, scope = scope, ok = ok, why = why,
-        changed = described(plan.changes, "from", "to"), held = described(plan.held, "from", "to"), flagged = #plan.flagged, absent = #plan.absent })
+        changed = described(plan.changes, "from", "to"), held = described(plan.held, "from", "to"), flagged = #plan.flagged, absent = #plan.absent,
+        landed = not ok and #landed or nil })
+    if ok or #landed > 0 then
+        Options.applied = (Options.applied or 0) + 1
+        Options.lastApplied = { name = profile.name, uid = profile.uid, scope = scope, before = landed, serial = Options.applied }
+    end
     if not ok then return nil, why end
-    Options.applied = (Options.applied or 0) + 1
-    Options.lastApplied = { name = profile.name, scope = scope, before = before, serial = Options.applied }
     return plan
 end
 
@@ -589,7 +621,7 @@ function Options.importApply(plan)
     if Options.profilesNewer then return refuse("profiles not imported", "newer") end
     local now = Options.importPlan(plan.rows or {}, plan.unreadable)
     if not now or importKey(now) ~= importKey(plan) then return refuse("profiles not imported", "changed") end
-    for _, p in ipairs(now.add) do Options.profiles[#Options.profiles + 1] = p end
+    for _, p in ipairs(now.add) do Options.profiles[#Options.profiles + 1] = stamp(p) end
     local ok, failed = saveProfiles()
     if not ok then return refuse("profiles not imported", failed) end
     require("KnoxAtlas/Log").info("options", { what = "profiles imported", added = #now.add, renamed = now.renamed, bad = now.bad, over = now.over })
@@ -671,7 +703,11 @@ function Options.register()
         if Game.loaded then Game.importProfiles() end
     end)
     handle:addButton("resetAll", "UI_KnoxAtlas_opt_resetAll", "UI_KnoxAtlas_opt_resetAll_tip", function()
-        require("KnoxAtlas/ui/Ask").confirm("options.reset", getText("UI_KnoxAtlas_resetAllAsk"), function() Options.resetAll() end)
+        require("KnoxAtlas/ui/Ask").confirm("options.reset", getText("UI_KnoxAtlas_resetAllAsk"), function()
+            if Options.resetAll() then return true end
+            require("KnoxAtlas/Game").tell("saveFailed")
+            return false
+        end)
     end)
     handle.apply = function() for _, s in ipairs(Options.schema) do Options.changed(s.id) end end
 end

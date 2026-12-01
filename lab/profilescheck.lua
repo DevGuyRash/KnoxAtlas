@@ -34,8 +34,12 @@ Options.set("arrive", 15) Options.unsetWorld("voice") Options.unsetSession("pins
 say("cleared: arrive %s, voice %s, pins %s", state("arrive"), state("voice"), state("pins"))
 local plan = Options.applyProfile(p, "session")
 say("session (only what differs is written): %d written, %d changed; arrive %s, voice %s, pins %s (want 30, false, 30 all @session)", #plan.apply, #plan.changes, state("arrive"), state("voice"), state("pins"))
-Options.loadWorld()
-say("world loaded again: arrive %s, pins %s, undo kept %s (want 15, 60, false)", state("arrive"), state("pins"), tostring(Options.lastApplied ~= nil))
+local here = tostring(getWorld():getWorld())
+Options.loadWorld(here)
+say("the same world loaded again (as Start over does): arrive %s, pins %s, undo kept %s (want 30@session, 30@session, true)", state("arrive"), state("pins"), tostring(Options.lastApplied ~= nil))
+Options.loadWorld(here .. "-elsewhere")
+Options.loadWorld(here)
+say("another world loaded, then this one: arrive %s, pins %s, undo kept %s (want 15, 60, false)", state("arrive"), state("pins"), tostring(Options.lastApplied ~= nil))
 plan = Options.applyProfile(p, "world")
 local own = 0
 for _ in pairs(Options.world) do own = own + 1 end

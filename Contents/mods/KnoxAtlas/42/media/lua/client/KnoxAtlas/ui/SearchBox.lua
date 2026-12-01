@@ -618,7 +618,7 @@ function SearchBox:show(text, job, began)
                 local n = 0
                 for _ in pairs(p.values) do n = n + 1 end
                 local parts = { t("kind_profile") }
-                if Options.lastApplied and string.lower(Options.lastApplied.name) == string.lower(p.name) then parts[2] = t("profileApplied_" .. Options.lastApplied.scope) end
+                if Options.lastApplied and Options.lastApplied.uid == p.uid then parts[2] = t("profileApplied_" .. Options.lastApplied.scope) end
                 subtitle(row, why(result, parts))
                 row.right = t("profileSettings", tostring(n))
                 row.menu = function(_, sx, sy, list) open(Actions.profileMenu(p), { surface = "results", focus = list }, sx, sy) end
