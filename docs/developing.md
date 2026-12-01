@@ -183,6 +183,24 @@ First baseline, commit b566865, plain Lua 5.1 (the instruction, allocation, disk
 
 The same run against an earlier commit (`python3 tools/bench.py ec90ae9 b566865`) pairs every job and shows, for example, memory save 13 percent fewer instructions and the same 1,398,552 bytes, and memory load 28 percent more instructions; nothing here claims a cause. No budget is set from these figures yet: the accepted frame-tail, latency, memory, allocation and disk budgets of the PRD are not stated as numbers for the mod's jobs, so a pass or fail against them is not made here.
 
+### Per-frame cost in the game (SYS-03, SYS-05)
+
+`lab/frames.lua` reads the mod's own per-hook counters (`Log.perf`, timed by `Log.guard` in whole milliseconds; the total over hundreds of calls is unbiased, one call under a millisecond is not resolved) over a window of real frames: `FRAMES="begin"` clears them and holds back the minute's `perf` line, the game runs (walk, drive, keep the map open), and `FRAMES="end"` prints each hook's calls, total, cost a frame and dearest call, frames being the calls of the end-of-frame hook (`work:frame`).
+
+What a call costs in Kahlua (lab batch 11, 42.22.2, single player, drawn by the CPU on two cores, from the REPL, 20,000 calls each): `MeasureStringX` 0.55 us, a vanilla `drawRect` through its Lua wrapper 1.5 us against 0.45 us for the Java call it makes, `worldToUIX` 0.75 us, `Options.get` 2.45 us, `require` of a loaded module 3.4 us, an empty Lua call 0.15 us, a table of four fields 0.45 us. Drawn inside a frame, a draw call costs more than that (about 3 to 4 us each for a saved place's pin, below).
+
+Lab batch 11, the same world and view before and after the frame changes (500 saved places, 46 of them on show at zoom 15.5, a route of three stops followed, the search panel showing 57 results; the machine's load average was 17 before and 40 to 50 after, so the figures are a guide):
+
+| Hook, map open | Before (ms a frame) | After |
+|---|---|---|
+| map:draw | 2.83 | 1.90 |
+| map:dock | 0.45 | 0.05 |
+| rows:draw | 0.42 | 0.30 |
+| search:draw | 0.13 | 0.21 |
+| hud:draw (map closed, walking) | 0.31 | 0.24 |
+
+The saved places cost 2.7 ms a frame before, when all 500 were visited each frame (the map with the list emptied: 0.60), and 1.4 to 1.6 ms after (emptied: 0.42 to 0.48). What is left is drawing the 46 on show, their labels 0.25 ms of it: the engine's own drawing.
+
 ### Memory budget (DAT-08)
 
 `tests/spec/memory.lua` fills each structure to the size its own limit allows (the game's own sizes for what the game defines: 5,451 item groups, 10,000 buildings with 86,446 rooms, 3,554 loot lists of 117,000 entries over 4,539 items, 1,405 recipes, the real streets of Muldraugh, KY when the game's media folder is given) and measures what it holds twice: with `collectgarbage("count")` in plain Lua 5.1, after a full collection before and after, and by counting the tables reachable from the structure and pricing them as the game does (below). It fails when a structure is over its guard in either, when the plain budgets add up to more than 64 MiB or the guards in the game's costs to more than the PRD's 96 MiB, when the total at the measured costs is over 96 MiB (or over the 128 MiB cap). It prints the total with every key string fresh as well. The total is skipped, not passed, where the streets were not measured. The names are made up (random words), so their lengths are a guess. Without the game's media folder the streets are not measured and the test says so as skipped (in its output and in the last line of `tests/run.lua`), not as passed.
