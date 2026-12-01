@@ -131,15 +131,18 @@ function Options.set(id, value, scope)
         Options.changed(id)
         return true
     end
-    Options.session[id] = nil
     if scope == "world" and not s.everywhere then
-        local before = Options.world[id]
         Options.world[id] = value
         if not Options.saveWorld() then
-            Options.world[id] = before
-            return false
+            -- What the file holds now is what a later session reads (Store.save may have written one copy before failing),
+            -- so it is read again rather than guessed; the session's own value is kept.
+            Options.rereadWorld()
+            Options.changed(id)
+            return false, "not saved"
         end
+        Options.session[id] = nil
     else
+        Options.session[id] = nil
         if Options.world[id] ~= nil then
             Options.world[id] = nil
             Options.saveWorld()
@@ -184,8 +187,9 @@ function Options.unsetWorld(id)
     if before == nil then return true end
     Options.world[id] = nil
     if not Options.saveWorld() then
-        Options.world[id] = before
-        return false
+        Options.rereadWorld()
+        Options.changed(id)
+        return false, "not saved"
     end
     Options.changed(id)
     return true
@@ -204,15 +208,26 @@ function Options.resetAll()
     for _, s in ipairs(Options.schema) do Options.changed(s.id) end
 end
 
--- This world's own values, kept with the rest of what is remembered about it.
-function Options.loadWorld()
+-- This world's own values as its file holds them.
+function Options.rereadWorld()
     local Store = require "KnoxAtlas/Store"
-    -- A world loaded is a session begun: what was kept for the last one is gone.
-    Options.world, Options.session, Options.lastApplied = {}, {}, nil
+    Options.world = {}
     for _, row in ipairs(Store.load("settings") or {}) do
         local s = type(row.id) == "string" and Options.byId[row.id]
         if s and not s.everywhere and Options.valid(s, row.value) then Options.world[row.id] = row.value end
     end
+end
+
+-- This world's own values, kept with the rest of what is remembered about it. `world` names the
+-- game's world: another world is another session, so what this session kept is gone (the game also
+-- loads its Lua afresh on the way back to the main menu). The same world loaded again (Start over
+-- begins a new history in it) keeps the session, but not the undo of a profile applied to the world's
+-- old values.
+function Options.loadWorld(world)
+    if world == nil or world ~= Options.sessionWorld then Options.session, Options.lastApplied = {}, nil
+    elseif Options.lastApplied and Options.lastApplied.scope == "world" then Options.lastApplied = nil end
+    Options.sessionWorld = world
+    Options.rereadWorld()
     Options.worldLoaded = true
     for _, s in ipairs(Options.schema) do Options.changed(s.id) end
 end
@@ -230,6 +245,7 @@ end
 -- Profiles -------------------------------------------------------------------------------------
 
 Options.PROFILES = "shared/profiles"
+Options.PROFILES_FORMAT = 1
 Options.MOST_PROFILES = 50
 Options.LONGEST_NAME = 40
 
@@ -248,60 +264,90 @@ function Options.findProfile(name)
     return nil
 end
 
--- The values in force now, of every setting a profile carries.
+local function held(profile)
+    for i, p in ipairs(Options.profiles) do if p == profile then return i end end
+    return nil
+end
+
+-- The values in force now, of every setting a profile carries. A setting the server does not allow
+-- here is left out: its value in force is the default only because it is not allowed, not a choice.
 function Options.current()
     local values = {}
-    for _, s in ipairs(Options.schema) do if layered(s) then values[s.id] = Options.get(s.id) end end
+    for _, s in ipairs(Options.schema) do
+        if layered(s) and not (s.allowed and not s.allowed()) then values[s.id] = Options.get(s.id) end
+    end
     return values
 end
 
--- The profiles file: profile rows, and rows this version does not read (a newer version's, or
--- edited by hand), which are kept as they are and written back with the rest. Lines that cannot
--- be read at all are set aside by Store before anything is written over them, and if that fails
--- nothing is written (Store.blocked).
+-- The profiles file: a row saying its format, profile rows, and rows this version does not read (a
+-- newer version's, or edited by hand), which are kept as they are and written back with the rest.
+-- Lines that cannot be read at all are set aside by Store before anything is written over them, and
+-- if that fails nothing is written (Store.blocked). A file of a newer format is only read.
 function Options.loadProfiles()
     local Store = require "KnoxAtlas/Store"
     local rows, damaged = Store.load(Options.PROFILES, function(row) return type(row) == "table" and row or nil end)
-    Options.profiles, Options.profileRows = {}, {}
+    Options.profiles, Options.profileRows, Options.profilesNewer = {}, {}, false
     for _, row in ipairs(rows or {}) do
         local name = row.t == "profile" and Options.profileName(row.name)
-        if name and type(row.values) == "table" and #Options.profiles < Options.MOST_PROFILES then
-            Options.profiles[#Options.profiles + 1] = { name = name, values = row.values, at = type(row.at) == "number" and row.at or nil }
+        if row.t == "format" then
+            if type(row.format) ~= "number" or row.format > Options.PROFILES_FORMAT then Options.profilesNewer = true end
+        elseif name and type(row.values) == "table" and #Options.profiles < Options.MOST_PROFILES then
+            Options.profiles[#Options.profiles + 1] = { name = name, values = row.values, at = type(row.at) == "number" and row.at or nil, row = row }
         else
             Options.profileRows[#Options.profileRows + 1] = row
         end
     end
     Options.profilesLoaded = true
-    require("KnoxAtlas/Log").info("options", { what = "profiles read", profiles = #Options.profiles, kept = #Options.profileRows, damaged = damaged or false, file = rows ~= nil })
+    require("KnoxAtlas/Log").info("options", { what = "profiles read", profiles = #Options.profiles, kept = #Options.profileRows, damaged = damaged or false,
+        file = rows ~= nil, newer = Options.profilesNewer })
 end
 
+-- A profile as a row: the fields of the row it was read from that this version does not know (a newer version's) kept as
+-- they were, under the name, values and date it has now.
+local function profileRow(p)
+    local row = {}
+    for k, v in pairs(p.row or {}) do row[k] = v end
+    row.t, row.name, row.values, row.at = "profile", p.name, p.values, p.at
+    return row
+end
+
+-- Saves the profiles: true, or false and why. When the save fails, Store.save may still have written one whole copy (the
+-- one it writes first), which is the one a later read takes, so the profiles are read back from the file: what is in
+-- memory is then what the file says, whether or not the change took, never a guess that it did not.
 local function saveProfiles()
+    if Options.profilesNewer then return false, "newer" end
     local Store = require "KnoxAtlas/Store"
-    local rows = {}
-    for _, p in ipairs(Options.profiles) do rows[#rows + 1] = { t = "profile", name = p.name, values = p.values, at = p.at } end
+    local rows = { { t = "format", format = Options.PROFILES_FORMAT } }
+    for _, p in ipairs(Options.profiles) do rows[#rows + 1] = profileRow(p) end
     for _, row in ipairs(Options.profileRows) do rows[#rows + 1] = row end
-    return Store.save(Options.PROFILES, rows)
+    if Store.save(Options.PROFILES, rows) then return true end
+    Options.loadProfiles()
+    return false, "not saved"
+end
+
+local function refuse(what, why, extra)
+    local entry = { what = what, refused = why }
+    for k, v in pairs(extra or {}) do entry[k] = v end
+    require("KnoxAtlas/Log").info("options", entry)
+    return nil, why
 end
 
 -- Saves the values in force as a profile. One of the same name is replaced only when `replace`
--- says so. Returns the profile, or nil and why ("still loading", "no name", "too long", "taken",
--- "too many", "not saved"); nothing is changed when it is refused.
+-- says so. Returns the profile, or nil and why ("still loading", "newer", "no name", "too long",
+-- "taken", "too many", "not saved"); nothing is changed when it is refused.
 function Options.saveProfile(name, replace)
-    if not Options.profilesLoaded then return nil, "still loading" end
+    if not Options.profilesLoaded then return refuse("profile not saved", "still loading") end
+    if Options.profilesNewer then return refuse("profile not saved", "newer") end
     local clean, why = Options.profileName(name)
-    if not clean then return nil, why end
+    if not clean then return refuse("profile not saved", why) end
     local there = Options.findProfile(clean)
-    if there and not replace then return nil, "taken" end
-    if not there and #Options.profiles >= Options.MOST_PROFILES then return nil, "too many" end
+    if there and not replace then return refuse("profile not saved", "taken", { name = clean }) end
+    if not there and #Options.profiles >= Options.MOST_PROFILES then return refuse("profile not saved", "too many", { name = clean }) end
     local profile = { name = clean, values = Options.current(), at = getTimestamp() }
-    local before = there and { values = there.values, at = there.at, name = there.name }
     if there then there.values, there.at, there.name = profile.values, profile.at, clean profile = there
     else Options.profiles[#Options.profiles + 1] = profile end
-    if not saveProfiles() then
-        if there then there.values, there.at, there.name = before.values, before.at, before.name
-        else table.remove(Options.profiles) end
-        return nil, "not saved"
-    end
+    local ok, failed = saveProfiles()
+    if not ok then return refuse("profile not saved", failed, { name = clean }) end
     local n = 0
     for _ in pairs(profile.values) do n = n + 1 end
     require("KnoxAtlas/Log").info("options", { what = "profile saved", name = clean, replaced = there ~= nil, settings = n })
@@ -309,37 +355,53 @@ function Options.saveProfile(name, replace)
 end
 
 function Options.renameProfile(profile, name)
+    if not held(profile) then return refuse("profile not renamed", "not there", { name = profile.name }) end
     local clean, why = Options.profileName(name)
-    if not clean then return false, why end
+    if not clean then return refuse("profile not renamed", why) end
     local there = Options.findProfile(clean)
-    if there and there ~= profile then return false, "taken" end
+    if there and there ~= profile then return refuse("profile not renamed", "taken", { name = clean }) end
     local before = profile.name
     profile.name = clean
-    if not saveProfiles() then profile.name = before return false, "not saved" end
+    local ok, failed = saveProfiles()
+    if not ok then return refuse("profile not renamed", failed, { from = before, to = clean }) end
     require("KnoxAtlas/Log").info("options", { what = "profile renamed", from = before, to = clean })
     return true
 end
 
 function Options.deleteProfile(profile)
-    for i, p in ipairs(Options.profiles) do
-        if p == profile then
-            table.remove(Options.profiles, i)
-            if not saveProfiles() then table.insert(Options.profiles, i, profile) return false, "not saved" end
-            if Options.lastApplied and Options.lastApplied.profile == profile then Options.lastApplied.profile = nil end
-            require("KnoxAtlas/Log").info("options", { what = "profile deleted", name = profile.name })
-            return true
-        end
-    end
-    return false, "not there"
+    local i = held(profile)
+    if not i then return refuse("profile not deleted", "not there", { name = profile.name }) end
+    table.remove(Options.profiles, i)
+    local ok, failed = saveProfiles()
+    if not ok then return refuse("profile not deleted", failed, { name = profile.name }) end
+    require("KnoxAtlas/Log").info("options", { what = "profile deleted", name = profile.name })
+    return true
+end
+
+-- What the page holds for a setting, as Options.get would take it.
+local function pageOr(s)
+    local v = page(s.id)
+    if v == nil or not Options.valid(s, v) then return s.default end
+    return v
+end
+
+-- What a layer shows for a setting before anything closer: the value it would put in force.
+local function layerShows(scope, s)
+    if scope == "session" then return Options.get(s.id) end
+    if scope == "world" and Options.world[s.id] ~= nil then return Options.world[s.id] end
+    return pageOr(s)
 end
 
 -- What applying a profile to a layer ("session", "world" or "page") would do, before anything is
--- done: `apply` the values written ({ id, value }), `changes` the settings whose value in force
--- changes ({ id, from, to }), `held` those written but still overridden by a closer layer ({ id, by }),
+-- done. Only values that differ from what the layer shows are written, so a setting the profile
+-- agrees with keeps following the layer it follows now. `apply` the values written ({ id, value }),
+-- `changes` those whose value in force changes ({ id, from, to }), `held` those written but still
+-- overridden by a closer layer ({ id, by, from, to }; together the two are everything written),
 -- `flagged` the values that are not applied and why ({ id, value, why }: "unknown" setting, "key",
--- "invalid" for this setting, "everywhere" (a setting with no value per world), or "not allowed"),
--- and `absent` the settings the profile says nothing of, which stay as they are. A value that cannot
--- be honoured is kept in the profile and flagged, never swapped for one close to it.
+-- "invalid" for this setting, "everywhere" (a setting with no value per world), or "not allowed"
+-- here by the server, whatever the value), and `absent` the settings the profile says nothing of,
+-- which stay as they are. A value that cannot be honoured is kept in the profile and flagged, never
+-- swapped for one close to it.
 function Options.profilePlan(profile, scope)
     local plan = { apply = {}, changes = {}, held = {}, flagged = {}, absent = {} }
     local values = profile.values
@@ -350,14 +412,17 @@ function Options.profilePlan(profile, scope)
         elseif not layered(s) then plan.flagged[#plan.flagged + 1] = { id = s.id, value = value, why = "key" }
         elseif not Options.valid(s, value) then plan.flagged[#plan.flagged + 1] = { id = s.id, value = value, why = "invalid" }
         elseif scope == "world" and s.everywhere then plan.flagged[#plan.flagged + 1] = { id = s.id, value = value, why = "everywhere" }
-        elseif s.allowed and value ~= s.default and not s.allowed() then plan.flagged[#plan.flagged + 1] = { id = s.id, value = value, why = "not allowed" }
+        elseif s.allowed and not s.allowed() then plan.flagged[#plan.flagged + 1] = { id = s.id, value = value, why = "not allowed" }
         else
-            plan.apply[#plan.apply + 1] = { id = s.id, value = value }
-            local by = nil
-            if scope ~= "session" and Options.session[s.id] ~= nil then by = "session"
-            elseif scope == "page" and not s.everywhere and Options.world[s.id] ~= nil then by = "world" end
-            if by then plan.held[#plan.held + 1] = { id = s.id, by = by }
-            elseif value ~= Options.get(s.id) then plan.changes[#plan.changes + 1] = { id = s.id, from = Options.get(s.id), to = value } end
+            local shows = layerShows(scope, s)
+            if value ~= shows then
+                plan.apply[#plan.apply + 1] = { id = s.id, value = value }
+                local by = nil
+                if scope ~= "session" and Options.session[s.id] ~= nil then by = "session"
+                elseif scope == "page" and not s.everywhere and Options.world[s.id] ~= nil then by = "world" end
+                if by then plan.held[#plan.held + 1] = { id = s.id, by = by, from = shows, to = value }
+                else plan.changes[#plan.changes + 1] = { id = s.id, from = Options.get(s.id), to = value } end
+            end
         end
     end
     local unknown = {}
@@ -365,6 +430,16 @@ function Options.profilePlan(profile, scope)
     table.sort(unknown)
     for _, id in ipairs(unknown) do plan.flagged[#plan.flagged + 1] = { id = id, value = values[id], why = "unknown" } end
     return plan
+end
+
+-- A plan in one line, to tell whether what would be done is still what the player was shown.
+function Options.planKey(plan)
+    local parts = {}
+    for _, e in ipairs(plan.apply) do parts[#parts + 1] = e.id .. "=" .. tostring(e.value) end
+    for _, c in ipairs(plan.changes) do parts[#parts + 1] = "c:" .. c.id .. ":" .. tostring(c.from) end
+    for _, h in ipairs(plan.held) do parts[#parts + 1] = "h:" .. h.id .. ":" .. h.by end
+    for _, f in ipairs(plan.flagged) do parts[#parts + 1] = "f:" .. f.id .. ":" .. f.why end
+    return table.concat(parts, ",")
 end
 
 -- The value a layer holds for a setting (nil where it holds none).
@@ -375,16 +450,17 @@ local function layerValue(scope, id)
 end
 
 -- Writes values into a layer: { { id, value } }. A nil value takes the setting out of the
--- session or world layer. All or nothing: a world file not saved puts every value back.
+-- session or world layer. All or nothing: when the world file is not saved, its values are read
+-- back from the file (a copy may have been written before the save failed).
 local function writeLayer(scope, entries)
     if scope == "session" then
         for _, e in ipairs(entries) do Options.session[e.id] = e.value end
     elseif scope == "world" then
-        local before = {}
-        for i, e in ipairs(entries) do before[i] = Options.world[e.id] Options.world[e.id] = e.value end
+        for _, e in ipairs(entries) do Options.world[e.id] = e.value end
         if not Options.saveWorld() then
-            for i, e in ipairs(entries) do Options.world[e.id] = before[i] end
-            return false, "not saved"
+            Options.rereadWorld()
+            for _, e in ipairs(entries) do Options.changed(e.id) end
+            return false, "world not saved"
         end
     else
         if not handle then return false, "no page" end
@@ -398,32 +474,55 @@ local function writeLayer(scope, entries)
     return true
 end
 
+local function described(list, from, to)
+    local out = {}
+    for i, e in ipairs(list) do out[i] = string.format("%s=%s>%s", e.id, tostring(e[from]), tostring(e[to])) end
+    return table.concat(out, " ")
+end
+
 -- Applies a profile to a layer, as `profilePlan` says, and keeps what the layer held before so it
--- can be undone. Returns the plan, or nil and why.
-function Options.applyProfile(profile, scope)
-    if scope == "world" and not Options.worldLoaded then return nil, "still loading" end
+-- can be undone. `shown`, the planKey of the plan the player was shown, refuses ("changed") when
+-- what would be done now is not that. Returns the plan, or nil and why.
+function Options.applyProfile(profile, scope, shown)
     if scope ~= "session" and scope ~= "world" then scope = "page" end
+    if scope == "world" and not Options.worldLoaded then return refuse("profile not applied", "world loading", { name = profile.name, scope = scope }) end
     local plan = Options.profilePlan(profile, scope)
+    if shown and Options.planKey(plan) ~= shown then return refuse("profile not applied", "changed", { name = profile.name, scope = scope }) end
     local before = {}
-    for i, e in ipairs(plan.apply) do before[i] = { id = e.id, value = layerValue(scope, e.id) } end
+    for i, e in ipairs(plan.apply) do before[i] = { id = e.id, value = layerValue(scope, e.id), applied = e.value } end
     local ok, why = writeLayer(scope, plan.apply)
     require("KnoxAtlas/Log").info("options", { what = "profile applied", name = profile.name, scope = scope, ok = ok, why = why,
-        written = #plan.apply, changed = #plan.changes, held = #plan.held, flagged = #plan.flagged, absent = #plan.absent })
+        changed = described(plan.changes, "from", "to"), held = described(plan.held, "from", "to"), flagged = #plan.flagged, absent = #plan.absent })
     if not ok then return nil, why end
-    Options.lastApplied = { profile = profile, name = profile.name, scope = scope, before = before }
+    Options.lastApplied = { name = profile.name, scope = scope, before = before }
     return plan
 end
 
--- Puts back what the last profile applied had written over, in the layer it went to. A world
--- loaded since starts a session and forgets it (loadWorld).
-function Options.undoProfile()
+-- What undoing the last profile would do: `restore` the settings put back ({ id, from, to }, in the
+-- layer it went to) and `kept` those changed again since (the layer no longer holds what the
+-- profile wrote), which undo leaves as they are. nil when there is nothing to undo.
+function Options.undoPlan()
     local last = Options.lastApplied
-    if not last then return false, "nothing to undo" end
-    local ok, why = writeLayer(last.scope, last.before)
-    require("KnoxAtlas/Log").info("options", { what = "profile undone", name = last.name, scope = last.scope, ok = ok, why = why, settings = #last.before })
-    if not ok then return false, why end
+    if not last then return nil end
+    local plan = { name = last.name, scope = last.scope, restore = {}, kept = {} }
+    for _, b in ipairs(last.before) do
+        if layerValue(last.scope, b.id) == b.applied then plan.restore[#plan.restore + 1] = { id = b.id, value = b.value, from = b.applied, to = b.value }
+        else plan.kept[#plan.kept + 1] = { id = b.id } end
+    end
+    return plan
+end
+
+-- Puts back what the last profile applied had written over, in the layer it went to, except what was
+-- changed again since. A world loaded since forgets it (loadWorld).
+function Options.undoProfile()
+    local plan = Options.undoPlan()
+    if not plan then return refuse("profile not undone", "nothing to undo") end
+    local ok, why = writeLayer(plan.scope, plan.restore)
+    require("KnoxAtlas/Log").info("options", { what = "profile undone", name = plan.name, scope = plan.scope, ok = ok, why = why,
+        restored = described(plan.restore, "from", "to"), kept = #plan.kept })
+    if not ok then return nil, why end
     Options.lastApplied = nil
-    return true
+    return plan
 end
 
 -- Profiles as rows of a file to keep or take to another computer: settings only, nothing of what
@@ -431,7 +530,7 @@ end
 Options.EXPORT_KIND = "KnoxAtlas settings profiles"
 function Options.exportRows()
     local rows = { { kind = Options.EXPORT_KIND, format = 1 } }
-    for _, p in ipairs(Options.profiles) do rows[#rows + 1] = { t = "profile", name = p.name, values = p.values, at = p.at } end
+    for _, p in ipairs(Options.profiles) do rows[#rows + 1] = profileRow(p) end
     return rows
 end
 
@@ -442,7 +541,7 @@ function Options.importPlan(rows, unreadable)
     local head = rows[1]
     if type(head) ~= "table" or head.kind ~= Options.EXPORT_KIND then return nil, "not ours" end
     if type(head.format) ~= "number" or head.format > 1 then return nil, "newer" end
-    local plan, taken = { add = {}, renamed = 0, bad = unreadable or 0, over = 0 }, {}
+    local plan, taken = { add = {}, renamed = 0, bad = unreadable or 0, over = 0, rows = rows, unreadable = unreadable }, {}
     for _, p in ipairs(Options.profiles) do taken[string.lower(p.name)] = true end
     for i = 2, #rows do
         local row = rows[i]
@@ -458,20 +557,28 @@ function Options.importPlan(rows, unreadable)
             end
             if final ~= name then plan.renamed = plan.renamed + 1 end
             taken[string.lower(final)] = true
-            plan.add[#plan.add + 1] = { name = final, values = row.values, at = type(row.at) == "number" and row.at or nil }
+            plan.add[#plan.add + 1] = { name = final, values = row.values, at = type(row.at) == "number" and row.at or nil, row = row }
         end
     end
     return plan
 end
 
+local function importKey(plan)
+    local names = {}
+    for i, p in ipairs(plan.add) do names[i] = p.name end
+    return table.concat(names, "\n") .. "|" .. plan.bad .. "|" .. plan.over
+end
+
+-- Adds what an import plan says, if it is still what it says (profiles saved or renamed while the
+-- question was open would change the names or the count): true, or false and why.
 function Options.importApply(plan)
-    local n = #Options.profiles
-    for _, p in ipairs(plan.add) do Options.profiles[#Options.profiles + 1] = p end
-    if not saveProfiles() then
-        for i = #Options.profiles, n + 1, -1 do Options.profiles[i] = nil end
-        return false
-    end
-    require("KnoxAtlas/Log").info("options", { what = "profiles imported", added = #plan.add, renamed = plan.renamed, bad = plan.bad, over = plan.over })
+    if Options.profilesNewer then return refuse("profiles not imported", "newer") end
+    local now = Options.importPlan(plan.rows or {}, plan.unreadable)
+    if not now or importKey(now) ~= importKey(plan) then return refuse("profiles not imported", "changed") end
+    for _, p in ipairs(now.add) do Options.profiles[#Options.profiles + 1] = p end
+    local ok, failed = saveProfiles()
+    if not ok then return refuse("profiles not imported", failed) end
+    require("KnoxAtlas/Log").info("options", { what = "profiles imported", added = #now.add, renamed = now.renamed, bad = now.bad, over = now.over })
     return true
 end
 

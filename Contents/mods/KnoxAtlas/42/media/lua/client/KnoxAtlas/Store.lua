@@ -313,7 +313,12 @@ end
 -- and gets a separate history, anything closer as a restored backup. A server wiped
 -- without either changing cannot be told apart; Store.startOver is for that.
 function Store.open(worldAgeHours)
-    Store.readOnly, Store.broken, Store.blocked, Store.ledgerSeen = false, {}, {}, nil
+    -- What is known of a shared file (a copy not to trust, a file whose unreadable lines could not be set aside) is not
+    -- this world's, so it outlives the world being opened again (Start over opens it again without reading them again).
+    local broken, blocked = {}, {}
+    for name, v in pairs(Store.broken) do if shared(name) then broken[name] = v end end
+    for name, v in pairs(Store.blocked) do if shared(name) then blocked[name] = v end end
+    Store.readOnly, Store.broken, Store.blocked, Store.ledgerSeen = false, broken, blocked, nil
     local base = Store.worldKey()
     Store.world = base
     local meta = Store.load("world")

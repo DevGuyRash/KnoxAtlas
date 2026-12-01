@@ -965,7 +965,7 @@ local function loader()
     return function()
         if stage == 1 then
             Store.open(getGameTime():getWorldAgeHours())
-            Options.loadWorld()
+            Options.loadWorld(tostring(getWorld():getWorld()))
             if not Options.profilesLoaded then Options.loadProfiles() end
             stage = 1.2
         elseif stage == 1.2 then
@@ -1625,8 +1625,12 @@ local PROFILES_IN = "import-profiles.txt"
 function Game.exportProfiles()
     local Ask = require "KnoxAtlas/ui/Ask"
     if #Options.profiles == 0 then Ask.tell("profiles.export", getText("UI_KnoxAtlas_profilesNone")) return false end
-    local name = string.format("profiles-%d.txt", getTimestamp())
-    local ok = Store.writeFile(name, Options.exportRows())
+    -- A new file, never over one there: a second export in the same second takes the next free name.
+    local stamp, name, ok = getTimestamp(), nil, false
+    for n = 1, 20 do
+        name = n == 1 and string.format("profiles-%d.txt", stamp) or string.format("profiles-%d-%d.txt", stamp, n)
+        if not Store.readFile(name, 1000) then ok = Store.writeFile(name, Options.exportRows()) break end
+    end
     Log.info("store", { what = "profiles exported", ok = ok, profiles = #Options.profiles, file = name })
     if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end
     return ok
@@ -1673,8 +1677,8 @@ function Game.importProfiles()
         return
     end
     Ask.confirm("profiles.import", getText("UI_KnoxAtlas_profilesImportAsk", tostring(#plan.add), tostring(plan.renamed), tostring(plan.bad), tostring(plan.over)), function()
-        local ok = Options.importApply(plan)
-        if not ok then Game.tell("saveFailed") end
+        local ok, why = Options.importApply(plan)
+        if not ok then Ask.tell("profiles.import", getText("UI_KnoxAtlas_profileRefused_" .. string.gsub(why or "not saved", " ", "_"))) end
         return ok
     end)
 end

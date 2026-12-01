@@ -197,6 +197,51 @@ test("a profile that could not be saved is not kept, and one replaced keeps what
     Store.blocked["shared/profiles"] = nil
 end)
 
+-- Store.save writes the copy that cannot be trusted first (".new"), then the main file. A main file that does not reach its end
+-- marker leaves the new copy whole, and that is the one a later read takes.
+local function failMainOnce(path)
+    local real = getFileWriter
+    getFileWriter = function(at, ...)
+        local w = real(at, ...)
+        if at ~= path then return w end
+        getFileWriter = real
+        local inner = w.write
+        return { write = function(self, text) if text ~= "#end" then inner(self, text) end end, close = w.close }
+    end
+end
+
+test("a deletion whose save failed after the first copy is said as not saved, and what is shown is what the file now holds", function()
+    fresh()
+    assert(Options.saveProfile("Keep")) assert(Options.saveProfile("Drop"))
+    failMainOnce(PROFILES)
+    local ok, why = Options.deleteProfile(Options.findProfile("Drop"))
+    eq(ok, nil) eq(why, "not saved")
+    local shown = #Options.profiles
+    Options.loadProfiles()
+    eq(#Options.profiles, shown, "what is shown is what a later read finds")
+    eq(Options.findProfile("Drop"), nil, "the copy written first held the deletion")
+end)
+
+test("a session's value moved to the world is kept in the session when the world could not be saved", function()
+    fresh()
+    Options.set("arrive", 50, "session")
+    Store.readOnly = true
+    local ok, why = Options.set("arrive", 50, "world")
+    Store.readOnly = false
+    eq(ok, false) eq(why, "not saved")
+    eq(Options.get("arrive"), 50) eq(Options.source("arrive"), "session")
+end)
+
+test("fields of a profile row this version does not know are kept when the profiles are saved", function()
+    fresh()
+    files[PROFILES] = '{"t":"profile","name":"Future","values":{"arrive":20},"futureField":{"keep":"history"}}\n#end'
+    Options.loadProfiles()
+    assert(Options.saveProfile("Other"))
+    assert(files[PROFILES]:find('"futureField":{"keep":"history"}', 1, true), "kept")
+    Options.loadProfiles()
+    eq(Options.findProfile("Future").values.arrive, 20)
+end)
+
 test("profiles are saved while this world is read-only: the file is not this world's", function()
     fresh()
     Store.readOnly = true
@@ -224,9 +269,10 @@ test("the plan of applying says what changes, what a closer layer holds, what is
     Options.set("voice", true, "session")
     local plan = Options.profilePlan(profile, "world")
     local function ids(list) local out = {} for _, e in ipairs(list) do out[#out + 1] = e.id end return table.concat(out, ",") end
-    -- In schema order: voice (held by the session), arrive (changes), pins (not a step of 10 from 10), results (the default: no
-    -- change), delay (the same in every world, so not for one world), and key, then the setting this version does not know.
-    eq(ids(plan.apply), "voice,arrive,results")
+    -- In schema order: voice (held by the session), arrive (changes), pins (not a step of 10 from 10), results (the value the
+    -- world already shows, its default, so not written: it keeps following the page), delay (the same in every world, so not
+    -- for one world), and key, then the setting this version does not know.
+    eq(ids(plan.apply), "voice,arrive")
     eq(ids(plan.changes), "arrive") eq(plan.changes[1].from, 15) eq(plan.changes[1].to, 45)
     eq(ids(plan.held), "voice") eq(plan.held[1].by, "session")
     eq(ids(plan.flagged), "key,pins,delay,futureThing")
@@ -247,17 +293,28 @@ end)
 
 test("what is asked before applying names each change in the player's words", function()
     fresh()
-    Options.set("labels", false, "world")
+    Options.set("labels", false) Options.set("labels", false, "world")
     local profile = { name = "Quiet", values = { voice = false, arrive = 30, labels = true, size = 3 } }
     local text = Actions.profileText(profile, "page", Options.profilePlan(profile, "page"))
     local lines = {}
     for line in (text:gsub("\\n", "\n") .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
     eq(lines[1], "Apply the settings profile Quiet on the Mod Options page, for every world?")
-    eq(lines[3], getText("UI_KnoxAtlas_opt_voice") .. ": On to Off")
-    eq(lines[4], getText("UI_KnoxAtlas_opt_arrive") .. ": 15 to 30")
-    eq(lines[6], "Written, but this world keeps its own value of: " .. getText("UI_KnoxAtlas_opt_labels"))
-    eq(lines[8], "Not used, and kept in the profile as they are: " .. getText("UI_KnoxAtlas_opt_size") .. " (a value this setting cannot hold)")
-    assert(lines[10]:find("^Not in the profile, so left as they are: "), "and what it says nothing of")
+    eq(lines[3], "2 would change: " .. getText("UI_KnoxAtlas_opt_voice") .. ": On to Off; " .. getText("UI_KnoxAtlas_opt_arrive") .. ": 15 to 30.")
+    eq(lines[5], "Written for every world, but this world keeps its own value of these, so here they stay as they are: " .. getText("UI_KnoxAtlas_opt_labels") .. ": Off to On.")
+    eq(lines[7], "Not used, and kept in the profile as they are: " .. getText("UI_KnoxAtlas_opt_size") .. " (a value this setting cannot hold)")
+    assert(lines[9]:find("^Not in the profile, so left as they are: "), "and what it says nothing of")
+end)
+
+test("every change is named, however many there are", function()
+    fresh()
+    -- Every on/off setting turned the other way: 16 of them in the schema (counted by hand), each a change.
+    local values, n = {}, 0
+    for _, st in ipairs(Options.schema) do if st.kind == "tick" then values[st.id] = not st.default n = n + 1 end end
+    eq(n, 16)
+    local profile = { name = "Flip", values = values }
+    local text = Actions.profileText(profile, "page", Options.profilePlan(profile, "page"))
+    assert(text:find("16 would change: ", 1, true))
+    for id in pairs(values) do assert(text:find(getText("UI_KnoxAtlas_opt_" .. id) .. ": ", 1, true), id) end
 end)
 
 test("no change is said as such", function()
@@ -271,15 +328,15 @@ end)
 
 test("applied on the page, a profile writes the page; the world's own value stays and still holds; undo puts the page back", function()
     fresh()
-    Options.set("labels", false, "world")
+    Options.set("labels", false) Options.set("labels", false, "world")
     local before = saves
     local plan = assert(Options.applyProfile({ name = "P", values = { arrive = 30, labels = true } }, "page"))
     eq(#plan.changes, 1) eq(#plan.held, 1)
     eq(page.arrive:getValue(), 30) eq(page.labels:getValue(), true, "written on the page")
     eq(Options.get("labels"), false, "this world's own value kept") eq(Options.world.labels, false)
     eq(saves, before + 1, "the page saved once")
-    eq(Options.undoProfile(), true)
-    eq(page.arrive:getValue(), 15) eq(page.labels:getValue(), true, "what the page held before (its default)")
+    assert(Options.undoProfile())
+    eq(page.arrive:getValue(), 15) eq(page.labels:getValue(), false, "what the page held before")
     eq(select(2, Options.undoProfile()), "nothing to undo")
 end)
 
@@ -292,7 +349,7 @@ test("applied to this world, the values are saved with the world; undo takes the
     -- Loading the world began a session: the profile's undo went with the last one.
     eq(select(2, Options.undoProfile()), "nothing to undo")
     assert(Options.applyProfile({ name = "W2", values = { arrive = 45 } }, "world"))
-    eq(Options.undoProfile(), true) eq(Options.get("arrive"), 30, "the world's own value before it")
+    assert(Options.undoProfile()) eq(Options.get("arrive"), 30, "the world's own value before it")
 end)
 
 test("applied for this session, the values hold until the world is loaded again", function()
@@ -308,7 +365,7 @@ test("a profile not applied to the world because the world could not be saved ch
     Store.readOnly = true
     local done, why = Options.applyProfile({ name = "W", values = { arrive = 30, voice = false } }, "world")
     Store.readOnly = false
-    eq(done, nil) eq(why, "not saved")
+    eq(done, nil) eq(why, "world not saved")
     eq(Options.get("arrive"), 15) eq(Options.get("voice"), true) eq(Options.lastApplied, nil)
 end)
 
@@ -326,6 +383,130 @@ test("a profile's menu applies to each layer after asking, and offers undo only 
     Ask.confirm = was
     assert(asked:find("for this session only", 1, true), "asked before applying")
     eq(Options.lastApplied.scope, "session") eq(row("undo").when(), true)
+end)
+
+-- Found by review ---------------------------------------------------------------------------------------------------------------
+
+test("opening the world again (Start over) keeps the guard on a profiles file that could not be set aside", function()
+    fresh()
+    Store.blocked["shared/profiles"] = true
+    Store.broken["shared/profiles"] = "main"
+    Store.open(1)
+    eq(Store.blocked["shared/profiles"], true) eq(Store.broken["shared/profiles"], "main")
+    eq(select(2, Options.saveProfile("After")), "not saved", "still refused")
+    Store.blocked["shared/profiles"], Store.broken["shared/profiles"] = nil, nil
+end)
+
+test("the same world loaded again keeps this session's values; another world does not", function()
+    fresh()
+    Options.loadWorld("Muldraugh")
+    Options.set("pins", 30, "session")
+    assert(Options.applyProfile({ name = "W", values = { arrive = 30 } }, "world"))
+    Options.loadWorld("Muldraugh")
+    eq(Options.get("pins"), 30, "Start over in the same world: the session goes on")
+    eq(Options.lastApplied, nil, "but not the undo of values written into the world's old history")
+    Options.loadWorld("Riverside")
+    eq(Options.get("pins"), 60)
+end)
+
+test("a setting the server does not allow is left out of a profile saved there, and never written by one, whatever its value", function()
+    fresh()
+    page.unexplored:setValue(true) -- chosen in single player
+    local wasClient, wasSandbox = isClient, getSandboxOptions
+    isClient = function() return true end
+    getSandboxOptions = function() return { getOptionByName = function() return { getValue = function() return false end } end } end
+    local p = assert(Options.saveProfile("On a server"))
+    local plan = Options.profilePlan({ name = "X", values = { unexplored = false } }, "page")
+    isClient, getSandboxOptions = wasClient, wasSandbox
+    eq(p.values.unexplored, nil, "not recorded as if chosen")
+    eq(#plan.apply, 0) eq(plan.flagged[1].why, "not allowed")
+    eq(page.unexplored:getValue(), true, "the page keeps the single player choice")
+end)
+
+test("applied to this world, only the values that differ are written: the rest go on following the page", function()
+    fresh()
+    local p = assert(Options.saveProfile("All")) -- every value the page shows now
+    Options.set("arrive", 45)
+    local plan = assert(Options.applyProfile(p, "world"))
+    eq(#plan.apply, 1) eq(plan.apply[1].id, "arrive") eq(plan.changes[1].from, 45) eq(plan.changes[1].to, 15)
+    local n = 0
+    for _ in pairs(Options.world) do n = n + 1 end
+    eq(n, 1, "only arrive is this world's own")
+    Options.set("pins", 90) eq(Options.get("pins"), 90, "a setting it agreed with still follows the page")
+end)
+
+test("undo leaves a setting changed again since, and says so before it is done", function()
+    fresh()
+    assert(Options.applyProfile({ name = "U", values = { arrive = 30, pins = 30 } }, "page"))
+    Options.set("pins", 90)
+    local plan = Options.undoPlan()
+    eq(#plan.restore, 1) eq(plan.restore[1].id, "arrive") eq(#plan.kept, 1) eq(plan.kept[1].id, "pins")
+    local text = Actions.undoText(plan)
+    assert(text:find("Put back: " .. getText("UI_KnoxAtlas_opt_arrive") .. ": 30 to 15.", 1, true), text)
+    assert(text:find("so left as you set them: " .. getText("UI_KnoxAtlas_opt_pins"), 1, true), text)
+    assert(Options.undoProfile())
+    eq(Options.get("arrive"), 15) eq(Options.get("pins"), 90, "the later choice kept")
+end)
+
+test("a profiles file of a newer format is read and not written over", function()
+    fresh()
+    files[PROFILES] = '{"t":"format","format":2}\n{"t":"profile","name":"From later","values":{"arrive":20}}\n#end'
+    Options.loadProfiles()
+    eq(#Options.profiles, 1)
+    local before = files[PROFILES]
+    eq(select(2, Options.saveProfile("Mine")), "newer")
+    eq(select(2, Options.deleteProfile(Options.profiles[1])), "newer")
+    eq(files[PROFILES], before, "the file is as it was")
+end)
+
+test("the file this version writes says its format, and reads back", function()
+    fresh()
+    assert(Options.saveProfile("F"))
+    assert(files[PROFILES]:find('^{"format":1,"t":"format"}') or files[PROFILES]:find('^{"t":"format","format":1}'), files[PROFILES])
+    Options.loadProfiles()
+    eq(Options.profilesNewer, false) eq(#Options.profiles, 1) eq(#Options.profileRows, 0)
+end)
+
+test("a menu row of a profile deleted since says it is not there and does nothing", function()
+    fresh()
+    local p = assert(Options.saveProfile("Gone"))
+    local rows = Actions.profileMenu(p)
+    assert(Options.deleteProfile(p))
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local told, wasTell, wasText = nil, Ask.tell, Ask.text
+    Ask.tell = function(_, text) told = text end
+    Ask.text = function() error("no name should be asked for a profile that is not there") end
+    for _, r in ipairs(rows) do if r.id == "rename" then r.run() end end
+    Ask.tell, Ask.text = wasTell, wasText
+    eq(told, "That profile is not there any more.") eq(#Options.profiles, 0)
+end)
+
+test("what changed while the question was open is not applied", function()
+    fresh()
+    local profile = { name = "Q", values = { arrive = 30 } }
+    local shown = Options.planKey(Options.profilePlan(profile, "page"))
+    Options.set("arrive", 30) -- the player changes it while the question is open
+    local done, why = Options.applyProfile(profile, "page", shown)
+    eq(done, nil) eq(why, "changed")
+end)
+
+test("an import is not added when profiles saved while its question was open change what it would do", function()
+    fresh()
+    local plan = assert(Options.importPlan({ { kind = "KnoxAtlas settings profiles", format = 1 }, { t = "profile", name = "Late", values = {} } }))
+    assert(Options.saveProfile("Late"))
+    eq(select(2, Options.importApply(plan)), "changed") eq(#Options.profiles, 1)
+end)
+
+test("two exports in the same second go to two files", function()
+    fresh()
+    assert(Options.saveProfile("E"))
+    local stamp = getTimestamp
+    getTimestamp = function() return 1700000000 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    eq(Game.exportProfiles(), true) eq(Game.exportProfiles(), true)
+    getTimestamp = stamp
+    assert(files["KnoxAtlas/profiles-1700000000.txt"]) assert(files["KnoxAtlas/profiles-1700000000-2.txt"])
 end)
 
 -- Export and import -------------------------------------------------------------------------------------------------------------
@@ -367,7 +548,7 @@ test("a file that is not profiles, or is from a newer version, is refused; an im
     eq(select(2, Options.importPlan({ { kind = "KnoxAtlas settings profiles", format = 2 } })), "newer")
     local plan = assert(Options.importPlan({ { kind = "KnoxAtlas settings profiles", format = 1 }, { t = "profile", name = "A", values = {} } }))
     Store.blocked["shared/profiles"] = true
-    eq(Options.importApply(plan), false) eq(#Options.profiles, 0)
+    eq(Options.importApply(plan), nil) eq(#Options.profiles, 0)
     Store.blocked["shared/profiles"] = nil
 end)
 
