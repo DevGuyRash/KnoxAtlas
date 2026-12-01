@@ -70,11 +70,37 @@ IGNORE_SAME = [(re.compile(r"/prefs(\.new)?\.txt$"), ("driveRoad", "driveRoadPri
 # written whole (Game's mirrorsFor: the marker is for 2.3.x, which has no ledger; the failed save's own checks below still
 # ask that the gap be shown). Each applies only to a release whose code has what makes such rows (the word given is
 # looked for in its client code): a row this version wrote that is gone otherwise is still a row lost.
+def _without(row, keys):
+    return {k: v for k, v in row.items() if k not in keys}
+
+
+def _newer_passage(row, new):
+    """A row of the same building and kind that holds the rest of the row and a passage of its own (`u`, the way through,
+    and `w`, the ways, each a non-empty string where the row had one), as Access.passed writes it."""
+    def holds(r):
+        if not (isinstance(r, dict) and r.get("id") == row.get("id") and r.get("t") == row.get("t")):
+            return False
+        for k in ("u", "w"):
+            if k in row and not (isinstance(r.get(k), str) and r.get(k) != ""):
+                return False
+        return covers(_without(row, ("u", "w")), r)
+    return any(holds(r) for r in new)
+
+
+def _own_waiting(row, new):
+    """In place of a trip waiting, one waiting of the session's own (the driver names them "<tag>waiting"), the rest of the
+    row held."""
+    if row.get("t") != "pending":
+        return False
+    return any(isinstance(r, dict) and r.get("t") == "pending" and isinstance(r.get("trip"), str) and r["trip"].endswith("waiting")
+               and r.get("trip") != row.get("trip") and covers(_without(row, ("trip",)), r) for r in new)
+
+
 SUPERSEDED_SAME = [
-    (re.compile(r"/access(\.new)?\.txt$"), b"Access.passed", lambda row, new: any(isinstance(r, dict) and r.get("id") == row.get("id") and r.get("t") == row.get("t") for r in new),
-     "the release's own session passed the same building's door later: its newer passage is the row of that building"),
-    (re.compile(r"/roadtravel(\.new)?\.txt$"), b"roadtravel", lambda row, new: row.get("t") == "pending" and any(isinstance(r, dict) and r.get("t") == "pending" for r in new),
-     "the release's own session left a trip of its own waiting in place of the one waiting before"),
+    (re.compile(r"/access(\.new)?\.txt$"), b"Access.passed", _newer_passage,
+     "the release's own session passed the same building's door later: its newer passage, whole, is the row of that building"),
+    (re.compile(r"/roadtravel(\.new)?\.txt$"), b"roadtravel", _own_waiting,
+     "the release's own session left a trip of its own waiting in place of the one waiting before, the rest of the row held"),
     (re.compile(r"/(unsaved|otherslost)(\.new)?\.txt$"), b"mirrorsFor", lambda row, new: row.get("by") == "rounds",
      "the release has the save ledger and took its marker's span back out once the file it stood for was written whole"),
 ]
@@ -410,6 +436,11 @@ def main():
     if not before_format:
         print(f"downgrade: no release before format {fmt(store)} in the git history (a shallow clone?); not tested")
         problems.append("no release before the current format")
+    # And the last release without the save ledger (2.3.1): the one that reads the marker files alone, for whom the failed
+    # save's span must be in those files and end where the memory was written.
+    ledgerless = next((r for r in past if b"mirrorsFor" not in git("archive", "--format=tar", r[0], CLIENT, text=False)), None)
+    if ledgerless and ledgerless not in [p[1] for p in picked]:
+        picked.append(("last release without the save ledger", ledgerless))
     with tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
         sp = write(scratch / "sp-written", False, problems)
@@ -456,7 +487,7 @@ def main():
                 continue
             tree = extract(commit, scratch)
             for mode in (False, True):
-                failed = write(scratch / ("mp-failed" if mode else "sp-failed"), mode, problems, "fail")
+                failed = write(scratch / (("mp-failed-" if mode else "sp-failed-") + commit[:12]), mode, problems, "fail")
                 if not failed:
                     return 1
                 over(failed, zomboid)

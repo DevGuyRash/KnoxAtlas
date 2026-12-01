@@ -110,7 +110,8 @@ function Theme.fit(text, width, font)
     local out = byWidth and byWidth[text]
     if out then return out end
     out = fitted(text, width, font)
-    if fitsN >= KEPT_MAX then fits, fitsN, byFont, byWidth = {}, 0, nil, nil end
+    -- Room for the answer and, at a new width, its table: the bound is never passed.
+    if fitsN + 2 > KEPT_MAX then fits, fitsN, byFont, byWidth = {}, 0, nil, nil end
     if not byFont then byFont = {} fits[font] = byFont end
     -- A table for each width is counted as an entry as well, so the bound holds for what is kept, not only the cuts.
     if not byWidth then byWidth = {} byFont[width] = byWidth fitsN = fitsN + 1 end

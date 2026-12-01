@@ -15,6 +15,7 @@ local Options = require "KnoxAtlas/Options"
 local Sightings = require "KnoxAtlas/Sightings"
 local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
+local Log = require "KnoxAtlas/Log"
 local MapLayer = { hits = {} }
 
 local SIZE = 22
@@ -183,6 +184,16 @@ local function runsOf(leg, order)
     if not same then MapLayer.runsRev = MapLayer.runsRev + 1 end
     leg.runs, leg.runsAll, leg.runsAt, leg.runsDone = runs, all, now, not hiddenAny
     return runs
+end
+
+-- What is known of the world was let go (the map's Forget, which empties WorldMapVisited): every leg's stretches are
+-- worked out again, those found wholly discovered too (they are otherwise never asked about again), and what was drawn
+-- from them is not replayed. Only the map's own button is seen (ISWorldMap:onConfirmForget, Install); a reset of the
+-- record made any other way is not.
+function MapLayer.forgetKnown()
+    for _, leg in ipairs(Route.legs) do leg.runs, leg.runsAll, leg.runsAt, leg.runsDone = nil, nil, nil, nil end
+    MapLayer.runsRev = MapLayer.runsRev + 1
+    Log.info("map", { what = "discovery forgotten: the route's stretches worked out again", legs = #Route.legs })
 end
 
 -- A run for a zoom, worked out once per doubling of it: simplified, and cut into
@@ -530,8 +541,7 @@ local function drawSightings(map, to, x1, y1, x2, y2)
 end
 
 -- Saved places by square of the world, so a frame visits only the squares near the part on show, not every place: with 500
--- places, 46 of them on show, the map took 2.7 ms a frame for them, of which visiting the 454 off screen was most (lab batch
--- 11). Made again when the list is another one, has another length or last place, or a place was moved (Places.moved):
+-- places, 46 of them on show, the map took 2.7 ms a frame for them (lab batch 11), visiting all 500 each frame. Made again when the list is another one, has another length or last place, or a place was moved (Places.moved):
 -- Places changes its list only by adding, removing, importing and loading. Each square holds indices into the list in
 -- its order, and the squares on show are merged in that order, so the places are drawn, and found under the cursor, as
 -- before. (Merged, not sorted: the game's table.sort is a quicksort on the first element, which takes n squared steps on
@@ -599,16 +609,6 @@ local function placesIn(x1, y1, x2, y2)
     return runs[1]
 end
 
--- A place's colour by its name, for the list of colours as it is.
-local colorsFor, colorsN, colorById = nil, nil, {}
-local function placeColor(place)
-    if colorsFor ~= Places.colors or colorsN ~= #Places.colors then
-        colorsFor, colorsN, colorById = Places.colors, #Places.colors, {}
-        for _, c in ipairs(Places.colors) do if colorById[c.id] == nil then colorById[c.id] = c end end
-    end
-    return colorById[place.color] or Places.colors[1]
-end
-
 -- Full map: called after the map is drawn and before its panels.
 function MapLayer.draw(map)
     local hits = {}
@@ -663,7 +663,7 @@ function MapLayer.draw(map)
             local place = list[i]
             if Places.shown(place) then
                 local x, y = to(place.x, place.y)
-                local rect = pin(map, x, y, place.icon, placeColor(place), SIZE)
+                local rect = pin(map, x, y, place.icon, Places.color(place), SIZE)
                 if rect then
                     -- The map is flat: a place on another floor says which.
                     local floor = Theme.floor(place.z)

@@ -80,9 +80,31 @@ test("text is measured and cut as before, and a measure or a cut asked again is 
 end)
 
 test("what is kept is bounded, and another text manager lets it all go", function()
+    Theme.forget()
+    -- Every cut at a new width is two entries (its width's table and the cut): 999 of them are 1,998, one more 2,000.
+    for i = 1, 999 do Theme.fit("some text", 3000 + i) end
+    local _, f = Theme.keptCounts()
+    eq(f, 1998)
+    Theme.fit("some text", 5000)
+    _, f = Theme.keptCounts()
+    eq(f, 2000, "at the bound, not past it")
+    Theme.fit("some text", 5001)
+    _, f = Theme.keptCounts()
+    eq(f, 2, "let go and begun again")
     for i = 1, 2500 do Theme.width("w" .. i) Theme.fit("some text", 1000 + i) end
-    local w, f = Theme.keptCounts()
+    local w
+    w, f = Theme.keptCounts()
     eq(w <= 2000, true, "measures kept: " .. w) eq(f <= 2000, true, "cuts kept: " .. f)
+    -- A measure or a cut kept asks nothing of the game, not even for its text manager.
+    Theme.width("kept text") Theme.fit("kept text", 40)
+    local calls, realGet = 0, getTextManager
+    getTextManager = function() calls = calls + 1 return textManager end
+    Theme.forget()
+    Theme.width("kept text") Theme.fit("kept text", 40)
+    calls = 0
+    for _ = 1, 10 do Theme.width("kept text") Theme.fit("kept text", 40) end
+    eq(calls, 0, "no call for what is kept")
+    getTextManager = realGet
     -- Another manager (the tests' fresh stand-ins): its measures, not the kept ones.
     local wider = { getFontHeight = function() return 12 end, MeasureStringX = function(_, _, s) return #s * 9 end }
     getTextManager = function() return wider end
@@ -277,6 +299,57 @@ test("a leg made again from part of the old one (its way in, after a road is shu
     eq(leg.runs, nil, "the old stretches are not this leg's") eq(leg.runsDone, nil) eq(leg.kaBox, nil, "nor the old box")
     Route.clear() Route.resetUndo()
     Route.env = savedEnv
+end)
+
+test("a leg made again from part of the old one (the way to a chosen road, after a road is shut) is drawn as it is now", function()
+    local Roads = require "KnoxAtlas/Roads"
+    local savedEnv = Route.env
+    Route.env = { position = function() return 50, 100 end, driving = function() return true end }
+    T.town2()
+    Route.clear() Route.resetUndo()
+    -- As trip_navigate sets it up: Main St east then Back St west to the goal; B St shut; only the way to Back St again.
+    Route.goTo({ name = "Goal", x = 98, y = 0 }) Route.addStop({ name = "Later", x = 300, y = 10 }, "last")
+    local goal = Route.plan.stops[1]
+    local main, back, b = Roads.at(200, 100, 10), Roads.at(200, 0, 10), Roads.at(300, 50, 10)
+    Route.chooseRoad(main, "use", "E", nil, goal) Route.chooseRoad(back, "use", "W", nil, goal)
+    local old = Route.legs[1]
+    old.runs, old.runsAll, old.runsAt, old.runsDone, old.kaBox = { { known = true, pts = old.pts, lod = {} } }, false, 0, true, { 0, 0, 1, 1 }
+    Route.plan.avoid[1] = Roads.keyOf(b)
+    local ok, info = Route.recalculateRoadApproach(back)
+    eq(ok, true) eq(info.whole, false, "the road and what follows it were kept")
+    local leg = Route.legs[1]
+    eq(leg ~= old, true)
+    eq(leg.runs, nil, "the old stretches are not this leg's") eq(leg.runsDone, nil) eq(leg.kaBox, nil)
+    Route.clear() Route.resetUndo()
+    Route.env = savedEnv
+end)
+
+test("the map's Forget has every leg worked out again, a wholly discovered one too", function()
+    local savedGet, savedKnown, savedPos, savedLegs, savedClock = Options.get, Game.known, Game.position, Route.legs, getTimestampMs
+    Options.get = function(id) if id == "unexplored" then return false end return savedGet(id) end
+    Game.position = function() return 0, 0, 0 end
+    local clock = 5000
+    getTimestampMs = function() return clock end
+    local asked, known = 0, true
+    Game.known = function() asked = asked + 1 return known end
+    -- 200 tiles in pieces of 40: 6 points asked about (worked out by hand).
+    local leg = { pts = { 0, 0, 200, 0 }, stop = { x = 200, y = 0 }, startGap = 0, endGap = 0 }
+    Route.legs = { leg }
+    local map = { width = 400, height = 400, javaObject = { DrawLine = function() end, DrawTextureScaledColor = function() end } }
+    local function to(x, y) return x + 50, y + 50 end
+    MapLayer.drawRoute(map, to, 1, false, "v")
+    eq(asked, 6) eq(leg.runsDone, true, "all of it discovered")
+    clock = clock + 600000
+    MapLayer.drawRoute(map, to, 1, false, "v")
+    eq(asked, 6, "a leg wholly discovered is not asked about again")
+    -- Forget: nothing is known now.
+    known = false
+    local rev = MapLayer.runsRev
+    MapLayer.forgetKnown()
+    MapLayer.drawRoute(map, to, 1, false, "v")
+    eq(asked, 12, "asked again after the Forget") eq(leg.runsDone, false) eq(leg.runs[1].known, false, "drawn as undiscovered")
+    eq(MapLayer.runsRev > rev, true, "nothing drawn before is replayed")
+    Options.get, Game.known, Game.position, Route.legs, getTimestampMs = savedGet, savedKnown, savedPos, savedLegs, savedClock
 end)
 
 -- Lists ---------------------------------------------------------------------------------------------------------------------
