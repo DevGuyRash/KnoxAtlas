@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.1
+
+In progress: the entries below are added as each part is merged.
+
 ## 2.4.0
 
 - Fuel for the rest of the route, on a row of its own in the route panel and the Navigate view, in the strip above the hotbar and in a new menu entry "Fuel and light for this route" that gives the reasons. For the vehicle you are in: what the distance still to go needs as a range (the fuel per tile learned for this vehicle in this state, one spread either side, as a share of a full tank) against what the tank holds. The verdict is the row's title ("Fuel: may not reach"), the figures are under it. "May not reach" is said only when the tank holds less than even the low end, or is empty; "unsure" when it falls inside the range, or, where only one estimate is learned (fewer than three drives, so no range), when the tank holds less than that estimate (a tank holding at least the estimate says "one estimate" and gives no verdict); "enough" above the high end. While a leg of the route is still being worked out it says "working out what the route needs" and judges nothing. A rate kept from an older version says it is one figure and does not invent a count of drives. Where no rate is learned it says "not learned yet for this vehicle (N of 3 drives)", with the trailer if one is hitched, and nothing is guessed; a rate learned without the load carried now, or kept from an older version as one figure, is said so. Before, a single figure with no range could say "short of fuel". The panel is made again when the vehicle or its tank changes by a per cent. In the game (lab, single player): the row read "Fuel: one estimate / Needs about 2%, tank 8% / no range yet (2 of 3 drives)", "Fuel: unsure it reaches" at a 1% tank (yellow in the panel, red on the strip), and a context with a trailer and a heavy trunk said "1 of 3 drives"; "Fuel and light for this route" opened its sentences. The range, "enough" and "may not reach" were not seen.
