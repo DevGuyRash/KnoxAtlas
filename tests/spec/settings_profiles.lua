@@ -504,7 +504,7 @@ test("two exports in the same second go to two files", function()
     getTimestamp = function() return 1700000000 end
     HaloTextHelper = { addGoodText = none, addBadText = none }
     getSpecificPlayer = function() return nil end
-    eq(Game.exportProfiles(), true) eq(Game.exportProfiles(), true)
+    eq(Game.writeProfiles(false), true) eq(Game.writeProfiles(false), true)
     getTimestamp = stamp
     assert(files["KnoxAtlas/profiles-1700000000.txt"]) assert(files["KnoxAtlas/profiles-1700000000-2.txt"])
 end)
@@ -601,7 +601,7 @@ test("an export goes past a file of its name that is there but not whole", funct
     HaloTextHelper = { addGoodText = none, addBadText = none }
     getSpecificPlayer = function() return nil end
     files["KnoxAtlas/profiles-1700000777.txt"] = "half a line"
-    eq(Game.exportProfiles(), true)
+    eq(Game.writeProfiles(false), true)
     getTimestamp = stamp
     eq(files["KnoxAtlas/profiles-1700000777.txt"], "half a line", "not written over")
     assert(files["KnoxAtlas/profiles-1700000777-2.txt"])
@@ -684,7 +684,7 @@ test("an export whose write fails stops at the first name, leaving one file at m
         local inner = w.write
         return { write = function(self, text) if text ~= "#end" then inner(self, text) end end, close = w.close }
     end
-    local ok = Game.exportProfiles()
+    local ok = Game.writeProfiles(false)
     getFileWriter, getTimestamp = real, stamp
     eq(ok, false)
     local n = 0
@@ -733,6 +733,20 @@ test("the export holds the profiles and nothing else", function()
     for _, r in ipairs(rows) do for k in pairs(r) do assert(({ kind = 1, format = 1, t = 1, name = 1, values = 1, at = 1 })[k], "only profile fields: " .. k) end end
 end)
 
+test("exporting asks first, and the dates go only when chosen", function()
+    fresh()
+    local p = assert(Options.saveProfile("Dated"))
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local asked, choices, was = nil, nil, Ask.choose
+    Ask.choose = function(_, text, l1, f1, l2, f2) asked, choices = text, { { l1, f1 }, { l2, f2 } } end
+    eq(Game.exportProfiles(), true)
+    Ask.choose = was
+    eq(asked, "Export 1 settings profiles to a new file? It holds each profile's name and settings, nothing seen or saved in any world. The dates they were saved can go too.")
+    eq(choices[1][1], "Names and settings") eq(choices[2][1], "With the dates")
+    eq(Options.exportRows(false)[2].at, nil, "no date unless chosen")
+    eq(Options.exportRows(true)[2].at, p.at)
+end)
+
 test("an imported profile exports only scalar settings and approved row fields, while local saves keep unknown fields", function()
     fresh()
     local planted = { t = "profile", name = "Portable", at = 1700000000,
@@ -740,7 +754,7 @@ test("an imported profile exports only scalar settings and approved row fields, 
         values = { arrive = 30, voice = false, futureNumber = 7, futureFlag = true,
             account = "AliceAccount", observations = { x = 123 }, [1] = 99 } }
     assert(Options.importApply(assert(Options.importPlan({ { kind = Options.EXPORT_KIND, format = 1 }, planted }))))
-    local rows = Options.exportRows()
+    local rows = Options.exportRows(true)
     eq(#rows, 2) eq(rows[2].t, "profile") eq(rows[2].name, "Portable") eq(rows[2].at, 1700000000)
     local allowed = { t = true, name = true, values = true, at = true }
     for k in pairs(rows[2]) do assert(allowed[k], "unapproved export field: " .. tostring(k)) end

@@ -1180,5 +1180,8 @@
   "UI_KnoxAtlas_profileUnknownMore": "and %1 more settings this version does not know",
   "UI_KnoxAtlas_profileUndoFollows_world": "(this world follows the value for every world again)",
   "UI_KnoxAtlas_profileUndoFollows_session": "(this session follows the world's value again)",
-  "UI_KnoxAtlas_profileUndoFollows_page": "(the default again)"
+  "UI_KnoxAtlas_profileUndoFollows_page": "(the default again)",
+  "UI_KnoxAtlas_profilesExportAsk": "Export %1 settings profiles to a new file? It holds each profile's name and settings, nothing seen or saved in any world. The dates they were saved can go too.",
+  "UI_KnoxAtlas_profilesExportPlain": "Names and settings",
+  "UI_KnoxAtlas_profilesExportDates": "With the dates"
 }
