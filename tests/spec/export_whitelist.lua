@@ -308,4 +308,25 @@ test("a route written by hand with foreign fields at every level is exported as 
     worldName = "Test"
 end)
 
+test("plain collections omit remembered container and vehicle members while full exports keep them", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local Picked = require "KnoxAtlas/Picked"
+    local item = assert(Picked.entry({ kind = "item", title = "Hammer", group = { types = { "Base.Hammer" } } }))
+    local container = assert(Picked.entry({ kind = "container", title = "Remembered crate", x = 123, y = 456, record = { key = "private-crate" } }))
+    local vehicle = assert(Picked.entry({ kind = "vehicle", title = "Remembered car", x = 789, y = 987, vehicle = { key = "private-car" } }))
+    Places.saveCollection("Tools", { item, container, vehicle }, "kind:container", 3)
+    local full = collectionOf(Places.exportRows(true))
+    same(full.members, { item, container, vehicle }, "full export keeps all selected members")
+    eq(full.query, "kind:container") eq(full.total, 3)
+    local plain = collectionOf(Places.exportRows(false))
+    same(plain.members, { { key = "item:Base.Hammer", kind = "item", title = "Hammer", id = "Base.Hammer" } }, "plain exports only the non-observation member")
+    eq(plain.query, nil)
+    assert(Store.writeFile("plain.txt", Places.exportRows(false)))
+    for _, secret in ipairs({ "private-crate", "private-car", "Remembered crate", "Remembered car", "123", "456", "789", "987" }) do
+        eq(files["KnoxAtlas/plain.txt"]:find(secret, 1, true), nil, secret .. " in plain export")
+    end
+    same(Places.collections[1].members, { item, container, vehicle }, "export leaves local collection intact")
+    worldName = "Test"
+end)
+
 T.finish()

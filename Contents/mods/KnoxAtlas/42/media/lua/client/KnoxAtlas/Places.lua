@@ -299,7 +299,8 @@ end
 
 -- Everything the player made, as rows to write: { t = "place" | "route" | "collection" |
 -- "folder", ... }. `full` false leaves out notes, tags, folders, places hidden from the
--- map and the searches collections came from: names and positions only. A route's tags
+-- map, remembered containers and vehicles, and the searches collections came from:
+-- names and positions only. A route's tags
 -- go too, and so do the ids of its saving and its trip (rid, trip, from), which hold the
 -- real time they were made at and mean nothing in another world.
 function Places.exportRows(full)
@@ -324,9 +325,11 @@ function Places.exportRows(full)
         local r = Places.cleanCollection(c)
         if not full then
             r.query = nil
-            -- A hidden place is not given away by a collection either.
+            -- Observations and hidden places are not given away by a collection either.
             local members = {}
-            for _, m in ipairs(r.members) do if m.kind ~= "saved" or kept[m.id] then members[#members + 1] = m end end
+            for _, m in ipairs(r.members) do
+                if m.kind ~= "container" and m.kind ~= "vehicle" and (m.kind ~= "saved" or kept[m.id]) then members[#members + 1] = m end
+            end
             r.members = members
         end
         r.t = "collection"

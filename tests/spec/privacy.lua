@@ -243,5 +243,36 @@ test("a mod's folder is kept in the manifest without the home folder above it", 
     end
 end)
 
+test("a renamed item is logged by canonical type without its private display name", function()
+    sunk = {}
+    local Snap = require "KnoxAtlas/Snap"
+    local ActionLog = require "KnoxAtlas/ActionLog"
+    local item = newproxy(true)
+    getmetatable(item).__index = {
+        getFullType = function() return "Base.Hammer" end,
+        getDisplayName = function() return "Alice Smith at 123 Private Street" end,
+        getID = function() return 42 end,
+        getUnequippedWeight = function() return 1 end,
+    }
+    local oldInstanceof, oldQueue, oldBase = instanceof, ISTimedActionQueue, ISBaseTimedAction
+    instanceof = function(o, class) return o == item and class == "InventoryItem" end
+    ISTimedActionQueue = { addToQueue = function() return "queued" end, resetQueue = function() end }
+    ISBaseTimedAction = {}
+    ActionLog.install()
+    Log.enabled, Log.detailed = true, true
+    local result = ISTimedActionQueue.addToQueue({}, { Type = "ISGrabItemAction", item = item,
+        character = { isLocalPlayer = function() return true end } })
+    instanceof, ISTimedActionQueue, ISBaseTimedAction = oldInstanceof, oldQueue, oldBase
+    eq(result, "queued", "the action still reaches the original queue")
+    eq(#sunk, 1, "one queued action log line")
+    local line = assert(Json.decode(sunk[1]))
+    eq(line.ev, "action") eq(line.what, "queued") eq(line.type, "ISGrabItemAction")
+    eq(line.on.item.type, "Base.Hammer") eq(line.on.item.id, 42) eq(line.on.item.kg, 1)
+    eq(line.on.item.name, nil)
+    eq(sunk[1]:find("Alice Smith", 1, true), nil)
+    eq(sunk[1]:find("123 Private Street", 1, true), nil)
+    eq(Snap.item(item).name, nil)
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

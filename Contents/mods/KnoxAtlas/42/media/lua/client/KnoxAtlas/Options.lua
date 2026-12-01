@@ -616,7 +616,13 @@ end
 Options.EXPORT_KIND = "KnoxAtlas settings profiles"
 function Options.exportRows()
     local rows = { { kind = Options.EXPORT_KIND, format = 1 } }
-    for _, p in ipairs(Options.profiles) do rows[#rows + 1] = profileRow(p) end
+    for _, p in ipairs(Options.profiles) do
+        local values = {}
+        for k, v in pairs(p.values) do
+            if type(k) == "string" and (type(v) == "number" or type(v) == "boolean") then values[k] = v end
+        end
+        rows[#rows + 1] = { t = "profile", name = p.name, values = values, at = p.at }
+    end
     return rows
 end
 

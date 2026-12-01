@@ -733,6 +733,31 @@ test("the export holds the profiles and nothing else", function()
     for _, r in ipairs(rows) do for k in pairs(r) do assert(({ kind = 1, format = 1, t = 1, name = 1, values = 1, at = 1 })[k], "only profile fields: " .. k) end end
 end)
 
+test("an imported profile exports only scalar settings and approved row fields, while local saves keep unknown fields", function()
+    fresh()
+    local planted = { t = "profile", name = "Portable", at = 1700000000,
+        account = "AliceAccount", path = "/home/alice/private", address = "198.51.100.7", observations = { x = 123, y = 456 },
+        values = { arrive = 30, voice = false, futureNumber = 7, futureFlag = true,
+            account = "AliceAccount", observations = { x = 123 }, [1] = 99 } }
+    assert(Options.importApply(assert(Options.importPlan({ { kind = Options.EXPORT_KIND, format = 1 }, planted }))))
+    local rows = Options.exportRows()
+    eq(#rows, 2) eq(rows[2].t, "profile") eq(rows[2].name, "Portable") eq(rows[2].at, 1700000000)
+    local allowed = { t = true, name = true, values = true, at = true }
+    for k in pairs(rows[2]) do assert(allowed[k], "unapproved export field: " .. tostring(k)) end
+    local want = { arrive = 30, voice = false, futureNumber = 7, futureFlag = true }
+    for k, v in pairs(want) do eq(rows[2].values[k], v, k) end
+    for k, v in pairs(rows[2].values) do eq(v, want[k], "unapproved setting: " .. tostring(k)) end
+    eq(Options.profiles[1].at, 1700000000, "export does not change the local date")
+    eq(Options.profiles[1].values.account, "AliceAccount", "export does not change local settings")
+    assert(files[PROFILES]:find('"account":"AliceAccount"', 1, true), "local save preserves unknown fields")
+    assert(files[PROFILES]:find('"observations":{"x":123,"y":456}', 1, true), "local save preserves observations")
+    assert(Store.writeFile("redacted-profiles.txt", rows))
+    local written = files["KnoxAtlas/redacted-profiles.txt"]
+    for _, secret in ipairs({ "AliceAccount", "/home/alice", "198.51.100.7", "observations" }) do
+        eq(written:find(secret, 1, true), nil, "private field in the file: " .. secret)
+    end
+end)
+
 test("an import adds under a new name where the name is taken, counts what it cannot read, and stops at 50", function()
     fresh()
     assert(Options.saveProfile("Night"))
