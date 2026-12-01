@@ -245,6 +245,11 @@ test("the map draws exactly the saved places it drew before, in the same order, 
     local t = MapLayer.hitTest(400, 300)
     eq(t.name, "Over") eq(t.ref, Places.list[2]) eq(t.x, 100) eq(t.icon, "map_star")
     eq(MapLayer.hitTest(400, 300), t, "made once for the frame")
+    -- Renamed after it was drawn and before the pointer reached it: named as it was drawn, until the next frame.
+    Places.list[2].name = "Renamed"
+    eq(MapLayer.hitTest(400, 300).name, "Over", "the name on the pin")
+    MapLayer.draw(fakeMap(100, 100, 1, {}))
+    eq(MapLayer.hitTest(400, 300).name, "Renamed", "and the new one once drawn again")
     -- A place added, removed, or the list replaced: drawn from then on (the squares are made again).
     Places.list[3] = { id = 3, name = "Added", x = 5000, y = 5000, z = 0, icon = "map_star", color = "red" }
     log = {}
@@ -352,6 +357,31 @@ test("the map's Forget has every leg worked out again, a wholly discovered one t
     Options.get, Game.known, Game.position, Route.legs, getTimestampMs = savedGet, savedKnown, savedPos, savedLegs, savedClock
 end)
 
+test("what the map worked out for a leg holds for its points only: a leg given other points is worked out again", function()
+    local savedGet, savedKnown, savedPos, savedLegs, savedClock = Options.get, Game.known, Game.position, Route.legs, getTimestampMs
+    Options.get = function(id) if id == "unexplored" then return false end return savedGet(id) end
+    Game.position = function() return 0, 0, 0 end
+    getTimestampMs = function() return 5000 end
+    local asked = 0
+    Game.known = function() asked = asked + 1 return true end
+    local leg = { pts = { 0, 0, 200, 0 }, stop = { x = 200, y = 0 }, startGap = 0, endGap = 0 }
+    Route.legs = { leg }
+    local map = { width = 400, height = 400, javaObject = { DrawLine = function() end, DrawTextureScaledColor = function() end } }
+    local function to(x, y) return x + 50, y + 50 end
+    MapLayer.drawRoute(map, to, 1, false, "v")
+    eq(asked, 6) eq(leg.runsDone, true)
+    -- A copy of the leg (as a job that keeps part of the old one makes) with other points, its caches carried over.
+    local copy = {}
+    for k, v in pairs(leg) do copy[k] = v end
+    copy.pts = { 0, 0, 0, 120 }
+    Route.legs = { copy }
+    MapLayer.drawRoute(map, to, 1, false, "w")
+    -- 120 tiles in pieces of 40: the start and 3 points (worked out by hand).
+    eq(asked, 10, "asked about its own points") eq(copy.runs[1].pts[#copy.runs[1].pts], 120, "and drawn along them")
+    eq(copy.kaBox[4], 120, "its box is of its own points")
+    Options.get, Game.known, Game.position, Route.legs, getTimestampMs = savedGet, savedKnown, savedPos, savedLegs, savedClock
+end)
+
 -- Lists ---------------------------------------------------------------------------------------------------------------------
 local function list(heights, panelH, scroll)
     local l = Rows:new(0, 0, 300, panelH)
@@ -400,6 +430,9 @@ test("a subtitle kept on its row is the one made for the width and text size ask
     -- 97: "aaaa" goes too (STATE alone, 35 px).
     eq(Rows.subText(row, 97), "STATE")
     eq(Rows.subText(row, 161), "aaaa  -  bbbb  -  STATE", "back at the first width")
+    eq(select("#", Rows.subText(row, 161)), 1, "one value where it fits, as before")
+    -- 5 px: not even the state said short ("S", 7 px) fits, so the text and its pieces come back.
+    eq(select("#", Rows.subText(row, 5)), 2, "the text and its pieces where it does not")
     local before = measured
     Rows.subText(row, 161)
     eq(measured - before, 0, "asked again for that width: nothing made or measured")
@@ -476,6 +509,12 @@ test("the trip strip works out what it says once for each view of the trip, and 
     eq(h:said(same).warn, "fuel short") eq(h:said(same).h, Theme.mediumH + Theme.smallH * 2 + 14)
     inCar = nil
     eq(h:said(same).warn, nil, "out of the vehicle") eq(h:said(same).h, Theme.mediumH + Theme.smallH + 14)
+    -- Another unit of distance, with the same view: the words again at once.
+    local savedImperial, before = Game.imperial, asked
+    Game.imperial = function() return true end
+    h:said(same)
+    eq(asked, before + 1, "worked out again for the units")
+    Game.imperial = savedImperial
     Vehicles.assess, Fuel.hud = savedAssess, savedHud
     Game.player = function() return nil end
     local long = { n = string.rep("x", 40), total = 1 }

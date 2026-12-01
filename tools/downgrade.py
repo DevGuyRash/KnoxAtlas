@@ -83,6 +83,9 @@ def _newer_passage(row, new):
         for k in ("u", "w"):
             if k in row and not (isinstance(r.get(k), str) and r.get(k) != ""):
                 return False
+        at, was = r.get("at"), row.get("at")
+        if isinstance(was, (int, float)) and not (isinstance(at, (int, float)) and at >= was):
+            return False
         return covers(_without(row, ("u", "w")), r)
     return any(holds(r) for r in new)
 
@@ -321,7 +324,9 @@ def judge_same(name, zomboid, before, kept, now, code, lines, err, problems, kno
     if found:
         verdict = f"{len(found)} problem(s)"
     else:
-        verdict = f"all {count} rows still there (numbers moved on and fields added only), nothing set aside, format {now} kept"
+        superseded = sum(1 for n in knownlost if "the release's own session" in n or "took its marker's span" in n)
+        verdict = (f"all {count} rows still there or superseded by the release's own newer ones (said below)" if superseded
+                   else f"all {count} rows still there") + f" (numbers moved on and fields added only), nothing set aside, format {now} kept"
         if excused:
             verdict += f"; {len(excused)} known finding(s) of that release, below"
     report(name, files, verdict, found, excused, told, problems)
@@ -526,6 +531,8 @@ def main():
                     again.append("the span of the failed save is not said at all")
                 elif not ledger and max(ends) > 201.0001:
                     again.append(f"the span of the failed save runs on to hour {max(ends)}, over what the older version wrote whole")
+                elif ledger and abs(max(ends) - 230) > 0.0001:
+                    again.append(f"the span of the failed save ends at hour {max(ends)}, not at the load (230) as this version says it of its own")
                 for f in again:
                     print("  ", f)
                     problems.append(f"{back}: {f}")

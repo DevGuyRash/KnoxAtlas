@@ -137,6 +137,8 @@ MapLayer.runsRev = 0
 local function runsOf(leg, order)
     local all = Options.get("unexplored") == true
     local now = getTimestampMs()
+    -- Worked out from these points: a leg whose points were replaced (made again from part of an old one) is worked out again.
+    if leg.runsPts ~= leg.pts then leg.runs, leg.runsDone = nil, nil end
     if leg.runs and leg.runsAll == all and (leg.runsDone or now - leg.runsAt < 4000 + order * 350) then return leg.runs end
     local pts, n = leg.pts, #leg.pts / 2
     -- One leg a frame; the others wait their turn.
@@ -182,7 +184,7 @@ local function runsOf(leg, order)
         end
     end
     if not same then MapLayer.runsRev = MapLayer.runsRev + 1 end
-    leg.runs, leg.runsAll, leg.runsAt, leg.runsDone = runs, all, now, not hiddenAny
+    leg.runs, leg.runsAll, leg.runsAt, leg.runsDone, leg.runsPts = runs, all, now, not hiddenAny, leg.pts
     return runs
 end
 
@@ -323,7 +325,7 @@ local function drawRoute(map, to, scale, mini, view)
     -- lines, cut on their own.
     local w, h = map.width, map.height
     local function offPanel(leg)
-        local b = leg.kaBox
+        local b = leg.kaBoxPts == leg.pts and leg.kaBox or nil
         if not b then
             local p = leg.pts
             b = { p[1], p[2], p[1], p[2] }
@@ -332,7 +334,7 @@ local function drawRoute(map, to, scale, mini, view)
                 if px < b[1] then b[1] = px elseif px > b[3] then b[3] = px end
                 if py < b[2] then b[2] = py elseif py > b[4] then b[4] = py end
             end
-            leg.kaBox = b
+            leg.kaBox, leg.kaBoxPts = b, leg.pts
         end
         local ax, ay = to(b[1], b[2])
         local bx, by = to(b[3], b[2])
