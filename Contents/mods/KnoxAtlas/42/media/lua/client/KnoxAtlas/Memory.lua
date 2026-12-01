@@ -863,6 +863,7 @@ function Memory.loadJob()
     local probe = nil
 
     local taking, t = nil, 1
+    local cellNamed = {}
     local function take(name, loaded)
         for _ = 1, 50 do
             local row = loaded[t]
@@ -884,7 +885,11 @@ function Memory.loadJob()
                 end
                 row.cargo = row.cargo and cargo
             elseif name == "cells" and row.cell then
-                seenCells[#seenCells + 1] = row.cell
+                -- A cell named twice is read once: read twice, its containers were counted twice (the total the tidy lets go by).
+                if not cellNamed[row.cell] then
+                    cellNamed[row.cell] = true
+                    seenCells[#seenCells + 1] = row.cell
+                end
             end
         end
         return false
@@ -907,7 +912,10 @@ function Memory.loadJob()
             if probe >= 80 * 80 then probe = nil return false end
             local key = tostring(probe % 80) .. "_" .. tostring(math.floor(probe / 80))
             probe = probe + 1
-            if Util.indexOf(seenCells, key) == nil and Store.exists("seen-" .. key) then seenCells[#seenCells + 1] = key end
+            if not cellNamed[key] and Store.exists("seen-" .. key) then
+                cellNamed[key] = true
+                seenCells[#seenCells + 1] = key
+            end
             return false
         end
         if rows then
@@ -939,7 +947,17 @@ function Memory.loadJob()
         cell = {}
         Memory.cells[key] = cell
         Memory.cellNames[key] = true
-        step, out = Store.loadJob("seen-" .. key, restored)
+        -- A row whose place is in another cell is not this cell's: set aside with what cannot be read (Store keeps it in the
+        -- part's .damaged file), not filed here, where nothing could find it by its place and letting it go would take the
+        -- container standing in its place with it.
+        step, out = Store.loadJob("seen-" .. key, function(row, ...)
+            local record = restored(row, ...)
+            if record and cellOf(record.x, record.y) ~= key then
+                Log.warn("memory", { what = "a container's row is in another cell's file: set aside", file = "seen-" .. key, key = record.key, at = { record.x, record.y } })
+                return nil
+            end
+            return record
+        end)
         return false
     end
 end
@@ -1190,18 +1208,53 @@ function Memory.save(frozen)
     return result.written, result.whole
 end
 
--- Lets go of the containers looked into longest ago, as a job. Days are counted first,
--- so nothing has to be sorted; within the last day to go, any of them may.
+-- Lets go of the containers looked into longest ago, as a job, and of vehicles not the player's beyond Memory.OTHERS.
 -- The job runs over many frames, and the player may change things meanwhile: raise the limit, mark a container theirs,
--- claim a vehicle. So what was counted at the start only says which to let go of first; each one is looked at again as it
--- is just before it goes, and nothing goes once no more are over the limit as it is now (Memory.LIMIT, Memory.OTHERS).
+-- look into a container or a trunk again, claim a vehicle. So what is counted at the start only says the order to let go in:
+-- each one is looked at again as it is just before it goes (still in its place, still loose, not looked into since), and
+-- nothing goes once no more are over the limit as it is then (Memory.LIMIT, Memory.OTHERS). What a run held back, and why,
+-- is in its log line.
+-- Containers: a step counts the loose ones of one map cell into lists by the day they were last looked into (nothing is
+-- sorted but the days that hold any); then the oldest days go first, Memory.TIDY_DROP containers a step, on past any day
+-- while more are over the limit. Within a day any of them may go first. A container that was the player's when its cell
+-- was counted is not let go by that run.
+Memory.TIDY_DROP = 12
+
+-- Numbers in order, by merging runs that double in length (no recursion, n log n whatever the order they come in: the game's
+-- table.sort is a quicksort on the first element, n squared on a list already in order, as the days of a table can come).
+local function ascending(list)
+    local n, width, from, to = #list, 1, list, {}
+    while width < n do
+        local i = 1
+        while i <= n do
+            local mid, last = math.min(i + width, n + 1), math.min(i + 2 * width, n + 1)
+            local a, b, k = i, mid, i
+            while a < mid and b < last do
+                if from[a] <= from[b] then to[k] = from[a] a = a + 1 else to[k] = from[b] b = b + 1 end
+                k = k + 1
+            end
+            while a < mid do to[k] = from[a] a, k = a + 1, k + 1 end
+            while b < last do to[k] = from[b] b, k = b + 1, k + 1 end
+            i = i + 2 * width
+        end
+        from, to = to, from
+        width = width * 2
+    end
+    return from
+end
+Memory.ascending = ascending -- the tests read it
+
 function Memory.tidyJob()
     local excess = Memory.total - Memory.LIMIT
-    local keys, k, days, oldest, newest = {}, 1, {}, nil, nil
+    local keys, k = {}, 1
     for key in pairs(Memory.cells) do keys[#keys + 1] = key end
-    local cutoff, spare, dropped = nil, 0, 0
     local function loose(record) return not (record.mine or record.ignored) end
     local function over() return Memory.total - Memory.LIMIT > 0 end
+    -- The containers counted, by day: the records and the hour each was last looked into when counted.
+    local byDay, atDay, days = {}, {}, nil
+    local d, i = 1, 1
+    local held = { containers = 0, vehicles = 0 }
+    local dropped, vehiclesDropped = 0, 0
     local others, o = nil, 0
     -- How many vehicles are not the player's, as it is now.
     local function strangers()
@@ -1209,13 +1262,16 @@ function Memory.tidyJob()
         for _, v in pairs(Memory.vehicles) do if not v.own then n = n + 1 end end
         return n
     end
-    local function finish()
-        Log.info("memory", { what = "let go of the oldest", containers = dropped, left = Memory.total, limit = Memory.LIMIT })
+    local function finish(why)
+        Log.info("memory", { what = "let go of the oldest", containers = dropped, vehicles = vehiclesDropped, left = Memory.total,
+            limit = Memory.LIMIT, still = Memory.total - Memory.LIMIT > 0 and Memory.total - Memory.LIMIT or nil, why = why,
+            held = (held.containers > 0 or held.vehicles > 0) and held or nil })
         return true
     end
     return function()
-        -- Vehicles that are not the player's first: there are never many. The oldest go first, one a step, each only while
-        -- it is still not the player's and not seen since, and only while more than Memory.OTHERS are not the player's.
+        -- Vehicles that are not the player's first: there are never many. The oldest go first, one a step, each only while it
+        -- is still not the player's and not seen since (seen again it is a new table, newer than the rest), and only while more
+        -- than Memory.OTHERS are not the player's.
         if not others then
             others = {}
             for _, v in pairs(Memory.vehicles) do if not v.own then others[#others + 1] = { key = v.key, v = v, at = v.at } end end
@@ -1223,60 +1279,69 @@ function Memory.tidyJob()
             o = #others
             return false
         end
-        if o > Memory.OTHERS then
+        if o > 0 then
+            if strangers() <= Memory.OTHERS then o = 0 return false end
             local e = others[o]
             o = o - 1
-            if strangers() <= Memory.OTHERS then o = 0 return false end
             local v = Memory.vehicles[e.key]
-            if v == e.v and not v.own and v.at == e.at then Memory.forgetVehicle(e.key) end
+            if v == e.v and not v.own and v.at == e.at then
+                Memory.forgetVehicle(e.key)
+                vehiclesDropped = vehiclesDropped + 1
+            else held.vehicles = held.vehicles + 1 end
             return false
         end
-        if excess <= 0 then return true end
-        local key = keys[k]
-        if cutoff == nil then
+        if excess <= 0 then return finish("nothing over the limit when it began") end
+        -- Counting, a cell a step.
+        if not days then
+            local key = keys[k]
             if key then
                 k = k + 1
                 for _, record in pairs(Memory.cells[key] or {}) do
-                    if loose(record) then
+                    -- (An hour that is not a number, or not a finite one, cannot be put on a day: that container is not let go.)
+                    local at = record.at
+                    if loose(record) and type(at) == "number" and at == at and at > -math.huge and at < math.huge then
                         local day = math.floor(record.at / 24)
-                        days[day] = (days[day] or 0) + 1
-                        if not oldest or day < oldest then oldest = day end
-                        if not newest or day > newest then newest = day end
+                        local list = byDay[day]
+                        if not list then list = {} byDay[day] = list atDay[day] = {} end
+                        list[#list + 1] = record
+                        atDay[day][#list] = record.at
                     end
                 end
                 return false
             end
-            if not oldest then return true end
-            local n = 0
-            for day = oldest, newest do
-                local here = days[day] or 0
-                if n + here >= excess or day == newest then
-                    -- `spare` is how many of that day have to go as well.
-                    cutoff, spare = day, math.min(excess - n, here)
-                    break
-                end
-                n = n + here
+            -- The days that hold any, in order: walked from the oldest to the newest where they are close together (most worlds:
+            -- a day for each the player has played), sorted only where they are spread out (a damaged hour far away).
+            days = {}
+            local low, high, n = nil, nil, 0
+            for day in pairs(byDay) do
+                n = n + 1
+                if not low or day < low then low = day end
+                if not high or day > high then high = day end
             end
-            k = 1
+            if n > 0 and high - low <= 4 * n then
+                for day = low, high do if byDay[day] then days[#days + 1] = day end end
+            else
+                for day in pairs(byDay) do days[#days + 1] = day end
+                days = ascending(days)
+            end
             return false
         end
-        if not key or not over() then return finish() end
-        k = k + 1
-        local drop = {}
-        for _, record in pairs(Memory.cells[key] or {}) do
-            if loose(record) then
-                local day = math.floor(record.at / 24)
-                if day < cutoff then drop[#drop + 1] = record
-                elseif day == cutoff and spare > 0 then
-                    spare = spare - 1
-                    drop[#drop + 1] = record
-                end
+        -- Letting go, oldest days first.
+        for _ = 1, Memory.TIDY_DROP do
+            if not over() then return finish("no more over the limit") end
+            local day = days[d]
+            if not day then return finish("none left that may go") end
+            local list = byDay[day]
+            local record = list[i]
+            if not record then
+                d, i = d + 1, 1
+            else
+                local at = atDay[day][i]
+                i = i + 1
+                if Memory.find(record.key, record.x, record.y) == record and loose(record) and record.at == at and Memory.forget(record, true) then
+                    dropped = dropped + 1
+                else held.containers = held.containers + 1 end
             end
-        end
-        -- Each as it is now (still loose), and only while more are remembered than the limit as it is now.
-        for _, record in ipairs(drop) do
-            if not over() then break end
-            if loose(record) and Memory.forget(record, true) then dropped = dropped + 1 end
         end
         return false
     end

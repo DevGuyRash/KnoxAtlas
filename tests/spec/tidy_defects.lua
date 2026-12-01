@@ -53,80 +53,165 @@ test("the limit raised while the tidy runs: nothing more goes once all that is l
     eq(Memory.find("c201", (201 % 60) * 300 + 5, math.floor(201 / 60) * 300 + 5), nil, "day 201 went")
     eq(Memory.find("c202", (202 % 60) * 300 + 5, math.floor(202 / 60) * 300 + 5) ~= nil, true, "day 202 stayed")
     -- Again, but once 15 have gone the player raises the limit to 2,000: the 1,186 left all fit, so none more goes.
+    -- (A container a step here, so that the limit can be raised after exactly 15; the job lets go of Memory.TIDY_DROP a step.)
     fresh()
     Memory.LIMIT = 1000
+    local drop = Memory.TIDY_DROP
+    Memory.TIDY_DROP = 1
     for i = 1, 1201 do Memory.observe(crate("c" .. i, (i % 60) * 300 + 5, math.floor(i / 60) * 300 + 5, i * 24), true) end
     run(Memory.tidyJob(), function() if Memory.total <= 1201 - 15 then Memory.LIMIT = 2000 end end)
     eq(Memory.total, 1186, "15 went before the limit was raised, none after")
+    for i = 1, 15 do eq(Memory.find("c" .. i, (i % 60) * 300 + 5, math.floor(i / 60) * 300 + 5), nil, "the 15 that went are the oldest, days 1 to 15") end
+    Memory.TIDY_DROP = drop
+    -- Raised before anything goes, so that only one of the 1,201 is over: the oldest goes, day 1, whatever cell it is in.
+    fresh()
+    Memory.LIMIT = 1000
+    for i = 1, 1201 do Memory.observe(crate("c" .. i, (i % 60) * 300 + 5, math.floor(i / 60) * 300 + 5, i * 24), true) end
+    run(Memory.tidyJob(), function(n) if n == 2 then Memory.LIMIT = 1200 end end)
+    eq(Memory.total, 1200, "one went")
+    eq(Memory.find("c1", 305, 5), nil, "the oldest")
+    eq(Memory.find("c2", 605, 5) ~= nil, true, "and only it")
     Memory.LIMIT = savedLimit
 end)
 
-test("a container marked the player's while the days were counted and unmarked after: never more go than are over the limit", function()
+test("a container the player's when counted and unmarked after: exactly the one over the limit goes, of those counted", function()
     fresh()
     Memory.LIMIT = 3
     -- Four containers in one cell, looked into on days 0, 1, 2 and 3: one is over the limit.
     for d = 0, 3 do Memory.observe(crate("d" .. d, 10 + d, 10, d * 24 + 1), true) end
     local zero = Memory.find("d0", 10, 10)
     zero.mine = true
-    -- The job, worked out from Memory.tidyJob: call 1 lists the vehicles, call 2 counts the cell (day 0 is the player's, so
-    -- not counted: the day to go to is day 1, one of it), call 3 finds that day, call 4 lets go. Day 0 is unmarked after
-    -- the count, so it is loose again, and older than the day found.
+    -- The job, worked out from Memory.tidyJob: call 1 lists the vehicles, call 2 counts the cell (day 0 is the player's, so it
+    -- is not counted), call 3 puts the days in order, call 4 lets go. Day 0 is unmarked after the count: that run does not let
+    -- it go (a container the player's when counted is not), so the oldest counted, day 1, goes, and only it.
     run(Memory.tidyJob(), function(n) if n == 3 then zero.mine = nil end end)
     eq(Memory.total, 3, "exactly the one over the limit went")
-    eq(Memory.find("d2", 12, 10) ~= nil, true, "day 2 stayed") eq(Memory.find("d3", 13, 10) ~= nil, true, "day 3 stayed")
-    local gone = (Memory.find("d0", 10, 10) == nil and 1 or 0) + (Memory.find("d1", 11, 10) == nil and 1 or 0)
-    eq(gone, 1, "one of days 0 and 1 went, not both")
+    eq(Memory.find("d0", 10, 10), zero, "day 0 stayed") eq(Memory.find("d1", 11, 10), nil, "day 1 went")
+    eq(Memory.find("d2", 12, 10) ~= nil, true) eq(Memory.find("d3", 13, 10) ~= nil, true)
     Memory.LIMIT = savedLimit
 end)
 
-test("a container marked the player's while the tidy runs stays", function()
+test("a container marked the player's while the tidy runs stays, and the next oldest go in its place", function()
     fresh()
     Memory.LIMIT = 2
     for d = 0, 3 do Memory.observe(crate("m" .. d, 10 + d, 10, d * 24 + 1), true) end
-    -- Days 0 and 1 are to go. Day 0 is marked the player's after the count (call 3), before anything goes.
+    -- Two are over: days 0 and 1 were to go. Day 0 is marked the player's after the count (call 3), before anything goes: it
+    -- stays, and days 1 and 2 go (the job goes on past the days it counted on while more are over the limit).
     run(Memory.tidyJob(), function(n) if n == 3 then Memory.find("m0", 10, 10).mine = true end end)
+    eq(Memory.total, 2)
     eq(Memory.find("m0", 10, 10) ~= nil, true, "the player's own stays")
-    eq(Memory.find("m1", 11, 10), nil, "day 1 went")
+    eq(Memory.find("m1", 11, 10), nil, "day 1 went") eq(Memory.find("m2", 12, 10), nil, "day 2 went in its place")
+    eq(Memory.find("m3", 13, 10) ~= nil, true, "day 3 stays")
     Memory.LIMIT = savedLimit
 end)
 
-test("a row read from another cell's file never takes the protected record in its place with it", function()
+test("a container looked into again while the tidy runs is newer then, and stays", function()
+    fresh()
+    Memory.LIMIT = 2
+    for d = 0, 3 do Memory.observe(crate("s" .. d, 10 + d, 10, d * 24 + 1), true) end
+    -- Days 0 and 1 were to go; day 0 is looked into again on day 10 after the count: days 1 and 2 go instead.
+    run(Memory.tidyJob(), function(n) if n == 3 then Memory.observe(crate("s0", 10, 10, 241), true) end end)
+    eq(Memory.total, 2)
+    eq(Memory.find("s0", 10, 10) ~= nil, true, "the one looked into again stays")
+    eq(Memory.find("s1", 11, 10), nil) eq(Memory.find("s2", 12, 10), nil) eq(Memory.find("s3", 13, 10) ~= nil, true)
+    Memory.LIMIT = savedLimit
+end)
+
+-- The files of the memory, as Memory.save writes them, with a line changed by hand.
+local function edit(name, fn)
+    for path, text in pairs(files) do
+        if string.find(path, "/" .. name .. ".txt", 1, true) or string.find(path, "/" .. name .. ".new.txt", 1, true) then files[path] = fn(text) end
+    end
+end
+local function reload()
+    Memory.reset()
+    Store.open(101)
+    Memory.load()
+end
+
+test("a row in another cell's file is set aside when read, so it can neither stay for ever nor take the container in its place with it", function()
     fresh()
     Memory.LIMIT = 1
-    -- The player's own container at (301, 1), in cell 1_0, and a newer loose one far away so that one is over the limit.
+    -- The player's own container at (301, 1), in cell 1_0, and a loose one at (5, 5), in cell 0_0.
     Memory.observe(crate("x", 301, 1, 50, { mine = true }), true)
-    Memory.observe(crate("y", 4000, 4000, 900), true)
+    Memory.observe(crate("y", 5, 5, 900), true)
+    Memory.save()
+    -- An older, loose copy of x put by hand into cell 0_0's file (both copies of it).
+    local line = '{"at":10,"building":"b1","count":1,"first":10,"held":"Base.Nails=1","key":"x","looted":false,"rid":"r-x","room":"kitchen","type":"crate","x":301,"y":1,"z":0}\n'
+    edit("seen-0_0", function(text) return (string.gsub(text, "#end", function() return line .. "#end" end)) end)
+    reload()
+    eq(Memory.total, 2, "the two containers in their own cells, not the stray row")
     local own = Memory.find("x", 301, 1)
-    eq(own.mine, true)
-    -- An older, loose copy of the same container as a row of cell 0_0's file would be read in (Memory.loadJob files a row
-    -- under the cell of the file it was read from, whatever its coordinates).
-    local copy = crate("x", 301, 1, 10)
-    Memory.cells["0_0"] = Memory.cells["0_0"] or {}
-    Memory.cells["0_0"]["x"] = copy
-    Memory.total = Memory.total + 1
+    eq(own ~= nil and own.mine, true, "the player's own x, from its own cell's file")
+    eq(Memory.cells["0_0"]["x"], nil, "the stray row is not filed under 0_0")
+    local aside = false
+    for path, text in pairs(files) do if string.find(path, "seen-0_0.damaged", 1, true) and string.find(text, '"at":10', 1, true) then aside = true end end
+    eq(aside, true, "it is kept, set aside in the cell's .damaged file")
+    -- One over the limit (2 > 1): the loose one, not the player's own.
     run(Memory.tidyJob())
-    eq(Memory.find("x", 301, 1), own, "the player's own is still in its slot")
-    eq(Memory.forget(copy), false, "the copy is not what is in that slot, so it cannot be let go in its place")
-    eq(Memory.find("x", 301, 1), own)
+    eq(Memory.total, 1) eq(Memory.find("x", 301, 1), own, "the player's own stays") eq(Memory.find("y", 5, 5), nil)
+    -- And forget lets go only of the record in its place.
+    eq(Memory.forget(crate("x", 301, 1, 10)), false, "another table of the same key is not what is there")
     Memory.LIMIT = savedLimit
 end)
 
-test("a vehicle claimed while the tidy runs stays, with what it carries", function()
+test("a cell named twice in the list of cells is read once, so its containers are counted once", function()
+    fresh()
+    Memory.LIMIT = 2
+    for i = 1, 3 do Memory.observe(crate("z" .. i, i, 5, i * 24), true) end
+    Memory.save()
+    edit("cells", function(text) return (string.gsub(text, '{"cell":"0_0"}\n', '{"cell":"0_0"}\n{"cell":"0_0"}\n', 1)) end)
+    reload()
+    eq(Memory.total, 3, "three containers, not six")
+    -- One over the limit: the oldest goes, the other two stay (before, six were counted and all three went).
+    run(Memory.tidyJob())
+    eq(Memory.total, 2) eq(Memory.find("z1", 1, 5), nil) eq(Memory.find("z2", 2, 5) ~= nil, true) eq(Memory.find("z3", 3, 5) ~= nil, true)
+    Memory.LIMIT = savedLimit
+end)
+
+test("the days are put in order whatever order they come in", function()
+    -- Worked out by hand: the same numbers, smallest first.
+    eq(table.concat(Memory.ascending({ 5, 3, 9, 1, 1, 7 }), ","), "1,1,3,5,7,9")
+    eq(table.concat(Memory.ascending({}), ","), "")
+    local up, down = {}, {}
+    for i = 1, 1000 do up[i], down[i] = i, 1001 - i end
+    local a, b = Memory.ascending(up), Memory.ascending(down)
+    for i = 1, 1000 do eq(a[i], i) eq(b[i], i) end
+end)
+
+test("a container whose hour is not a number the tidy can put on a day is not let go, and does not stop it", function()
+    fresh()
+    Memory.LIMIT = 2
+    for d = 1, 3 do Memory.observe(crate("h" .. d, d, 5, d * 24), true) end
+    local odd = Memory.find("h1", 1, 5)
+    odd.at = 0 / 0
+    -- One over the limit: h1 cannot be put on a day, so the oldest that can, h2, goes.
+    run(Memory.tidyJob())
+    eq(Memory.total, 2) eq(Memory.find("h1", 1, 5), odd) eq(Memory.find("h2", 2, 5), nil) eq(Memory.find("h3", 3, 5) ~= nil, true)
+    Memory.LIMIT = savedLimit
+end)
+
+local function vehicle(key, at, own) return { key = key, x = 100, y = 100, z = 0, script = "Base.CarNormal", at = at, own = own } end
+local function three()
     fresh()
     Memory.OTHERS = 1
-    -- Two vehicles not the player's, seen at hours 10 and 20: one more than the one allowed.
-    local function vehicle(key, at, own) return { key = key, x = 100, y = 100, z = 0, script = "Base.CarNormal", at = at, own = own } end
-    -- Control: left alone, the older goes and the newer stays.
-    Memory.rememberVehicle(vehicle("old", 10)) Memory.rememberVehicle(vehicle("new", 20))
-    run(Memory.tidyJob())
-    eq(Memory.vehicles["old"], nil, "the older went") eq(Memory.vehicles["new"] ~= nil, true, "the newer stayed")
-    -- Again; after the vehicles are listed (call 1) the player claims the older one: then one only is not theirs, which is
-    -- allowed, so none goes.
-    fresh()
-    Memory.rememberVehicle(vehicle("old", 10)) Memory.rememberVehicle(vehicle("new", 20))
-    run(Memory.tidyJob(), function(n) if n == 2 then Memory.rememberVehicle(vehicle("old", 30, true)) end end)
-    eq(Memory.vehicles["old"] ~= nil and Memory.vehicles["old"].own, true, "the claimed one stays, the player's")
-    eq(Memory.vehicles["new"] ~= nil, true, "and the other, the one allowed")
+    -- Three vehicles not the player's, seen at hours 10, 20 and 30: two more than the one allowed.
+    Memory.rememberVehicle(vehicle("A", 10)) Memory.rememberVehicle(vehicle("B", 20)) Memory.rememberVehicle(vehicle("C", 30))
+end
+local function kept() local out = {} for _, k in ipairs({ "A", "B", "C" }) do if Memory.vehicles[k] then out[#out + 1] = k end end return table.concat(out, ",") end
+
+test("vehicles not the player's beyond the allowance go oldest first, and one claimed or seen again meanwhile stays", function()
+    -- Left alone: A and B go, C (the newest) stays.
+    three() run(Memory.tidyJob()) eq(kept(), "C")
+    -- A claimed after the list (call 1): it stays, the player's; of B and C, one is allowed: B goes, C stays.
+    three() run(Memory.tidyJob(), function(n) if n == 2 then Memory.rememberVehicle(vehicle("A", 40, true)) end end)
+    eq(kept(), "A,C") eq(Memory.vehicles["A"].own, true)
+    -- C claimed: A and B are not the player's, one is allowed: A (older) goes, B stays.
+    three() run(Memory.tidyJob(), function(n) if n == 2 then Memory.rememberVehicle(vehicle("C", 40, true)) end end)
+    eq(kept(), "B,C")
+    -- A seen again at hour 40 (a trunk looked into): it is the newest now and stays; B and C go.
+    three() run(Memory.tidyJob(), function(n) if n == 2 then Memory.rememberVehicle(vehicle("A", 40)) end end)
+    eq(kept(), "A")
     Memory.OTHERS = savedOthers
 end)
 

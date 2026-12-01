@@ -12,7 +12,7 @@ local made = {}
 local function crates(n, tag)
     for i = 1, n do
         local c = { key = "tidy" .. tag .. i, x = 2000 + (i % 40) * 300 + 5, y = 2000 + math.floor(i / 40) * 300 + 5, z = 0, type = "crate",
-            building = "tidy" .. tag, room = "kitchen", rid = "tidy-r" .. tag .. i, items = { ["Base.Nails"] = 1 }, count = 1, at = i * 24 + 1, looted = false }
+            building = "tidy" .. tag, room = "kitchen", rid = "tidy-r" .. tag .. i, items = { ["Base.Nails"] = 1 }, count = 1, at = -100000 + i * 24, looted = false }
         Memory.observe(c, true)
         made[#made + 1] = c
     end
@@ -26,20 +26,33 @@ local function letGo()
     made = {}
 end
 
--- Only the synthetic containers count here: every one of them is older than anything the lab looked into (days 1 to n of the
--- world), so with the limit at (what is remembered) - 100 the tidy lets go of the 100 oldest, all of them synthetic.
+-- The synthetic containers are dated long before the world began (hour -100,000 on), so they are older than anything the lab
+-- looked into: with the limit at (what is remembered) - 100 the tidy lets go of the 100 oldest, all of them synthetic, and
+-- which went is checked by name (the first 100 made are the oldest).
+local function which()
+    local gone, firstKept = 0, nil
+    for i, c in ipairs(made) do
+        if Memory.find(c.key, c.x, c.y) then firstKept = firstKept or i else gone = gone + 1 end
+    end
+    return gone, firstKept
+end
 crates(300, "a")
 local before = Memory.total
 Memory.LIMIT = before - 100
 run(Memory.tidyJob())
-out[#out + 1] = string.format("control: %d over the limit, %d went", 100, before - Memory.total)
+local gone, firstKept = which()
+out[#out + 1] = string.format("control: %d over the limit, %d went, of the synthetic %d, the oldest kept is number %s (101 if the oldest went)", 100, before - Memory.total, gone, tostring(firstKept))
 letGo()
 
 crates(300, "b")
 before = Memory.total
 Memory.LIMIT = before - 100
+local drop = Memory.TIDY_DROP
+Memory.TIDY_DROP = 1
 run(Memory.tidyJob(), function() if Memory.total <= before - 15 then Memory.LIMIT = limit end end)
-out[#out + 1] = string.format("limit raised after 15 went: %d went", before - Memory.total)
+Memory.TIDY_DROP = drop
+gone, firstKept = which()
+out[#out + 1] = string.format("limit raised after 15 went: %d went, the oldest kept is number %s (16 if the oldest went)", before - Memory.total, tostring(firstKept))
 Memory.LIMIT = limit
 letGo()
 
