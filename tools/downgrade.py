@@ -62,6 +62,23 @@ KNOWN_SAME = [
 # seeds the road pace again from `drive`, as a prior, and its trips do not count in the statistics until it has learned.
 IGNORE_SAME = [(re.compile(r"/prefs(\.new)?\.txt$"), ("driveRoad", "driveRoadPrior"))]
 
+# Rows the older release's own session replaces with a newer one of the same kind, because the session does what this
+# version's did (tools/downgrade.lua): a release that knows the file passes the same building's door later (a row of the
+# access file is the newest passage of a building, by its id and kind), and starts a trip of its own that waits in the
+# road estimate's file in place of the one waiting before (the round trip below says the same of a trip waiting), and,
+# with the save ledger, takes the span a marker file held for a journal or sightings file back out once that file is
+# written whole (Game's mirrorsFor: the marker is for 2.3.x, which has no ledger; the failed save's own checks below still
+# ask that the gap be shown). Each applies only to a release whose code has what makes such rows (the word given is
+# looked for in its client code): a row this version wrote that is gone otherwise is still a row lost.
+SUPERSEDED_SAME = [
+    (re.compile(r"/access(\.new)?\.txt$"), b"Access.passed", lambda row, new: any(isinstance(r, dict) and r.get("id") == row.get("id") and r.get("t") == row.get("t") for r in new),
+     "the release's own session passed the same building's door later: its newer passage is the row of that building"),
+    (re.compile(r"/roadtravel(\.new)?\.txt$"), b"roadtravel", lambda row, new: row.get("t") == "pending" and any(isinstance(r, dict) and r.get("t") == "pending" for r in new),
+     "the release's own session left a trip of its own waiting in place of the one waiting before"),
+    (re.compile(r"/(unsaved|otherslost)(\.new)?\.txt$"), b"mirrorsFor", lambda row, new: row.get("by") == "rounds",
+     "the release has the save ledger and took its marker's span back out once the file it stood for was written whole"),
+]
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLIENT = "Contents/mods/KnoxAtlas/42/media/lua/client"
 STORE = CLIENT + "/KnoxAtlas/Store.lua"
@@ -229,7 +246,8 @@ def judge(name, zomboid, before, code, lines, err, problems, known=(), said=()):
     report(name, files, verdict, found, excused, [t for t in told if t != "readOnly"], problems)
 
 
-def judge_same(name, zomboid, before, kept, now, code, lines, err, problems, known=()):
+def judge_same(name, zomboid, before, kept, now, code, lines, err, problems, known=(), release=b""):
+    """`release` is the older release's client code (a tar of it), for the rows it supersedes (SUPERSEDED_SAME)."""
     """A tree of the same format: it writes, and must keep every row this version wrote."""
     after = rows(zomboid)
     told = [l.split(" ", 1)[1] for l in lines if l.startswith("TOLD ")]
@@ -259,7 +277,14 @@ def judge_same(name, zomboid, before, kept, now, code, lines, err, problems, kno
                     if note not in knownlost:
                         knownlost.append(note)
             if not any(covers(row, r) for r in new):
-                found.append(f"{path}: a row this version wrote is not there: {json.dumps(row, sort_keys=True)}")
+                superseded = next((why for pattern, word, test, why in SUPERSEDED_SAME
+                                   if word in release and pattern.search(path) and isinstance(row, dict) and test(row, new)), None)
+                if superseded:
+                    note = f"{path}: {superseded}"
+                    if note not in knownlost:
+                        knownlost.append(note)
+                else:
+                    found.append(f"{path}: a row this version wrote is not there: {json.dumps(row, sort_keys=True)}")
         if re.search(r"/world(\.new)?\.txt$", path):
             was = [r.get("format") for r in old if isinstance(r, dict)]
             is_ = [r.get("format") for r in new if isinstance(r, dict)]
@@ -412,8 +437,14 @@ def main():
                 if their < ours:
                     judge(name, zomboid, before, code, lines, err, problems, KNOWN_OLD)
                 else:
-                    judge_same(name, zomboid, before, kept, ours, code, lines, err, problems, KNOWN_SAME)
-                    round_trip(name, zomboid, mode, problems)
+                    source = git("archive", "--format=tar", commit, CLIENT, text=False)
+                    judge_same(name, zomboid, before, kept, ours, code, lines, err, problems, KNOWN_SAME, source)
+                    # The round trip is of a release from before the road estimate (2.4.0 added it): one that has it keeps
+                    # the road pace's key and the trip waiting as this version does, so there is no migration to go through.
+                    if b"roadtravel" in source:
+                        print(f"    {name.replace('to ', 'round trip through ', 1)}: not run, the release has the road estimate itself")
+                    else:
+                        round_trip(name, zomboid, mode, problems)
 
         # A save in which the journal and the sightings files could not be written, so the container memory is on disk
         # newer than them, over a release that reads the marker files (2.3.1 has them): it knows nothing of the ledger,
@@ -432,7 +463,7 @@ def main():
                 before, kept = snapshot(zomboid), rows(zomboid)
                 code, lines, err = session(tree, zomboid, "reread", mode)
                 name = f"to {version} ({why}, {commit[:10]}) from a failed save in a {'multiplayer' if mode else 'single player'} world"
-                judge_same(name, zomboid, before, kept, written(store, mode), code, lines, err, problems, KNOWN_SAME)
+                judge_same(name, zomboid, before, kept, written(store, mode), code, lines, err, problems, KNOWN_SAME, source)
                 found = []
                 if not any(l.startswith("JOURNALGAPS ") and int(l.split()[1]) >= 1 for l in lines):
                     found.append("it shows no gap in the journal for the entries that were not saved")
