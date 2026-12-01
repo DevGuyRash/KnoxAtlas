@@ -15,6 +15,9 @@ local Route = { plan = nil, legs = {}, undo = {}, redo = {}, pace = { drive = 11
 -- out at once.
 Route.env = { position = function() return 0, 0 end, driving = function() return false end, risk = nil, priorOn = nil, later = nil, sightings = nil }
 
+-- Explicit angle policy in objective cost units; no measured turn delay is implied.
+Route.turns = { straight = 0, slight = 0, turn = 0, sharp = 0, uturn = 0, noUturn = false }
+
 Route.DIRECT = 140 -- on foot, closer than this is a straight line
 Route.FOOT_WAY = 2.2 -- on foot, a way by road longer than this many times the straight line is a straight line
 
@@ -60,6 +63,7 @@ end
 -- possible and prefer (costs). A choice that matches no road is kept and marked lost.
 local function options()
     local plan = Route.plan
+    local turns, turnActive, turnKey = Roads.turnOptions(Route.turns)
     local avoid, soft, prefer, list = {}, {}, {}, {}
     local function bind(k, into, mark)
         local edge = Roads.fromKey(k)
@@ -93,9 +97,9 @@ local function options()
     local prior = Route.env.risk
     if prior and Route.env.priorOn and not Route.env.priorOn() then prior = nil end
     evidence = (prior and "p" or "-") .. (evidence or "")
-    return { objective = objective, avoidHighways = plan.avoidHighways, avoid = avoid, soft = soft, prefer = prefer, avoiding = hard, risk = prior,
+    return { turns = turns, turnActive = turnActive, objective = objective, avoidHighways = plan.avoidHighways, avoid = avoid, soft = soft, prefer = prefer, avoiding = hard, risk = prior,
         sighted = sighted, sightMemo = {}, areas = areas, areaMemo = {},
-        key = plan.objective .. tostring(plan.avoidHighways) .. table.concat(list, ",") .. tostring(Route.env.driving()) .. (evidence or "") }
+        key = plan.objective .. tostring(plan.avoidHighways) .. table.concat(list, ",") .. tostring(Route.env.driving()) .. (evidence or "") .. (turnActive and ("|turns:" .. turnKey) or "") }
 end
 
 -- What a leg depends on. An earlier leg with the same signature is still right.
@@ -141,6 +145,20 @@ local function inputs(x, y, stop, opts)
     return { x = x, y = y, tx = tx, ty = ty, stop = stop, vias = vias, dirs = dirs, intervals = intervals, choices = choices, missing = missing, sig = sig }
 end
 
+local function arriving(input, incoming)
+    input.incoming = incoming
+    input.baseSig = input.baseSig or input.sig
+    input.sig = input.baseSig .. "|arrival:" .. (incoming and (incoming.edge.id .. "/" .. incoming.dir) or "none")
+end
+
+local function searchOptions(opts, incoming)
+    if not opts.turnActive then return opts end
+    local out = {}
+    for k, v in pairs(opts) do out[k] = v end
+    out.incoming = incoming
+    return out
+end
+
 -- Where a leg to a stop ends: its approach when driving, else the stop.
 function Route.target(stop)
     if stop.approach and Route.env.driving() then return stop.approach.x, stop.approach.y end
@@ -170,7 +188,8 @@ local function rawLegJob(input, opts)
     for _, a in ipairs(opts.areas or {}) do
         if a.hard and (Util.dist(a.x, a.y, input.tx, input.ty) <= a.r or Util.dist(a.x, a.y, input.x, input.y) <= a.r) then return only("inside a no-go area") end
     end
-    local step, result = Roads.routeJob(input.x, input.y, input.tx, input.ty, opts, input.vias, input.dirs, input.intervals)
+    local jobOpts = searchOptions(opts, input.incoming)
+    local step, result = Roads.routeJob(input.x, input.y, input.tx, input.ty, jobOpts, input.vias, input.dirs, input.intervals)
     return function()
         if not step() then return false end
         local found = result.route
@@ -333,7 +352,7 @@ function Route.calculate(reason, scope)
         if not stop.done then
             local input = inputs(x, y, stop, opts)
             local n = #Route.legs + 1
-            local l = same[input.sig]
+            local l = not opts.turnActive and same[input.sig]
             if only then
                 l = nil
                 if not only[stop.id] and not (approach and approach[stop.id]) and old[stop.id] and not old[stop.id].waiting then
@@ -383,6 +402,21 @@ function Route.calculate(reason, scope)
         end
         local item = todo[i]
         if not item then return true end
+        if not step and opts.turnActive and not item.headingSet then
+            item.headingSet = true
+            local previous = Route.legs[item.n - 1]
+            local incoming = previous and previous.arrival
+            arriving(item.input, incoming)
+            local reuse = same[item.input.sig]
+            if reuse and not item.approach then
+                reuse.stop, reuse.waiting = item.input.stop, nil
+                Route.legs[item.n] = reuse
+                same[item.input.sig] = nil
+                kept = kept + 1
+                i = i + 1
+                return false
+            end
+        end
         if not step then
             if item.approach and item.old and item.approach.entry then step, out = entryJob(item.input, opts, item.old, item.approach)
             elseif item.approach and item.old then step, out = approachJob(item.input, opts, item.old, item.approach.j, item.approach.length)
@@ -724,7 +758,7 @@ function Route.preview(change, done, serial)
         end
     end
     -- (No legs, as when every stop has been reached: nothing to ask the router about, the ordinary way.)
-    local far = { on = aligned and onlyAreas and Roads.ready and #Route.legs > 0, k = 1 }
+    local far = { on = not opts.turnActive and aligned and onlyAreas and Roads.ready and #Route.legs > 0, k = 1 }
     for k = 1, far.on and #Route.legs or 0 do if not Route.legs[k].input then far.on = false end end
     local function askRouter()
         local leg = Route.legs[far.k]
@@ -748,6 +782,7 @@ function Route.preview(change, done, serial)
     end
     local i, step, out = 1, nil, nil
     local b, bstep, bout = 1, nil, nil
+    local baseArrival
     local function advance()
         if far.lost then return true end
         if far.on then
@@ -757,8 +792,10 @@ function Route.preview(change, done, serial)
         -- First the route as it is, then the copy.
         local binput = base[b]
         if binput then
+            if bopts.turnActive then arriving(binput, baseArrival) end
             local reuse = same[binput.sig]
             if reuse then
+                baseArrival = reuse.arrival
                 p.before = p.before + reuse.length + reuse.startGap + reuse.endGap
                 p.beforeTimed, p.beforeTurns = p.beforeTimed + Route.legTime(reuse), p.beforeTurns + #(reuse.roads or {})
                 if b == 1 then p.beforeStartGap = reuse.startGap end
@@ -768,6 +805,7 @@ function Route.preview(change, done, serial)
             -- The route as it is, with its own rules, not the copy's.
             if not bstep then bstep, bout = legJob(binput, bopts) end
             if bstep() then
+                baseArrival = bout.leg.arrival
                 p.before = p.before + bout.leg.length + bout.leg.startGap + bout.leg.endGap
                 same[binput.sig] = bout.leg
                 p.beforeTimed, p.beforeTurns = p.beforeTimed + Route.legTime(bout.leg), p.beforeTurns + #(bout.leg.roads or {})
@@ -778,6 +816,7 @@ function Route.preview(change, done, serial)
         end
         local input = list[i]
         if not input then return true end
+        if opts.turnActive then arriving(input, p.legs[i - 1] and p.legs[i - 1].arrival) end
         local reuse = same[input.sig]
         if reuse then
             local l = {}
@@ -957,7 +996,8 @@ rawApproachJob = function(input, opts, old, j, joinLength)
         local hx, hy = jx - old.pts[j * 2 - 3], jy - old.pts[j * 2 - 2]
         if hx ~= 0 or hy ~= 0 then heading = { hx, hy } end
     end
-    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, opts, {}, {}, {}, heading)
+    local incoming = old.viaArrivals and old.viaArrivals[#old.viaArrivals]
+    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, searchOptions(opts, incoming), {}, {}, {}, heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then
@@ -1002,6 +1042,7 @@ rawApproachJob = function(input, opts, old, j, joinLength)
         for id, first in pairs(old.firstDriven or {}) do if first <= joinLength + 0.01 then edges[id] = true end end
         for id in pairs(found.edges) do edges[id] = true end
         leg.pts, leg.roads, leg.edges, leg.length, leg.endGap = pts, roads, edges, length, found.endGap
+        if opts.turnActive then leg.arrival = found.arrival end
         -- What was worked out for the whole of it is no longer one cost; the parts kept are
         -- not repriced here.
         leg.cost, leg.cum, leg.boxes, leg.groups, leg.at, leg.index, leg.onVia = nil, nil, nil, nil, nil, nil, nil
@@ -1041,7 +1082,7 @@ rawEntryJob = function(input, opts, old, span)
     local ex, ey = old.pts[span.jE * 2 - 1], old.pts[span.jE * 2]
     local intervals = {}
     if span.from then intervals[1] = { span.from, span.to } end
-    local step, result = Roads.routeJob(sx, sy, ex, ey, opts, { span.via }, { span.dir }, intervals, span.heading)
+    local step, result = Roads.routeJob(sx, sy, ex, ey, searchOptions(opts, span.jA and old.viaArrivals and old.viaArrivals[span.k - 1] or input.incoming), { span.via }, { span.dir }, intervals, span.heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then
