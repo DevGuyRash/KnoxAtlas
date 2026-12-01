@@ -368,9 +368,11 @@ function Memory.setFlag(record, flag, value)
 end
 
 -- `tidy` is for making room: the building it was in still counts it as looked into.
+-- Only the record in its slot is let go: one standing there in its place (a row read from another cell's file, its coordinates
+-- this cell's) is not what was asked about, and stays (Memory.retire holds to the same).
 function Memory.forget(record, tidy)
     local cell = Memory.cells[cellOf(record.x, record.y)]
-    if not cell or not cell[record.key] then return false end
+    if not cell or cell[record.key] ~= record then return false end
     mutate(cellPart(cellOf(record.x, record.y)), record.key)
     index(record, false)
     cell[record.key] = nil
@@ -1190,25 +1192,43 @@ end
 
 -- Lets go of the containers looked into longest ago, as a job. Days are counted first,
 -- so nothing has to be sorted; within the last day to go, any of them may.
+-- The job runs over many frames, and the player may change things meanwhile: raise the limit, mark a container theirs,
+-- claim a vehicle. So what was counted at the start only says which to let go of first; each one is looked at again as it
+-- is just before it goes, and nothing goes once no more are over the limit as it is now (Memory.LIMIT, Memory.OTHERS).
 function Memory.tidyJob()
     local excess = Memory.total - Memory.LIMIT
     local keys, k, days, oldest, newest = {}, 1, {}, nil, nil
     for key in pairs(Memory.cells) do keys[#keys + 1] = key end
     local cutoff, spare, dropped = nil, 0, 0
     local function loose(record) return not (record.mine or record.ignored) end
-    local others, o = nil, 1
+    local function over() return Memory.total - Memory.LIMIT > 0 end
+    local others, o = nil, 0
+    -- How many vehicles are not the player's, as it is now.
+    local function strangers()
+        local n = 0
+        for _, v in pairs(Memory.vehicles) do if not v.own then n = n + 1 end end
+        return n
+    end
+    local function finish()
+        Log.info("memory", { what = "let go of the oldest", containers = dropped, left = Memory.total, limit = Memory.LIMIT })
+        return true
+    end
     return function()
-        -- Vehicles that are not the player's first: there are never many.
+        -- Vehicles that are not the player's first: there are never many. The oldest go first, one a step, each only while
+        -- it is still not the player's and not seen since, and only while more than Memory.OTHERS are not the player's.
         if not others then
             others = {}
-            for _, v in pairs(Memory.vehicles) do if not v.own then others[#others + 1] = v end end
-            Util.sortBy(others, function(v) return -(tonumber(v.at) or 0) end)
-            o = Memory.OTHERS + 1
+            for _, v in pairs(Memory.vehicles) do if not v.own then others[#others + 1] = { key = v.key, v = v, at = v.at } end end
+            Util.sortBy(others, function(e) return -(tonumber(e.at) or 0) end)
+            o = #others
             return false
         end
-        if others[o] then
-            Memory.forgetVehicle(others[o].key)
-            o = o + 1
+        if o > Memory.OTHERS then
+            local e = others[o]
+            o = o - 1
+            if strangers() <= Memory.OTHERS then o = 0 return false end
+            local v = Memory.vehicles[e.key]
+            if v == e.v and not v.own and v.at == e.at then Memory.forgetVehicle(e.key) end
             return false
         end
         if excess <= 0 then return true end
@@ -1240,10 +1260,7 @@ function Memory.tidyJob()
             k = 1
             return false
         end
-        if not key then
-            Log.info("memory", { what = "let go of the oldest", containers = dropped, left = Memory.total })
-            return true
-        end
+        if not key or not over() then return finish() end
         k = k + 1
         local drop = {}
         for _, record in pairs(Memory.cells[key] or {}) do
@@ -1256,8 +1273,11 @@ function Memory.tidyJob()
                 end
             end
         end
-        for _, record in ipairs(drop) do Memory.forget(record, true) end
-        dropped = dropped + #drop
+        -- Each as it is now (still loose), and only while more are remembered than the limit as it is now.
+        for _, record in ipairs(drop) do
+            if not over() then break end
+            if loose(record) and Memory.forget(record, true) then dropped = dropped + 1 end
+        end
         return false
     end
 end
