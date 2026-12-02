@@ -700,6 +700,7 @@ function Places.saveSearch(name, query, made)
 end
 function Places.removeSearch(name) return drop(Places.searches, "searches", name, "search") end
 
+-- Returns whether everything was written, and the names of the files that were not.
 function Places.save()
     Places.dirty = false
     -- A folder that no longer has places is not kept hidden for a new one of that name.
@@ -708,17 +709,20 @@ function Places.save()
     local pruned = false
     for folder in pairs(Places.hiddenFolders) do if not used[folder] then Places.hiddenFolders[folder] = nil pruned = true end end
     if pruned then Places.setFolderShown("", true) end
-    write("ids", { { next = Places.nextId } })
-    local ok = write("places", Places.list)
-    -- Members changed by a rename or move wait until the collections are written: a failed write is tried again by the next save.
-    -- Never over places that could not be written: the places file holds what the collections may still say (`was`), so it goes
-    -- first.
-    if Places.membersChanged and ok then
-        if write("collections", Places.collections) then Places.membersChanged = false else ok = false end
+    local failed = {}
+    if not write("ids", { { next = Places.nextId } }) then failed[#failed + 1] = "ids" end
+    local placesOk = write("places", Places.list)
+    if not placesOk then failed[#failed + 1] = "places" end
+    -- Members changed by a rename or move wait until the collections are written: a failed write is tried again by the save of
+    -- the next edit of a place or route, and meanwhile the next load brings them up to their places (Places.loadJob). Never
+    -- over places that could not be written: the places file holds what the collections may still say (`was`), so it goes first.
+    if Places.membersChanged then
+        if placesOk and write("collections", Places.collections) then Places.membersChanged = false else failed[#failed + 1] = "collections" end
     end
     -- Once the collections agree, what they said before is not needed: let go, and gone from the places file with its next write.
     if not Places.membersChanged then for _, p in ipairs(Places.list) do p.was = nil end end
-    return write("routes", Places.routes) and ok
+    if not write("routes", Places.routes) then failed[#failed + 1] = "routes" end
+    return #failed == 0, failed
 end
 
 function Places.add(name, x, y, z, icon)
@@ -767,8 +771,9 @@ function Places.change(place, field, value, later)
     place[field] = value
     -- A place moved is found again where it is now (the map keeps the places by square of the world).
     if field == "x" or field == "y" then Places.moved = (Places.moved or 0) + 1 end
+    -- Whether it was saved, and the files that were not (Places.save).
     if not later then return Places.save() end
-    return true
+    return true, {}
 end
 
 function Places.color(place)

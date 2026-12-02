@@ -519,6 +519,21 @@ test("an id given again after ids.txt was lost does not make an old member the n
     worldName = "Test"
 end)
 
+test("a change says which files were not written", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
+    local ok, failed
+    losing("/collections.", function() ok, failed = Places.change(shed, "name", "Barn") end)
+    eq(ok, false) eq(table.concat(failed, ","), "collections", "the place was written, the collections not")
+    losing("/places.", function() ok, failed = Places.change(shed, "name", "Hut") end)
+    -- The collections wait for the places (still pending from before), so they are not written either.
+    eq(ok, false) eq(table.concat(failed, ","), "places,collections")
+    ok, failed = Places.change(shed, "name", "Cabin")
+    eq(ok, true) eq(#failed, 0)
+    worldName = "Test"
+end)
+
 test("collections are not written over places that could not be", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)

@@ -740,6 +740,7 @@
   "UI_KnoxAtlas_routeFull": "Only %1 fitted: a route holds at most 100 stops",
   "UI_KnoxAtlas_routeIsFull": "A route holds at most 100 stops",
   "UI_KnoxAtlas_saveFailed": "KnoxAtlas could not save that. See its log.",
+  "UI_KnoxAtlas_collectionsNotSaved": "The place is saved, but not the collections that hold it: they keep the old name until a later save or the next load.",
   "UI_KnoxAtlas_memoryNotSaved": "KnoxAtlas cannot save remembered containers: its save record cannot be written. See its log.",
   "UI_KnoxAtlas_pickTooMany": "More than %1 match. Narrow the search down first.",
   "UI_KnoxAtlas_pickChanged": "The results changed meanwhile. Search again before picking them all.",
