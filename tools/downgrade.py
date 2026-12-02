@@ -77,7 +77,7 @@ def _without(row, keys):
     return {k: v for k, v in row.items() if k not in keys}
 
 
-def _newer_passage(row, new):
+def _newer_passage(row, new, old=()):
     """A row of the same building and kind that holds the rest of the row and a passage of its own (`u`, the way through,
     and `w`, the ways, each a non-empty string where the row had one), as Access.passed writes it."""
     def holds(r):
@@ -93,7 +93,7 @@ def _newer_passage(row, new):
     return any(holds(r) for r in new)
 
 
-def _own_waiting(row, new):
+def _own_waiting(row, new, old=()):
     """In place of a trip waiting, one waiting of the session's own (the driver names them "<tag>waiting"), the rest of the
     row held."""
     if row.get("t") != "pending":
@@ -155,15 +155,17 @@ def _mechanics_row(r):
     return abs(sum(phase) + h["never"] + h["other"] - 1) <= 1e-4
 
 
-def _newer_mechanics(row, new):
+def _newer_mechanics(row, new, old=()):
     """A hypothesis this version wrote, rewritten by the release's own session after it weighed again: the same id with a
     count at least as large (the count only grows; Revisit's Mechanics rows), and a whole row (_mechanics_row) that keeps a
     proof where this version's had one: a row stripped of its periods, weights or proof is a row lost, not a newer one. Nor
-    when the release set this row aside (an `unpaired/` row of its id): its row of the id is then one it started afresh."""
+    when the release set this row aside (an `unpaired/` row of its id that this version's file, `old`, did not hold): its row of
+    the id is then one it started afresh."""
     h = row.get("h") if isinstance(row, dict) else None
     if not isinstance(h, dict) or not isinstance(h.get("n"), (int, float)) or row.get("id") is None:
         return False
-    if any(isinstance(r, dict) and r.get("id") == "unpaired/" + str(row["id"]) for r in new):
+    aside = "unpaired/" + str(row["id"])
+    if any(isinstance(r, dict) and r.get("id") == aside for r in new) and not any(isinstance(r, dict) and r.get("id") == aside for r in old):
         return False
     return any(isinstance(r, dict) and r.get("id") == row["id"] and _mechanics_row(r) and r["h"]["n"] >= h["n"]
                and (row.get("proof") is None or isinstance(r.get("proof"), str)) for r in new)
@@ -184,8 +186,11 @@ def check_newer_mechanics(problems):
     aside = json.loads(json.dumps(ours))
     aside["id"] = "unpaired/" + ours["id"]
     found = []
-    if _newer_mechanics(ours, [newer, aside]):
+    if _newer_mechanics(ours, [newer, aside], [ours]):
         found.append("a row the release set aside (unpaired/) and started afresh is excused")
+    # This version's own set-aside row of the id, which the release keeps: not the release's doing.
+    if not _newer_mechanics(ours, [newer, aside], [ours, aside]):
+        found.append("a whole newer row is refused for an unpaired/ row this version wrote itself")
     if not _newer_mechanics(ours, [newer]):
         found.append("a whole row with a larger count is not excused")
     bad_proofs = []
@@ -201,7 +206,7 @@ def check_newer_mechanics(problems):
         problems.append("superseded mechanics check: " + f)
         print("PROBLEM superseded mechanics check: " + f)
     if not found:
-        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order, one set aside and started afresh, seven with a proof that is not a whole list of counts refused")
+        print("downgrade: superseded mechanics rows: a whole newer row excused, also beside a set-aside row this version wrote; one stripped, one not summing to 1, one out of order, one set aside and started afresh, seven with a proof that is not a whole list of counts refused")
 
 
 SUPERSEDED_SAME = [
@@ -211,7 +216,7 @@ SUPERSEDED_SAME = [
      "the release's own session passed the same building's door later: its newer passage, whole, is the row of that building"),
     (re.compile(r"/roadtravel(\.new)?\.txt$"), b"roadtravel", _own_waiting,
      "the release's own session left a trip of its own waiting in place of the one waiting before, the rest of the row held"),
-    (re.compile(r"/(unsaved|otherslost)(\.new)?\.txt$"), b"mirrorsFor", lambda row, new: row.get("by") == "rounds",
+    (re.compile(r"/(unsaved|otherslost)(\.new)?\.txt$"), b"mirrorsFor", lambda row, new, old=(): row.get("by") == "rounds",
      "the release has the save ledger and took its marker's span back out once the file it stood for was written whole"),
 ]
 
@@ -414,7 +419,7 @@ def judge_same(name, zomboid, before, kept, now, code, lines, err, problems, kno
                         knownlost.append(note)
             if not any(covers(row, r) for r in new):
                 superseded = next((why for pattern, word, test, why in SUPERSEDED_SAME
-                                   if word in release and pattern.search(path) and isinstance(row, dict) and test(row, new)), None)
+                                   if word in release and pattern.search(path) and isinstance(row, dict) and test(row, new, old)), None)
                 if superseded:
                     note = f"{path}: {superseded}"
                     if note not in knownlost:
