@@ -281,8 +281,13 @@ test("the export question counts what a full export adds, and the plain export's
     -- one remembered crate, in both collections, counted once.
     Places.saveCollection("Seen", { { key = "container:c1", kind = "container", id = "c1", title = "Crate", x = 3, y = 3 } }, nil, 1)
     table.insert(Places.collections[1].members, { key = "container:c1", kind = "container", id = "c1", title = "Crate", x = 3, y = 3 })
-    -- And a saved place no longer here (id 99): a plain export holds it back, and the question says so.
+    -- And a saved place no longer here (id 99), twice, and a hidden place: a plain export holds back all three members. By
+    -- hand the question counts the hidden place once among the hidden places, and the place no longer here once.
     table.insert(Places.collections[1].members, { key = "saved:99", kind = "saved", id = 99, title = "Gone", x = 9, y = 9 })
+    table.insert(Places.collections[1].members, { key = "saved:99", kind = "saved", id = 99, title = "Gone", x = 9, y = 9 })
+    local secret = Places.add("Secret", 20, 20, 0)
+    secret.hidden = true
+    table.insert(Places.collections[1].members, { key = "saved:" .. secret.id, kind = "saved", id = secret.id, title = "Secret", x = 20, y = 20 })
     sunk = {}
     answer = "plain"
     -- The texts the question is made of, in the order the game's getText gets them.
@@ -295,8 +300,8 @@ test("the export question counts what a full export adds, and the plain export's
     local parts
     for _, c in ipairs(said) do if c.key == "UI_KnoxAtlas_exportAsk" then parts = c end end
     assert(parts, "the question was asked")
-    local want = { "placesCountOne", "routesCountOne", "collectionsCount", "hiddenPlacesCount", "rememberedMembersCountOne", "savedMembersCountOne" }
-    local counts = { "1", "1", "2", "0", "1", "1" }
+    local want = { "placesCountOne", "routesCountOne", "collectionsCount", "hiddenPlacesCountOne", "rememberedMembersCountOne", "unsavedPlacesCountOne" }
+    local counts = { "1", "1", "2", "1", "1", "1" }
     local k = 0
     for _, c in ipairs(said) do
         if c.key ~= "UI_KnoxAtlas_exportAsk" and c.key:find("Count") and k < #want then
@@ -309,8 +314,9 @@ test("the export question counts what a full export adds, and the plain export's
     for _, text in ipairs(sunk) do if text:find('"what":"exported"', 1, true) then line = text end end
     assert(line, "the export's log line")
     assert(line:find('"rememberedMembers":1', 1, true), line)
-    assert(line:find('"hiddenPlaces":0', 1, true), line)
-    assert(line:find('"savedMembers":1', 1, true), line)
+    assert(line:find('"hiddenPlaces":1', 1, true), line)
+    assert(line:find('"savedMembers":3', 1, true), line)
+    assert(line:find('"unsavedPlaces":1', 1, true), line)
 end)
 
 test("the plain export's log line counts each thing it left out, and a full export's counts nothing", function()
@@ -357,7 +363,8 @@ test("the plain export's log line counts each thing it left out, and a full expo
     eq(line.ok, true) eq(line.full, false)
     -- 1 header, 2 places (1 and 4), 2 routes, 2 collections.
     eq(line.rows, 7)
-    local want = { hiddenPlaces = 2, savedMembers = 2, rememberedMembers = 2, unknownKinds = 2, notes = 1, tags = 2, folders = 2, searches = 1 }
+    -- The two saved-place members held back are of the two hidden places: no place that is not saved here (unsavedPlaces 0).
+    local want = { hiddenPlaces = 2, savedMembers = 2, unsavedPlaces = 0, rememberedMembers = 2, unknownKinds = 2, notes = 1, tags = 2, folders = 2, searches = 1 }
     for k, v in pairs(want) do eq(line.heldBack[k], v, k) end
     for k in pairs(line.heldBack) do eq(want[k] ~= nil, true, "a field the test does not know: " .. k) end
     sunk = {}

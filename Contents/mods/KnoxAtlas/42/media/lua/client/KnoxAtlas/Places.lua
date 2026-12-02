@@ -393,15 +393,16 @@ local function written(v) return (type(v) == "string" and v ~= "") or (type(v) =
 
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
 -- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
--- of its id), rememberedMembers (containers and vehicles,
+-- of its id), unsavedPlaces (the places those name that are not saved here, each once, a hidden one not among them),
+-- rememberedMembers (containers and vehicles,
 -- each once however many collections hold it: what the export's question counts), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
 -- places that go, and the hidden folders), searches (collections that came from one) }.
 function Places.exportRowsCounted(full)
     local rows = { { t = "knoxatlas", format = 1 } }
     local kept = {}
-    local left = not full and { hiddenPlaces = 0, savedMembers = 0, rememberedMembers = 0, unknownKinds = 0, notes = 0, tags = 0, folders = 0, searches = 0 } or nil
-    local folders, remembered = {}, {}
+    local left = not full and { hiddenPlaces = 0, savedMembers = 0, unsavedPlaces = 0, rememberedMembers = 0, unknownKinds = 0, notes = 0, tags = 0, folders = 0, searches = 0 } or nil
+    local folders, remembered, hidden, unsaved = {}, {}, {}, {}
     for _, p in ipairs(Places.list) do
         if full or Places.shown(p) then
             local r = copy(p)
@@ -416,6 +417,7 @@ function Places.exportRowsCounted(full)
             kept[p.id] = p
         else
             left.hiddenPlaces = left.hiddenPlaces + 1
+            if p.id ~= nil then hidden[p.id] = true end
         end
     end
     for _, r0 in ipairs(Places.routes) do
@@ -447,6 +449,10 @@ function Places.exportRowsCounted(full)
                     members[#members + 1] = m
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1
+                    -- The places they name that are not saved here (no longer, or another world's), each once; a hidden place
+                    -- is counted among the hidden places. A member with no id cannot be told from another: each is one.
+                    if m.id == nil then left.unsavedPlaces = left.unsavedPlaces + 1
+                    elseif not hidden[m.id] and not unsaved[m.id] then unsaved[m.id], left.unsavedPlaces = true, left.unsavedPlaces + 1 end
                 elseif m.kind == "container" or m.kind == "vehicle" then
                     local key = observedKey(m)
                     if not key or not remembered[key] then

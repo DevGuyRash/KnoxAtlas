@@ -1205,7 +1205,7 @@
   "UI_KnoxAtlas_profilesExportDates": "With the dates",
   "UI_KnoxAtlas_rememberedMembersCount": "%1 remembered containers and vehicles in collections",
   "UI_KnoxAtlas_rememberedMembersCountOne": "%1 remembered container or vehicle in a collection",
-  "UI_KnoxAtlas_savedMembersCount": "%1 saved places in collections that are not shown here",
-  "UI_KnoxAtlas_savedMembersCountOne": "%1 saved place in a collection that is not shown here",
+  "UI_KnoxAtlas_unsavedPlacesCount": "%1 places in collections that are not saved here",
+  "UI_KnoxAtlas_unsavedPlacesCountOne": "%1 place in a collection that is not saved here",
   "UI_KnoxAtlas_profilesExportAskOne": "Export %1 settings profile to a new file? It holds the profile's name and settings, nothing seen or saved in any world. The date it was saved can go too."
 }
