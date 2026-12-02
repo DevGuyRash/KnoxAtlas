@@ -922,4 +922,41 @@ test("every refusal and every flag has its words", function()
     end
 end)
 
+-- The save-collection action of the picked list (ui/Actions.lua), with its name asked for later --------------------------------
+
+test("a collection is saved from what is picked when its name is given, not when it was asked for", function()
+    fresh()
+    local Places, Picked = require "KnoxAtlas/Places", require "KnoxAtlas/Picked"
+    Places.load()
+    local loaded = Game.loaded
+    Game.loaded = true
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    local g = Places.add("Garage", 50, 60, 0)
+    -- The Garage is in a collection already, so a rename writes the collections and lets go of what they said before.
+    assert(Places.saveCollection("C0", { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }, nil, 1))
+    Picked.clear()
+    Picked.toggle(assert(Picked.entry({ kind = "saved", title = "Garage", place = g, x = 50, y = 60 })))
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local text, named = Ask.text, nil
+    Ask.text = function(_, _, _, fn) named = fn end
+    local action
+    for _, a in ipairs(Actions.picked) do if a.id == "collection" then action = a end end
+    eq(action.run(), "asked for a name")
+    Ask.text = text
+    -- While the name is being typed, the Garage is renamed, and written whole.
+    eq(Places.change(g, "name", "Workshop"), true)
+    named("Mine")
+    local function member(name) for _, c in ipairs(Places.collections) do if c.name == name then return c.members[1] end end end
+    eq(member("Mine").title, "Workshop", "the place as it is when the name is given")
+    -- GPT's sequence on: another collection saved, the place renamed again; read back, both collections say it.
+    assert(Places.saveCollection("C2", {}, nil, 0))
+    eq(Places.change(g, "name", "New Base"), true)
+    Places.load()
+    eq(member("Mine").title, "New Base") eq(member("C0").title, "New Base")
+    eq(select(2, Places.exportRowsCounted(false)).savedMembers, 0)
+    Picked.clear()
+    Game.loaded = loaded
+end)
+
 T.finish()

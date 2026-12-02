@@ -1715,9 +1715,12 @@ Actions.picked = {
     { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() if not ready() then return false, "index not ready" end return anyPlace() end, run = function() return Actions.routePicked(true) end },
     { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() if not (ready() and Route.exists()) then return false, "no route" end return anyPlace() end, run = function() return Actions.routePicked(false) end },
     { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
-        local members, snapshot = Picked.copy(), Picked.snapshot
         Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)
-            local function save() if not Places.saveCollection(name, members, snapshot and snapshot.query, snapshot and snapshot.total) then Game.tell("saveFailed") end end
+            -- What is picked when the save is confirmed (the question is not modal: a place may be renamed meanwhile).
+            local function save()
+                local members, snapshot = Picked.copy(), Picked.snapshot
+                if not Places.saveCollection(name, members, snapshot and snapshot.query, snapshot and snapshot.total) then Game.tell("saveFailed") end
+            end
             if Places.find(Places.collections, name) then Ask.confirm("collection.replace", t("replaceAsk", name), save) else save() end
         end)
         return "asked for a name"
