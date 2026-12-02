@@ -319,7 +319,6 @@ test("a plain export keeps only kinds of member it knows to be names and positio
     local plain = collectionOf(Places.exportRows(false))
     eq(#plain.members, 1) eq(plain.members[1].kind, "item") eq(plain.total, 1)
     eq(#collectionOf(Places.exportRows(true)).members, 3, "a full export keeps them all")
-    eq(Places.observedMembers(), 1, "the remembered crate: the phrase names containers and vehicles only")
     local _, left = Places.exportRowsCounted(false)
     eq(left.unknownKinds, 1, "the kind a plain export does not know, counted for the log")
     eq(left.rememberedMembers, 1, "the crate, counted for the log")
@@ -337,7 +336,6 @@ test("remembered members are counted by kind and id, not by the key a file gave 
         { key = "nameless-a", kind = "container", title = "Box", x = 3, y = 3 },
         { key = "nameless-a", kind = "container", title = "Box", x = 3, y = 3 } }, nil, 4)
     Places.saveCollection("Again", { { key = "other", kind = "container", id = "k1", title = "Crate", x = 1, y = 1 } }, nil, 1)
-    eq(Places.observedMembers(), 4)
     local _, left = Places.exportRowsCounted(false)
     eq(left.rememberedMembers, 4)
     local carried = 0

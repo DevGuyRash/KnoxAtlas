@@ -342,28 +342,11 @@ end
 -- which are what this player saw.
 local PLAIN_KINDS = { item = true, place = true, street = true, saved = true, route = true, building = true, room = true, fixture = true, listed = true }
 
--- How many remembered containers and vehicles only a full export carries, for the export's question, each counted once
--- however many collections hold it (the Opus review: the phrase names containers and vehicles, so only they are counted;
--- members of kinds a plain export does not know are left out of a plain export too, and counted in its log).
 -- One remembered container or vehicle is its kind and id, never the `key` a member carries (an imported file can give a crate
 -- and a car the same one); a member with no id cannot be told from another, so each is one.
 local function observedKey(m)
     if m.id == nil then return nil end
     return m.kind .. "|" .. type(m.id) .. "|" .. tostring(m.id)
-end
-
-function Places.observedMembers()
-    local seen, n = {}, 0
-    for _, c in ipairs(Places.collections) do
-        for _, m in ipairs(c.members or {}) do
-            if type(m) == "table" and (m.kind == "container" or m.kind == "vehicle") then
-                local key = observedKey(m)
-                if not key then n = n + 1
-                elseif not seen[key] then seen[key], n = true, n + 1 end
-            end
-        end
-    end
-    return n
 end
 
 -- Something the player wrote there: a string or a list that is not empty.
@@ -372,7 +355,7 @@ local function written(v) return (type(v) == "string" and v ~= "") or (type(v) =
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
 -- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
 -- of that id by name), rememberedMembers (containers and vehicles,
--- each once however many collections hold it, as Places.observedMembers), unknownKinds (members of a kind a
+-- each once however many collections hold it: what the export's question counts), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
 -- places that go, and the hidden folders), searches (collections that came from one) }.
 function Places.exportRowsCounted(full)

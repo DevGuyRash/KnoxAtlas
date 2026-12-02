@@ -367,5 +367,28 @@ test("the plain export's log line counts each thing it left out, and a full expo
     eq(line.full, true) eq(line.rows, 10) eq(line.heldBack, nil)
 end)
 
+test("the export writes what the question counted: a place added and hidden while it is open does not go", function()
+    session(false)
+    local Ask = package.loaded["KnoxAtlas/ui/Ask"]
+    local choose, later = Ask.choose, nil
+    Ask.choose = function(_, text, _, plain, _, full) later = { text = text, plain = plain, full = full } end
+    getTimestamp = function() return 1700000005 end
+    Game.exportPlaces()
+    Ask.choose = choose
+    assert(later, "asked")
+    -- While the question is open the player saves a place and hides it.
+    local cache = Places.add("PrivateCache", 500, 500, 0)
+    cache.hidden = true
+    eq(later.full(), true)
+    local written = files["KnoxAtlas/export-1700000005.txt"]
+    assert(written, "the full export")
+    eq(written:find("PrivateCache", 1, true), nil, "not in what the question counted")
+    -- By hand: the session's one place (the gas station), its route and its collection.
+    local places = 0
+    for line in written:gmatch("[^\n]+") do if line:find('"t":"place"', 1, true) then places = places + 1 end end
+    eq(places, 1)
+    getTimestamp = function() return 1700000000 end
+end)
+
 io.write(string.format("%d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

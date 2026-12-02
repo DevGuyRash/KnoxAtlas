@@ -1727,17 +1727,20 @@ function Game.exportPlaces()
         end
         return places, routes, collections
     end
-    local function write(full)
-        -- A plain export counts what it leaves out as it goes (Places.exportRowsCounted).
-        local rows, heldBack = Places.exportRowsCounted(full)
+    -- Both kinds are made now, from what the question counts: a place saved, hidden or changed while it is open is not what the
+    -- player said yes to, and the answer writes these. A plain export counts what it leaves out as it goes
+    -- (Places.exportRowsCounted).
+    local plain, heldBack = Places.exportRowsCounted(false)
+    local full = Places.exportRowsCounted(true)
+    local function write(isFull)
+        local rows = isFull and full or plain
         local ok = Store.writeFile(name, rows)
-        Log.info("store", { what = "exported", ok = ok, rows = #rows, full = full, heldBack = heldBack })
+        Log.info("store", { what = "exported", ok = ok, rows = #rows, full = isFull, heldBack = not isFull and heldBack or nil })
         if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end
         return ok
     end
-    local places, routes, collections = count(Places.exportRows(false))
-    local all = count(Places.exportRows(true))
-    Ask.choose("places.export", getText("UI_KnoxAtlas_exportAsk", counted(places, "placesCountOne", "placesCount"), counted(routes, "routesCountOne", "routesCount"), counted(collections, "collectionsCountOne", "collectionsCount"), counted(all - places, "hiddenPlacesCountOne", "hiddenPlacesCount"), counted(Places.observedMembers(), "rememberedMembersCountOne", "rememberedMembersCount")),
+    local places, routes, collections = count(plain)
+    Ask.choose("places.export", getText("UI_KnoxAtlas_exportAsk", counted(places, "placesCountOne", "placesCount"), counted(routes, "routesCountOne", "routesCount"), counted(collections, "collectionsCountOne", "collectionsCount"), counted(heldBack.hiddenPlaces, "hiddenPlacesCountOne", "hiddenPlacesCount"), counted(heldBack.rememberedMembers, "rememberedMembersCountOne", "rememberedMembersCount")),
         getText("UI_KnoxAtlas_exportPlain"), function() return write(false) end, getText("UI_KnoxAtlas_exportFull"), function() return write(true) end)
 end
 
