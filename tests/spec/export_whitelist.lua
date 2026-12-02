@@ -519,6 +519,23 @@ test("an id given again after ids.txt was lost does not make an old member the n
     worldName = "Test"
 end)
 
+test("an imported member that names another world's place takes no key a pick here could have", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local garage = Places.add("Garage", 50, 60, 0)
+    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 1, members = {
+        { key = "saved:" .. garage.id, kind = "saved", id = garage.id, title = "Stash", x = 1, y = 1 } } } })
+    assert(Places.importApply(plan))
+    local m = Places.collections[1].members[1]
+    local Picked = require "KnoxAtlas/Picked"
+    local mine = Picked.entry({ kind = "saved", title = "Garage", place = garage, x = 50, y = 60 })
+    eq(mine.key, "saved:" .. garage.id)
+    eq(m.id, nil)
+    eq(m.key ~= mine.key, true, "the imported member's key is not the Garage's")
+    -- By hand: the other world's id and name, under a prefix no pick makes (a pick's key is its kind and id).
+    eq(m.key, "saved:elsewhere:" .. garage.id .. ":Stash")
+    worldName = "Test"
+end)
+
 test("members with no id are counted once for each name and position", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     -- By hand: two with the same name and position are one place; a third elsewhere is another.
