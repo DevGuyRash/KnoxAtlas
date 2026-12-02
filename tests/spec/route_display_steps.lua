@@ -642,7 +642,7 @@ test("once ready the map draws exactly what the old layer drew, on random routes
 end)
 
 -- What is drawn meanwhile, and answers to older questions ------------------------------------------------------------------
-test("while a long leg is worked out a frame draws it as a straight dashed line end to end, keeps nothing, and is not the whole leg walked", function()
+test("while a long leg is worked out a frame draws it as a straight dotted line end to end, unlike undiscovered country, keeps nothing, and is not the whole leg walked", function()
     local savedKnown, savedPos = Game.known, Game.position
     Game.position = function() return 0, 0, 0 end
     Game.known = knownIn(150)
@@ -661,12 +661,13 @@ test("while a long leg is worked out a frame draws it as a straight dashed line 
     Work.endFrame()
     eq(MapLayer.preparing, true, "not ready after a frame")
     eq(map.kaRouteKey, nil, "a frame not ready is not kept")
-    -- What was drawn: dashes (width 3) along the straight line from the first point to the last.
+    -- What was drawn: dots (width 2, fainter than the dashes of country not discovered: 0.6 against 0.9) along the straight
+    -- line from the first point to the last.
     local ax, ay = to(pts[1], pts[2])
     local bx, by = to(pts[#pts - 1], pts[#pts])
     eq(#map.calls > 0, true, "something drawn")
     for _, c in ipairs(map.calls) do
-        eq(c[1], 1) eq(c[6], 3, "a dash")
+        eq(c[1], 1) eq(c[6], 2, "a dot") eq(c[10], 0.6, "faint")
         local d = Util.project(c[2], c[3], ax, ay, bx, by)
         eq(d < 1e-6, true, "on the line from end to end: " .. d)
     end
@@ -704,8 +705,7 @@ test("a result worked out for a leg the route no longer has, or for points it no
     Game.known, Game.position = savedKnown, savedPos
 end)
 
--- Frames at a zoom until a task of the map's job has begun and is not done (what `begun` says), then `after` frames drawn
--- at another zoom with no job run between them, then frames until it is all done.
+-- A frame: the jobs' tick, the map, the end of the frame.
 local function frame(map, to, scale)
     map.calls = {}
     Work.tick(3, 3) MapLayer.drawRoute(map, to, scale, false, nil) Work.endFrame()
@@ -732,8 +732,8 @@ test("a zoom left before its pieces are made is not drawn at another zoom, and i
         local t = l.runs and l.runs[1].lodWant and l.runs[1].lodWant[0]
     until (t and t.live and t.steps > 0) or frames > 2000
     eq(l.runs[1].lod[0], nil, "level 0 begun, not done")
-    eq(Work.busy("mapprep"), true)
-    -- Zoomed out: drawn at level 3 for a while with no work done meanwhile, then worked on to the end.
+    eq(Work.busy("mapprep"), false, "the map's job does not outlive the drawing that started it")
+    -- Zoomed out: drawn at level 4 for a while (no tick: only the map's own slices, inside each drawing), then to the end.
     for _ = 1, 13 do map.calls = {} MapLayer.drawRoute(map, far, 0.1, false, nil) end
     repeat frame(map, far, 0.1) frames = frames + 1 until (not MapLayer.preparing and not Work.busy("mapprep")) or frames > 6000
     counting(false)
@@ -838,7 +838,7 @@ test("a refresh that finds the same stretches keeps them and their zoom levels; 
     Game.known, Game.position, getTimestampMs = savedKnown, savedPos, saved
 end)
 
-test("a task that fails leaves its leg dashed and the others drawn, says so, and is asked again after 30 s, not every frame", function()
+test("a task that fails leaves its leg dotted and the others drawn, says so, and is asked again after 30 s, not every frame", function()
     local savedKnown, savedPos, saved, savedPaused = Game.known, Game.position, getTimestampMs, isGamePaused
     Game.position = function() return 0, 0, 0 end
     -- The log's report of a failure says whether the game is paused.
@@ -870,8 +870,8 @@ test("a task that fails leaves its leg dashed and the others drawn, says so, and
     local ax, ay = to(a.pts[1], a.pts[2])
     local bx, by = to(a.pts[#a.pts - 1], a.pts[#a.pts])
     local onLine = 0
-    for _, c in ipairs(map.calls) do if c[1] == 1 and c[6] == 3 and Util.project(c[2], c[3], ax, ay, bx, by) < 1e-6 then onLine = onLine + 1 end end
-    eq(onLine > 0, true, "dashed end to end")
+    for _, c in ipairs(map.calls) do if c[1] == 1 and c[6] == 2 and Util.project(c[2], c[3], ax, ay, bx, by) < 1e-6 then onLine = onLine + 1 end end
+    eq(onLine > 0, true, "dotted end to end")
     clock = clock + 30001
     local frames = 0
     repeat frames = frames + 1 map.calls = {} MapLayer.drawRoute(map, to, 1, false, nil) Work.endFrame() until not MapLayer.preparing or frames > 50
@@ -907,7 +907,8 @@ local function busiest(step)
     end
 end
 
-local LIMIT = 12000
+-- A step stays under 2 ms on a slow machine (AGENTS.md), the instruction clock's RATE a millisecond.
+local LIMIT = 2 * RATE
 test("each job's busiest step is bounded whatever the length of the leg: 1,000 against 10,000 points", function()
     local savedKnown, saved = Game.known, getTimestampMs
     getTimestampMs = function() return 5000 end
@@ -981,6 +982,259 @@ test("through the map: the queue's busiest step and a frame's work are bounded w
     eq(res[10000].frame <= bound, true, "a frame's work: " .. res[10000].frame .. " of at most " .. bound)
     eq(res[10000].frames > res[1000].frames * 3, true, "frames: " .. res[10000].frames .. " against " .. res[1000].frames)
     eq(res[10000].frame * 4 < res[10000].total, true, "no frame does much of the leg")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+-- A road going east, a point every 7.3 tiles, through land discovered and not by turns of 20 tiles: its stretches are the
+-- 20-tile squares it crosses, 366 for 1,000 points (the last at 7,300: squares 0 to 365) and 3,651 for 10,000 (worked out
+-- by hand).
+local function eastward(n)
+    local pts = {}
+    for i = 1, n do pts[i * 2 - 1], pts[i * 2] = i * 7.3, math.sin(i) * 3 end
+    return pts
+end
+local function byTurns(x) return math.floor(x / 20) % 2 == 0 end
+
+-- Every step of the map's job counted on its own while `fn` runs (the instructions inside it are part of the frame's too).
+local function countingSteps(fn)
+    local savedNow = Work.now
+    local box = { total = 0, most = 0 }
+    Work.now = function(key, step, done, failed)
+        return savedNow(key, function()
+            local before = count
+            local r = step()
+            local cost = count - before
+            box.total = box.total + cost
+            if cost > box.most then box.most = cost end
+            return r
+        end, done, failed)
+    end
+    local ok, err = pcall(fn, box)
+    Work.now = savedNow
+    if not ok then error(err, 0) end
+end
+
+test("a long leg through land discovered and undiscovered by turns: a whole frame does not grow with it, nor the work waiting", function()
+    local savedKnown, savedPos = Game.known, Game.position
+    Game.position = function() return 0, 0, 0 end
+    Game.known = byTurns
+    setAll(false)
+    local near, waiting = {}, {}
+    countingSteps(function(box)
+        for _, n in ipairs({ 1000, 10000 }) do
+            -- Zoomed in on its start: the same on the panel whatever its length. Each frame whole (the jobs' tick, the map
+            -- finding its stretches on the panel, making and taking tasks, drawing, the end of the frame), and what of it
+            -- was not the job's steps.
+            local pts = eastward(n)
+            local l = leg(pts)
+            box.total, box.most = 0, 0
+            local inFrame, last = {}, 0
+            local _, frames, costs = newDrawing({ l }, view(1, pts[1], pts[2], 0), 1, false, function()
+                inFrame[#inFrame + 1] = box.total - last
+                last = box.total
+            end, 1)
+            inFrame[#inFrame + 1] = box.total - last
+            local r = { whole = 0, outside = 0, step = box.most, frames = frames, runs = #l.runs }
+            for f = 1, frames do
+                if costs[f] > r.whole then r.whole = costs[f] end
+                local outside = costs[f] - inFrame[f + 1]
+                if outside > r.outside then r.outside = outside end
+            end
+            near[n] = r
+            note(string.format("by turns, zoomed in, %d points (%d stretches): %d frames; a whole frame at most %d instructions, %d of it outside the job's steps; busiest step %d",
+                n, r.runs, frames, r.whole, r.outside, r.step))
+            -- Zoomed out, the whole leg on the panel, its stretches known (from the frames above): the most tasks waiting at the
+            -- end of a frame, over the first 60 frames.
+            Route.legs = { l }
+            local scale = 700 / (n * 7.3)
+            local function far(x, y) return 50 + (x - pts[1]) * scale, 300 + y * scale end
+            local map = panel(800, 600)
+            local saved = getTimestampMs
+            getTimestampMs = instructionClock
+            counting(true, 100)
+            local most = 0
+            for _ = 1, 60 do
+                map.calls = {}
+                Work.tick(3, 3) MapLayer.drawRoute(map, far, scale, false, nil) Work.endFrame()
+                if MapLayer.queued() > most then most = MapLayer.queued() end
+            end
+            counting(false)
+            getTimestampMs = saved
+            waiting[n] = most
+            note(string.format("by turns, zoomed out, %d points: at most %d tasks waiting at the end of a frame", n, most))
+        end
+    end)
+    eq(near[1000].runs, 366) eq(near[10000].runs, 3651)
+    eq(near[10000].outside <= near[1000].outside * 1.35, true, "outside the steps: " .. near[10000].outside .. " / " .. near[1000].outside)
+    eq(near[10000].step <= LIMIT, true, "busiest step: " .. near[10000].step)
+    -- The steps a frame bounded as Work bounds them (the test of the map's job above: 10 ms and four steps at the most), and
+    -- the rest no more than at a tenth of the length.
+    local bound = 10 * RATE + 4 * LIMIT + near[1000].outside * 1.35
+    eq(near[10000].whole <= bound, true, "a whole frame: " .. near[10000].whole .. " of at most " .. bound)
+    eq(waiting[10000] <= waiting[1000] * 1.35, true, "tasks waiting: " .. waiting[10000] .. " / " .. waiting[1000])
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("several legs partly undiscovered on the panel: each has its stretches worked out again in turn, and none is given up half done", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(60)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local lines = {}
+    Log.detailed, Log.sink = true, function(text) lines[#lines + 1] = text end
+    seed = 4242
+    local legs, x, y = {}, 0, 0
+    for i = 1, 6 do
+        legs[i] = leg(road(1200, x, y))
+        local p = legs[i].pts
+        x, y = p[#p - 1], p[#p]
+    end
+    Route.legs = legs
+    -- The whole route on the panel; a frame is 50 ms of the game's clock besides the instructions it takes.
+    local b = { math.huge, math.huge, -math.huge, -math.huge }
+    for _, l in ipairs(legs) do
+        local o = oldBox(l.pts)
+        b = { math.min(b[1], o[1]), math.min(b[2], o[2]), math.max(b[3], o[3]), math.max(b[4], o[4]) }
+    end
+    local scale = 500 / math.max(b[3] - b[1], b[4] - b[2])
+    local function to(px, py) return 150 + (px - b[1]) * scale, 50 + (py - b[2]) * scale end
+    local map = panel(800, 600)
+    local frames = 0
+    getTimestampMs = function() return 5000 + frames * 50 + instructionClock() end
+    counting(true, 100)
+    local refreshed, at = {}, {}
+    for i = 1, #legs do refreshed[i] = 0 end
+    while frames < 1200 do
+        frames = frames + 1
+        map.calls = {}
+        Work.tick(3, 3) MapLayer.drawRoute(map, to, scale, false, nil) Work.endFrame()
+        for i, l in ipairs(legs) do
+            if l.runsAt and l.runsAt ~= at[i] then
+                if at[i] then refreshed[i] = refreshed[i] + 1 end
+                at[i] = l.runsAt
+            end
+        end
+    end
+    counting(false)
+    getTimestampMs = saved
+    local given = 0
+    for _, l in ipairs(lines) do if l:find("work given up", 1, true) and l:find('"kind":"runs"', 1, true) then given = given + 1 end end
+    note("six legs partly undiscovered, 1,200 frames: worked out again " .. table.concat(refreshed, ", ") .. " times; given up " .. given)
+    eq(given, 0, "no leg's stretches given up half done")
+    -- Each leg is due every 4.35 to 6.1 s (4,000 ms and 350 for each leg before it): at least twice in the 60 s the frames
+    -- alone take.
+    for i = 1, #legs do eq(refreshed[i] >= 2, true, "leg " .. i .. " worked out again " .. refreshed[i] .. " times") end
+    Log.detailed, Log.sink = false, function() end
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("while the map prepares a long leg every frame, a job the player waits for and a background job still run", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(90)
+    setAll(false)
+    seed = 99
+    local pts = road(10000, 0, 0)
+    Route.legs = { leg(pts) }
+    local to = view(1, pts[1], pts[2], 0)
+    local map = panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    -- Two jobs of 50 steps of about 4,000 instructions each (a millisecond of the instruction clock: more than a frame's
+    -- 3 ms can hold): Work runs the front lane (Work.now) a step at least each tick while it has a job, and the background
+    -- (Work.add) once it is empty, so the first is done within 50 frames and the second within 50 more.
+    local function heavy() local k = 0 for i = 1, 2000 do k = k + i end return k end
+    local searched, saved2, searchAt, saveAt = 0, 0, nil, nil
+    local frames = 0
+    MapLayer.dropWork("a new test")
+    Work.add("test save", function() heavy() saved2 = saved2 + 1 return saved2 >= 50 end)
+    repeat
+        frames = frames + 1
+        map.calls = {}
+        if frames == 1 then Work.now("test search", function() heavy() searched = searched + 1 return searched >= 50 end) end
+        Work.tick(3, 3) MapLayer.drawRoute(map, to, 1, false, nil) Work.endFrame()
+        if not searchAt and searched >= 50 then searchAt = frames end
+        if not saveAt and saved2 >= 50 then saveAt = frames end
+    until (searchAt and saveAt) or frames > 400
+    local preparing = MapLayer.preparing
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("other jobs beside the map: a 50-step job the player waits for done at frame %s, a 50-step background job at %s", tostring(searchAt), tostring(saveAt)))
+    eq(searchAt ~= nil and searchAt <= 50, true, "the job the player waits for: frame " .. tostring(searchAt))
+    eq(saveAt ~= nil and saveAt <= 100, true, "the background job: frame " .. tostring(saveAt))
+    eq(searchAt > 1 and saveAt > searchAt, true, "each took frames")
+    eq(preparing, true, "the map was still preparing all along")
+    Work.cancel("test search") Work.cancel("test save")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("two maps drawing the route at once at different zooms each come to draw exactly what the old layer draws", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(120)
+    setAll(false)
+    seed = 7
+    local legs = { leg(road(5000, 0, 0), true), leg(road(2000, 300, 200)) }
+    Route.originX, Route.originY = legs[1].pts[1] - 20, legs[1].pts[2]
+    local p = legs[1].pts
+    local nearTo, farTo = view(1, p[1], p[2], 0.3), view(0.08, p[1], p[2], 0)
+    local big, mini = panel(800, 600), panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    Route.legs = legs
+    local frames, ready = 0, false
+    repeat
+        frames = frames + 1
+        big.calls, mini.calls = {}, {}
+        Work.tick(3, 3)
+        MapLayer.drawRoute(big, nearTo, 1, false, nil)
+        local bigReady = not MapLayer.preparing
+        MapLayer.drawRoute(mini, farTo, 0.08, true, nil)
+        ready = bigReady and not MapLayer.preparing
+        Work.endFrame()
+    until ready or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    eq(ready, true, "both ready")
+    note("two maps at once: both ready after " .. frames .. " frames")
+    sameCalls(big.calls, oldDrawing(legs, nearTo, 1, false), "the big map")
+    sameCalls(mini.calls, oldDrawing(legs, farTo, 0.08, true), "the minimap")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("zoomed far out while a far zoom is made, a frame draws no more lines than when it is ready, not the finest zoom's", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    seed = 99
+    local pts = road(9000, 0, 0)
+    local l = leg(pts)
+    Route.legs = { l }
+    local near, far = view(1, pts[1], pts[2], 0), view(0.01, pts[1], pts[2], 0)
+    local map = panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    -- The finest zoom made first (scale 1 is level 0); then at scale 0.01, level 8 (1.5 / 0.01 = 150, halved 8 times to
+    -- 0.59), frame by frame until it is ready, counting each frame's lines.
+    repeat frame(map, near, 1) until (l.runs and l.runs[1].lod[0] and not MapLayer.preparing)
+    local most, frames = 0, 0
+    repeat
+        frame(map, far, 0.01)
+        frames = frames + 1
+        local lines = 0
+        for _, c in ipairs(map.calls) do if c[1] == 1 then lines = lines + 1 end end
+        if MapLayer.preparing and lines > most then most = lines end
+    until not MapLayer.preparing or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    local ready = 0
+    for _, c in ipairs(map.calls) do if c[1] == 1 then ready = ready + 1 end end
+    note(string.format("far zoom made after the finest: at most %d lines a frame while waiting (%d frames), %d once ready", most, frames, ready))
+    eq(frames > 1, true, "it took frames")
+    eq(most <= ready, true, "lines while waiting: " .. most .. " against " .. ready)
+    sameCalls(map.calls, oldDrawing({ leg(pts) }, far, 0.01, false), "and drawn ready as the old layer draws it")
     Game.known, Game.position = savedKnown, savedPos
 end)
 
