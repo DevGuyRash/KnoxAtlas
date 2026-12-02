@@ -277,13 +277,17 @@ function Places.loadJob()
                     else
                         -- The places file is written before the collections file, and holds what the collections may still say for a
                         -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place.
-                        -- Nothing else is evidence: any other member with the id of a place here and another name or position may be
-                        -- another world's place (a collection imported before imports let go of such ids), one deleted before its id
-                        -- was given again (ids.txt lost), or the player's own place renamed or moved under 2.6.1, which never made
-                        -- members follow; which, nothing on disk says. Kept as it is, never rewritten, held back, and said.
+                        -- So is one at the place's position (within a tile) under another name: a rename that 2.6.1 did not make the
+                        -- members follow (no version before this one moved a place, only renamed it); the name it had is kept on it
+                        -- (`formerly`: on disk and in a full export, not in a plain one), so nothing is lost if it was not one.
+                        -- Any other member with the id of a place here (the name far away, or another name and position) may be
+                        -- another world's place (a collection imported before imports let go of such ids) or one deleted before its id
+                        -- was given again (ids.txt lost): kept as it is, never rewritten, held back, and said.
                         local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
                         if place and not sameAs(m, place.name, place.x, place.y) then
-                            local brought = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
+                            local fromWas = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
+                            local near = type(m.x) == "number" and type(m.y) == "number" and math.abs(m.x - place.x) <= 1 and math.abs(m.y - place.y) <= 1
+                            local brought = fromWas or near
                             local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
                             local g = groups[key]
                             if not g then
@@ -298,8 +302,10 @@ function Places.loadJob()
                             end
                             g.n = g.n + 1
                             if brought then
+                                if not fromWas and m.title ~= place.name then m.formerly = m.title end
                                 m.title, m.x, m.y = place.name, place.x, place.y
-                                changed, needed[place] = changed + 1, true
+                                changed = changed + 1
+                                if fromWas then needed[place] = true end
                             else
                                 kept = kept + 1
                             end
@@ -430,7 +436,7 @@ function Places.cleanCollection(c)
     for _, m in ipairs(c.members or {}) do
         if type(m) == "table" then
             out.members[#out.members + 1] = { key = whole(m.key), kind = whole(m.kind), title = str(m.title), x = num(m.x), y = num(m.y),
-                id = (type(m.id) == "number" and num(m.id)) or whole(m.id) }
+                id = (type(m.id) == "number" and num(m.id)) or whole(m.id), formerly = str(m.formerly) }
         end
     end
     return out

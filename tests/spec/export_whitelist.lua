@@ -464,9 +464,11 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     Log.sink = sink
     local function member() for _, c in ipairs(Places.collections) do if c.name == "Theirs" then return c.members[1] end end end
     local function mine() for _, c in ipairs(Places.collections) do if c.name == "Mine" then return c.members[1] end end end
-    -- By hand: nothing in the files says which members are this world's Workshop: 2.6.1's own stale member (Local Garage at
-    -- 50,60) and the three foreign ones are all kept as they are, and held back from a plain export.
-    eq(mine().title, "Local Garage") eq(mine().x, 50)
+    -- By hand (no version ever moved a place, only renamed it): a member at the place's position with another name is a rename
+    -- 2.6.1 did not follow, brought up with the name it had kept as `formerly`: Mine's (Local Garage at 50,60), and Their
+    -- shed at 50,60. Foreign Stash at 900,800 (another name and position) and Workshop at 900,800 (the name, far away) are kept as
+    -- they are and held back.
+    eq(mine().title, "Workshop") eq(mine().x, 50) eq(mine().formerly, "Local Garage")
     eq(member().id, 1, "2.6.1 kept the foreign id")
     eq(member().title, "Foreign Stash") eq(member().x, 900) eq(member().y, 800)
     local found = false
@@ -477,15 +479,20 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     local rows, left = Places.exportRowsCounted(false)
     local carried = {}
     for _, r in ipairs(rows) do if r.t == "collection" then carried[r.name] = #r.members end end
-    eq(carried.Theirs, 0) eq(carried.Mine, 0) eq(left.savedMembers, 4) eq(left.unsavedPlaces, 4)
+    eq(carried.Theirs, 1) eq(carried.Mine, 1) eq(left.savedMembers, 2) eq(left.unsavedPlaces, 2)
+    -- The former name goes in a full export, not a plain one.
+    eq(Json.encode(rows):find("formerly", 1, true), nil)
+    local full = Json.encode(Places.exportRows(true))
+    assert(full:find('"formerly":"Their shed"', 1, true) and full:find('"formerly":"Local Garage"', 1, true), "kept in a full export")
     -- Saved (the place edited) and read again: the foreign member is as it was.
     assert(Places.change(Places.list[1], "note", "a note"))
     Places.load()
     eq(member().title, "Foreign Stash", "never rewritten") eq(member().x, 900)
-    eq(mine().title, "Local Garage", "never rewritten")
+    eq(mine().title, "Workshop") eq(mine().formerly, "Local Garage", "kept on disk")
     local theirs
     for _, c in ipairs(Places.collections) do if c.name == "Theirs" then theirs = c.members end end
-    eq(theirs[2].title, "Workshop") eq(theirs[2].x, 900) eq(theirs[3].title, "Their shed") eq(theirs[3].x, 50)
+    eq(theirs[2].title, "Workshop") eq(theirs[2].x, 900, "the name, far away: kept")
+    eq(theirs[3].title, "Workshop") eq(theirs[3].x, 50) eq(theirs[3].formerly, "Their shed")
     worldName = "Test"
 end)
 
