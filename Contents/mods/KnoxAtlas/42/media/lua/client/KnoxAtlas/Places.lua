@@ -232,10 +232,6 @@ local function files()
         { "collections", function(row)
             if type(row.name) ~= "string" or type(row.members) ~= "table" then return nil end
             for _, m in ipairs(row.members) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then return nil end end
-            -- A former name is kept on a saved place's member only.
-            for _, m in ipairs(row.members) do
-                if m.kind ~= "saved" or type(m.formerly) ~= "string" then m.formerly = nil end
-            end
             return row
         end, function(rows) Places.collections = rows end },
         { "trips", function(row) return type(row.name) == "string" and type(row.done) == "table" and type(row.skipped) == "table" and row or nil end, function(rows)

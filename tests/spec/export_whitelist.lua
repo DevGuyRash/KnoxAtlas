@@ -669,12 +669,14 @@ test("a former name goes nowhere in a plain export, and is kept only on a saved 
     -- Kept only on a saved place's member: not on the item or the crate, here or in a full export.
     for _, m in ipairs(Places.collections[1].members) do eq(m.formerly, nil, m.kind) end
     eq(Json.encode(Places.exportRows(true)):find("PRIVATE_", 1, true), nil)
-    -- Nor read back from a collections file that has one on an item.
+    -- The player's own collections file keeps what it holds (a field a newer version wrote stays): read back, the item keeps
+    -- its former name in the file and in memory, and neither export carries it.
     Store.save("collections", { { name = "Old", total = 1, members = {
         { key = "item:Base.Saw", kind = "item", id = "Base.Saw", title = "Saw", formerly = "PRIVATE_SAW" } } } })
     Places.load()
-    eq(Places.collections[1].members[1].formerly, nil)
+    eq(Places.collections[1].members[1].formerly, "PRIVATE_SAW")
     eq(Json.encode(Places.exportRows(false)):find("PRIVATE_", 1, true), nil)
+    eq(Json.encode(Places.exportRows(true)):find("PRIVATE_", 1, true), nil)
     worldName = "Test"
 end)
 
