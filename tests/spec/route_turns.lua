@@ -440,4 +440,27 @@ test("a road entry with an unknown kept-boundary heading never borrows the leg s
     Route.recalculate(Route.plan.stops[1], false)
     eq(Route.legs[2], kept)
 end)
+test("with turn rules off, a kept leg keeps its own missing chosen road after a scoped recalculation (as before NAV-23)", function()
+    -- The Opus review's case: the chosen road is lost, so leg 2 is made without it (missing); the road comes back and only
+    -- stop 1 is recalculated. Leg 2 was not routed again, so it still goes without the road: missing stays true.
+    local withSide = { T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("side", 6, 200, -100, 200, 100) }
+    local noSide = { T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0) }
+    Roads.build(withSide)
+    local env, turns = Route.env, Route.turns
+    Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+    Route.turns = {}
+    Route.clear()
+    Route.goTo({ name = "a", x = 100, y = 0 })
+    Route.addStop({ name = "c", x = 300, y = 0 }, "last")
+    Route.chooseRoad(Roads.at(200, 50, 5), "use", nil, nil, Route.plan.stops[2])
+    Route.plan.objective = "short"
+    Roads.build(noSide) Route.calculate("lost")
+    eq(Route.legs[2].missing, true, "made without the lost road")
+    Roads.build(withSide)
+    Route.recalculate(Route.plan.stops[1], false)
+    eq(Route.legs[2].missing, true, "kept, so still without it")
+    Route.env, Route.turns = env, turns
+    Route.clear()
+end)
+
 T.finish()

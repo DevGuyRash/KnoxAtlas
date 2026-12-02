@@ -369,7 +369,9 @@ function Route.calculate(reason, scope)
             end
             if l then
                 same[input.sig] = nil -- going the same way twice takes two legs
-                l.stop, l.vias, l.missing, l.waiting = stop, l.vias and input.choices, input.missing, nil
+                -- Its `missing` stays its own (Opus review): it was not routed again, so a chosen road found since does not
+                -- make it go via that road; the line below adds a road missing now.
+                l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
             else
                 todo[#todo + 1] = { n = n, input = input, keep = keep, approach = approach and approach[stop.id], old = approach and old[stop.id],
                     link = scope and scope.link, replaced = scope and scope.link and old[stop.id] or nil }
