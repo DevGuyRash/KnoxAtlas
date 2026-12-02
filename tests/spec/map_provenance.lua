@@ -12,8 +12,8 @@ T.quietLog()
 
 local function street(name, map, pts, width) return { name = name, map = map, pts = pts, width = width or 6 } end
 local function build()
-    -- A horizontal line on each map, overlapping from x=40 to 100; a perpendicular
-    -- street on B crosses A at (20,0). Remote C at y=80 has no overlapping coverage.
+    -- A horizontal line on each map, running along each other from x=40 to 100; a
+    -- perpendicular street on B crosses A at (20,0). Remote C at y=80 is 80 away.
     Roads.build({ maps = { "Map A", "Map B" },
         street("Shared", 1, { 0, 0, 100, 0 }), street("Shared", 2, { 40, 0, 140, 0 }),
         street("Cross", 2, { 20, -30, 20, 30 }), street("Remote", 1, { 0, 80, 100, 80 }),
@@ -35,8 +35,11 @@ test("overlapping candidates keep both sources, and graph joins carry cross-map 
     build()
     eq(#Roads.streets, 5) eq(#Roads.maps, 2)
     eq(Roads.streets[1].map, 1) eq(Roads.streets[2].map, 2)
+    -- The two Shared lines coincide over x=40..100: 60 tiles, at least half of the shorter
+    -- (100 long) and more than the join reach 3+2.5+3+2.5 = 11.
     eq(Roads.streets[1].overlap, true) eq(Roads.streets[2].overlap, true)
-    eq(Roads.streets[3].overlap, true) eq(Roads.streets[4].overlap, nil)
+    -- Cross meets A at 90 degrees: a crossing, not a street running along A.
+    eq(Roads.streets[3].overlap, nil) eq(Roads.streets[4].overlap, nil)
     eq(Roads.mapOf(Roads.streets[5]), nil)
     local found = false
     for _, n in ipairs(Roads.nodes) do
@@ -56,6 +59,56 @@ test("width coverage may overlap without creating a new join or a level", functi
     for _, n in ipairs(Roads.nodes) do eq(n.crossMap, nil) eq(n.z, nil) end
 end)
 
+test("the length two streets run along each other, measured by hand", function()
+    -- Coincident: (40,0)-(140,0) along (0,0)-(100,0) shares x=40..100.
+    eq(Roads.alongside(0, 0, 100, 0, 40, 0, 140, 0, 6), 60)
+    -- Reversed direction is the same road.
+    eq(Roads.alongside(0, 0, 100, 0, 140, 0, 40, 0, 6), 60)
+    -- 8 to the side: within a reach of 10, not of 6.
+    eq(Roads.alongside(0, 0, 300, 0, 100, 8, 200, 8, 10), 100)
+    eq(Roads.alongside(0, 0, 300, 0, 100, 8, 200, 8, 6), 0)
+    -- A ramp (-100,20)-(100,0) has y = 10 - x/10 over A, within 6 for x in 40..160,
+    -- of which A (0..100) and the ramp (to x=100) both cover 40..100.
+    T.near(Roads.alongside(0, 0, 300, 0, -100, 20, 100, 0, 6), 60, 1e-9)
+    -- A perpendicular crossing and a line 20 degrees off (tan 20 = 0.364) share nothing.
+    eq(Roads.alongside(0, 0, 300, 0, 100, -50, 100, 50, 6), 0)
+    eq(Roads.alongside(0, 0, 300, 0, 130, -7.28, 170, 7.28, 6), 0)
+    -- 10 degrees off (tan 10 = 0.1763) is close enough to run along: y = 0.1763 (x - 100)
+    -- is within 6 for x in 100 - 34.03 .. 100 + 34.03.
+    T.near(Roads.alongside(0, 0, 300, 0, 0, -17.63, 200, 17.63, 6), 2 * 6 / 0.1763, 1e-9)
+    eq(Roads.alongside(0, 0, 0, 0, 1, 0, 2, 0, 6), 0)
+end)
+
+test("crossings, end joins and short merges of another map's street are not overlap", function()
+    -- All 6 wide: two lines within 6 of each other meet; the join reach is 3+2.5 per end.
+    Roads.build({ maps = { "Map A", "Map B" },
+        street("Main", 1, { 0, 0, 300, 0 }),
+        -- At 90 degrees through Main.
+        street("Cross", 2, { 250, -50, 250, 50 }),
+        -- A T: its end is 3 from Main's line, within 3+2.5, so it joins.
+        street("Tee", 2, { 200, 3, 200, 60 }),
+        -- Carries on from Main's end, the lines running on into each other for x=297..300:
+        -- 3, not more than the join reach 11.
+        street("Next", 2, { 297, 0, 400, 0 }),
+        -- A ramp 5.7 degrees off that ends on Main: within 6 of it for x=40..100, 60 tiles,
+        -- less than half of the ramp (sqrt(200^2 + 20^2) = 201.0, half 100.5).
+        street("Ramp", 2, { -100, 20, 100, 0 }),
+        -- 20 degrees off through Main: within 6 for x=133.5..166.5 (33.0 tiles, more than half
+        -- its 42.6 and more than 11), but more than 15 degrees apart, so a crossing.
+        street("Kink", 2, { 130, -7.28, 170, 7.28 }),
+        -- A control that does overlap: Twin lies 2 from Dup over all its 80 tiles.
+        street("Dup", 1, { 0, 100, 100, 100 }), street("Twin", 2, { 10, 102, 90, 102 }) })
+    for i = 1, 6 do eq(Roads.streets[i].overlap, nil) end
+    eq(Roads.streets[7].overlap, true) eq(Roads.streets[8].overlap, true)
+    -- The joins are still made and marked as shared across the maps: on Main at x=100 (Ramp's end),
+    -- 150 (Kink), 200 (Tee), 250 (Cross) and 300 (Next's start at 297 and Main's end are within the
+    -- 3-tile merge, one junction), and Twin's two ends, 2 from Dup, join it at x=10 and 90.
+    local joined = {}
+    for _, n in ipairs(Roads.nodes) do if n.crossMap then joined[#joined + 1] = n.x .. "," .. n.y end end
+    table.sort(joined)
+    eq(table.concat(joined, " "), "10,100 100,0 150,0 200,0 250,0 300,0 90,100")
+end)
+
 test("same-map crossings and unknown sources do not claim cross-map overlap", function()
     Roads.build({ maps = { "Map A" }, street("A", 1, { 0, 0, 100, 0 }),
         street("B", 1, { 50, -30, 50, 30 }), street("C", nil, { 0, 0, 100, 0 }) })
@@ -70,9 +123,8 @@ test("dense overlap comparisons yield between bounded batches", function()
     -- Four existing phases visit each of the 80 streets/segments once, then
     -- advance. After those 324 calls the added overlap scan starts.
     for _ = 1, 324 do eq(step(), false) end
-    local Util = require "KnoxAtlas/Util"
-    local project, calls, most, steps = Util.project, 0, 0, 0
-    Util.project = function(...) calls = calls + 1 return project(...) end
+    local alongside, calls, most, steps = Roads.alongside, 0, 0, 0
+    Roads.alongside = function(...) calls = calls + 1 return alongside(...) end
     local ok, why = pcall(function()
         local done
         repeat
@@ -81,10 +133,10 @@ test("dense overlap comparisons yield between bounded batches", function()
             most, steps = math.max(most, calls), steps + 1
         until done
     end)
-    Util.project = project
+    Roads.alongside = alongside
     assert(ok, why)
-    -- Four endpoint projections per non-crossing candidate, at most 64 candidates.
-    eq(most <= 256, true) eq(most > 0, true) eq(steps > 25, true)
+    -- One measure per candidate of another map, at most 64 candidates a step.
+    eq(most <= 64, true) eq(most > 0, true) eq(steps > 25, true)
     eq(#Roads.streets, 80)
     for _, s in ipairs(Roads.streets) do eq(s.overlap, true) end
 end)

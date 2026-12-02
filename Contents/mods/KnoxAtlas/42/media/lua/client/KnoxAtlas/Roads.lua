@@ -44,6 +44,34 @@ local function cross(ax, ay, bx, by, cx, cy, dx, dy)
     return ax + t * rx, ay + t * ry, t, u
 end
 
+-- Two segments run along each other when their directions differ by at most 15 degrees: a road
+-- drawn again by another map keeps its direction, while a crossing, a T and a corner do not.
+local PARALLEL = math.sin(math.rad(15))
+
+-- How far, measured along the segment (ax, ay)-(bx, by), the segment (cx, cy)-(dx, dy) runs
+-- within `reach` of it to either side: 0 for segments more than 15 degrees apart or of no
+-- length. The side offset of the second segment changes linearly along the first, so the
+-- stretch within reach is one interval, clipped to the part of the first both cover.
+function Roads.alongside(ax, ay, bx, by, cx, cy, dx, dy, reach)
+    local ux, uy, vx, vy = bx - ax, by - ay, dx - cx, dy - cy
+    local la, lb = math.sqrt(ux * ux + uy * uy), math.sqrt(vx * vx + vy * vy)
+    if la == 0 or lb == 0 then return 0 end
+    ux, uy = ux / la, uy / la
+    if math.abs(ux * vy - uy * vx) / lb > PARALLEL then return 0 end
+    local s1, n1 = (cx - ax) * ux + (cy - ay) * uy, ux * (cy - ay) - uy * (cx - ax)
+    local s2, n2 = (dx - ax) * ux + (dy - ay) * uy, ux * (dy - ay) - uy * (dx - ax)
+    if s2 < s1 then s1, s2, n1, n2 = s2, s1, n2, n1 end
+    local lo, hi = math.max(0, s1), math.min(la, s2)
+    if n1 == n2 then
+        if math.abs(n1) > reach then return 0 end
+    else
+        local k = (n2 - n1) / (s2 - s1)
+        local e1, e2 = s1 + (-reach - n1) / k, s1 + (reach - n1) / k
+        lo, hi = math.max(lo, math.min(e1, e2)), math.min(hi, math.max(e1, e2))
+    end
+    return math.max(0, hi - lo)
+end
+
 -- raw.maps holds shared directory names; each street has a numeric map index (nil when unknown).
 -- raw = { { name=, width=, pts = { x1, y1, x2, y2, ... } }, ... }
 -- Returns a step function: call until it returns true.
@@ -112,10 +140,25 @@ function Roads.builder(raw)
         s.cuts[#s.cuts + 1] = { at = at, node = n }
     end
 
-    -- Width coverage, not map precedence or a claim about levels. Both streets remain.
-    -- Each candidate costs one unit, including repeats in adjacent grid cells; dense cells
-    -- resume next step instead of comparing every pair in one frame.
-    local oi, ox, oy, ox0, ox1, oy1, ol, oj, seen = 1, nil, nil, nil, nil, nil, nil, 1, {}
+    -- Streets of two known maps that run along each other (street.overlap), not map precedence or a
+    -- claim about levels. Both streets remain. For each pair, the length over which their lines lie
+    -- within the two half-widths of each other (where the paved widths meet), at most 15 degrees
+    -- apart, is summed over their segments (Roads.alongside, measured along the lower id's street).
+    -- The pair overlaps when that length is at least half the shorter street, and longer than the two
+    -- ends' join reach together (half a width plus SLACK each, the rule `ends` joins by), so that an
+    -- end that runs on a little into the other street is a join. A crossing (more than 15 degrees),
+    -- a T or a corner never counts; a merge that shares less than half the shorter street does not.
+    -- Each candidate costs one unit, including repeats in adjacent grid cells; dense cells resume
+    -- next step instead of comparing every pair in one frame. A street's segments are consecutive
+    -- in segs, so a pair's sum is complete when the scan leaves the lower id's street.
+    local oi, ox, oy, ox0, ox1, oy1, ol, oj, seen, shared = 1, nil, nil, nil, nil, nil, nil, 1, {}, {}
+    local function settle(s)
+        for o, along in pairs(shared) do
+            local reach = (s.width + o.width) / 2 + 2 * SLACK
+            if along >= math.min(s.length, o.length) / 2 and along > reach then s.overlap, o.overlap = true, true end
+        end
+        shared = {}
+    end
     local function overlaps()
         if mapCount < 2 then return true end
         for _ = 1, 64 do
@@ -131,20 +174,19 @@ function Roads.builder(raw)
             local b = ol[oj]
             if b then
                 oj = oj + 1
-                if b.street.id > a.street.id and a.street.map and b.street.map and a.street.map ~= b.street.map and not seen[b] then
+                local o = b.street
+                if o.id > a.street.id and a.street.map and o.map and a.street.map ~= o.map and not seen[b] then
                     seen[b] = true
-                    local x = cross(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by)
-                    local d = x and 0 or math.min(
-                        Util.project(a.ax, a.ay, b.ax, b.ay, b.bx, b.by),
-                        Util.project(a.bx, a.by, b.ax, b.ay, b.bx, b.by),
-                        Util.project(b.ax, b.ay, a.ax, a.ay, a.bx, a.by),
-                        (Util.project(b.bx, b.by, a.ax, a.ay, a.bx, a.by)))
-                    if d <= (a.street.width + b.street.width) / 2 then a.street.overlap, b.street.overlap = true, true end
+                    local along = Roads.alongside(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by, (a.street.width + o.width) / 2)
+                    if along > 0 then shared[o] = (shared[o] or 0) + along end
                 end
             else
                 ol, ox = nil, ox + 1
                 if ox > ox1 then ox, oy = ox0, oy + 1 end
-                if oy > oy1 then oi, ox, seen = oi + 1, nil, {} end
+                if oy > oy1 then
+                    oi, ox, seen = oi + 1, nil, {}
+                    if not segs[oi] or segs[oi].street ~= a.street then settle(a.street) end
+                end
             end
         end
         return false
