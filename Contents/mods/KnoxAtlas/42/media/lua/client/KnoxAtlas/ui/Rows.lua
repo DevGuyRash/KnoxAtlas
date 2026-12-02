@@ -10,7 +10,9 @@
 --     states are said short (Rows.subText), never a state dropped or cut in two,
 --     explain? = { sentence, ... } the full sentences behind the row's short tag, opened as a
 --     menu of information rows by the row's menu key, right click or controller (a row with a
---     `menu` of its own keeps that) }
+--     `menu` of its own keeps that),
+--     openOnActivate? = true: a row with no `run` whose `menu` is what it is for: a click, Enter and the A button open
+--     that menu too (Navigate.unreadableRow) }
 -- Mouse, wheel, keyboard and controller all work; `reorder` turns on dragging. A list
 -- clicked takes the keyboard (Rows.focused) until Escape, a click on the map or another
 -- list: Up and Down move the highlight, Enter does what a click does, Shift+F10 or the

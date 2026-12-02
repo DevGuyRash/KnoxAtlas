@@ -425,14 +425,17 @@ test("Navigate says a route with unreadable turn rules is not worked out, and it
     Route.load({ name = "Saved", stops = { { id = 1, name = "Corner", x = 200, y = 100 } }, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 2, turns = { turn = -1 } })
     Route.start()
     Trip.update(0, 0, 0)
-    local saved = { Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position }
+    local saved = { Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position, getGameTime }
     Game.known, Game.position = function() return true end, function() return 0, 0, 0 end
     Game.player, Game.daylight, Game.steadySpeed = function() return nil end, function() return nil, "noDusk" end, function() return nil end
+    getGameTime = function() return { getWorldAgeHours = function() return 10 end } end
+    local Dock = require "KnoxAtlas/ui/Dock"
     local opened
     Menus.open = function(list) opened = list end
     local ok, err = pcall(function()
         local view = Navigate.view(nil, nil)
-        eq(view.title, "turnsUnreadableTitle()", "not \"no guidance yet\"")
+        -- Following: the title says there is no guidance, in other words than the row's.
+        eq(view.title, "navUnreadable()", "not \"no guidance yet\"")
         local row
         for _, r in ipairs(view.rows) do if r.title == "turnsUnreadableTitle()" then row = r end end
         assert(row, "the row is in Navigate too")
@@ -445,13 +448,51 @@ test("Navigate says a route with unreadable turn rules is not worked out, and it
         -- Picking a rule from it replaces the rules: worked out at once (the loop, 320, with a turn at 30), said, and the row goes.
         local some
         for _, a in ipairs(opened) do if a.id == "turns.some" then some = a end end
+        local before = Dock.stamp({ nav = true })
         eq(assert(some).run({}), true)
         eq(told[#told], "turnsReplaced") eq(Route.plan.turns.turn, 30)
-        eq(names(Route.legs[1]), "loop")
+        -- The loop, 110 + 200 + 10 = 320, is cheaper than the corner, 300 and a turn at 30.
+        eq(names(Route.legs[1]), "loop") near(Route.legs[1].length, 320)
         Trip.update(0, 0, 0)
+        assert(Dock.stamp({ nav = true }) ~= before, "the dock is made again: the row goes without reopening it")
         for _, r in ipairs(Navigate.view(nil, nil).rows) do assert(r.title ~= "turnsUnreadableTitle()", "no longer said") end
     end)
-    Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position = saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
+    Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position, getGameTime = saved[1], saved[2], saved[3], saved[4], saved[5], saved[6], saved[7]
+    assert(ok, err)
+end)
+
+test("a second route with unreadable rules is shown in place of the first, and a paused trip still says it is not followed", function()
+    -- GPT's review: route A then route B, both unreadable: the route's revision stayed, so the panel kept A's stops.
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Dock = require "KnoxAtlas/ui/Dock"
+    town() fresh(0, 0)
+    local saved = { Game.known, Game.player, Game.daylight, Game.steadySpeed, Game.position, getGameTime }
+    Game.known, Game.position = function() return true end, function() return 0, 0, 0 end
+    Game.player, Game.daylight, Game.steadySpeed = function() return nil end, function() return nil, "noDusk" end, function() return nil end
+    getGameTime = function() return { getWorldAgeHours = function() return 10 end } end
+    local ok, err = pcall(function()
+        local function saved_(name) return { name = name, stops = { { id = 1, name = name, x = 200, y = 100 } }, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 2, turns = { turn = -1 } } end
+        Route.load(saved_("Corner"))
+        Route.start() Trip.update(0, 0, 0)
+        local version, stamp = Route.version, Dock.stamp({ nav = true })
+        eq(Navigate.view(nil, nil).sub, "navNext(Corner,1)")
+        Route.load(saved_("Depot"))
+        assert(Route.version > version, "another route refused is another revision")
+        assert(Dock.stamp({ nav = true }) ~= stamp, "so the dock is made again")
+        Route.start() Trip.update(0, 0, 0)
+        eq(Navigate.view(nil, nil).sub, "navNext(Depot,1)")
+        -- Paused: "not following the route" still, and the row says the rest.
+        Route.pause() Trip.update(0, 0, 0)
+        local view = Navigate.view(nil, nil)
+        eq(view.title, "navNotFollowing()")
+        local row
+        for _, r in ipairs(view.rows) do if r.title == "turnsUnreadableTitle()" then row = r end end
+        assert(row, "the row is still there")
+    end)
+    Game.known, Game.player, Game.daylight, Game.steadySpeed, Game.position, getGameTime = saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
     assert(ok, err)
 end)
 

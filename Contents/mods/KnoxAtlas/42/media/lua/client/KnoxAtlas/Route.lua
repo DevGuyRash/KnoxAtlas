@@ -415,13 +415,15 @@ function Route.calculate(reason, scope)
             -- Said once for the plan and reason (the trip asks again a few times a second while there is no leg).
             local again = Route.refused and Route.refused.plan == Route.plan and Route.refused.why == bad
             Route.refused = { plan = Route.plan, why = bad }
-            local had = #Route.legs
-            if had > 0 or Route.busy then
+            local had, busy = #Route.legs, Route.busy
+            if had > 0 or busy then
                 Route.legs, Route.length, Route.busy, Route.runningScope = {}, 0, false, nil
-                Route.version = Route.version + 1
                 Route.legSerial = (Route.legSerial or 0) + 1
                 if Route.onCleared then Route.onCleared() end
             end
+            -- Another plan or reason refused is another route on screen (its stops, its row): what shows it is made again
+            -- (GPT's review: a second unreadable route kept the first one's stops on the panel).
+            if had > 0 or busy or not again then Route.version = Route.version + 1 end
             if not again or had > 0 then
                 Log.step("route not calculated", { reason = reason, why = bad, legsLetGo = had })
                 if not again and Route.onRefuse then Route.onRefuse(bad) end

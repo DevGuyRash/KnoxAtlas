@@ -160,10 +160,11 @@ function Navigate.view(placeMenu, centerOn)
         -- Not being followed: said, with what could be.
         local coming = Route.nextStop()
         title = following and t("navNoGuidance") or t("navNotFollowing")
-        -- Not "yet": with rules that cannot be read there is no guidance until the player replaces them.
+        -- Not "yet": with rules that cannot be read there is no guidance until the player replaces them, said by the row (and,
+        -- while following, by the title in other words); a paused trip still says it is not followed.
         local unreadable = Navigate.unreadableRow()
         if unreadable then
-            title = t("turnsUnreadableTitle")
+            if following then title = t("navUnreadable") end
             rows[#rows + 1] = unreadable
         end
         sub = coming and t("navNext", coming.name, tostring(#Route.pending())) or t("navDone")
