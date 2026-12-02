@@ -114,14 +114,17 @@ end
 -- steps (MapLayer.boxJob, runsJob, lodJob: `step, out = make(...)`, and `step()` is true once `out` holds the answer), a
 -- step bounded by a count of points (and by the clock, Util.slice) whatever the length of the leg. They wait in one queue
 -- (`Prep`) that one Work job ("mapprep") goes through. A frame draws what is ready: until the stretches for its zoom are
--- made, those of the zoom next to it if it has them; with none, or before the box or the stretches through undiscovered
--- country are known, a straight dotted line from one end to the other, drawn so it is not taken for the dashes of country
--- not discovered. Such a frame is not kept to be drawn again (`map.kaRouteKey`).
+-- made, those of the zoom next to it if it has them, or for a stretch worked out again, those of the old stretches inside
+-- it; with none, or before the box or the stretches through undiscovered country are known, a straight dotted line from
+-- one end to the other, drawn so it is not taken for the dashes of country not discovered. Such a frame is not kept to be
+-- drawn again (`map.kaRouteKey`).
 local BOX_STEP = 320      -- points of a leg looked at a step for its box
 local RUNS_STEP = 40      -- places along a leg asked whether they are discovered (Game.known: a call to the game each)
 local SIMPLIFY_STEP = 64  -- distances from a point to a piece measured a step, simplifying a stretch for a zoom
 local STRETCH_STEP = 5    -- pieces of up to STRETCH + 1 points made a step
 local MATCH_STEP = 200    -- stretches of a leg compared a step with those it had
+local WAS_UNITS = 8       -- of those, one kept to stand in for a new one (wasIn): counted as one, a step of them took
+                          -- 35,000 instructions in the tests, 6,200 so (a step's 2 ms are 8,000)
 local STRETCH = 24
 local PIECE = 40
 local GROUP = 32          -- neighbours in a long list (a leg's stretches, a stretch's pieces) under one box
@@ -295,7 +298,7 @@ end
 local JOB, STALE, STALE_LOD, STALE_MS, BLOCK = "mapprep", 12, 3, 5000, 64
 MapLayer.runsRev = 0
 local function lane() local b = { at = 1, n = 0 } return { first = b, last = b } end
-local Prep = { round = 0, epoch = 0, lods = 0, held = 0, finer = 0, now = lane(), later = lane() }
+local Prep = { round = 0, epoch = 0, lods = 0, held = 0, finer = 0, maps = 0, mapsBefore = 0, now = lane(), later = lane() }
 MapLayer.preparing = false
 
 local function laneHead(q) local b = q.first return b[b.at] end
@@ -459,9 +462,27 @@ end
 
 local function applyRuns(t) setRuns(t.leg, t.out.runs, false, t.out.hidden, t.out.same) end
 
+-- An old stretch wholly inside a new discovered one that is not one of the old (made of the same places along the same
+-- points), kept with the new one (`run.was`) to stand in for it while its own zoom levels are made: the old one's levels if
+-- it was discovered (false if not: drawn dotted, end to end), the places where it begins and ends (`at`), and its box
+-- (`box`, and those of its groups: boxIn), so a frame looks only at those that can be on the panel. Flat, a few values
+-- each, and nothing of the old stretch itself (its points, or what stood in for it), so what is kept never grows from one
+-- refresh to the next; let go once the new one has a zoom level of its own (drawRoute).
+local function wasIn(r, o)
+    local was = r.was
+    if not was then was = { n = 0, lod = {}, at = {}, box = {} } r.was = was end
+    local n = was.n + 1
+    local p, q, at, box = o.pts, (n - 1) * 4, was.at, was.box
+    was.n, was.lod[n] = n, o.known and o.lod or false
+    at[q + 1], at[q + 2], at[q + 3], at[q + 4] = p[1], p[2], p[#p - 1], p[#p]
+    box[q + 1], box[q + 2], box[q + 3], box[q + 4] = o.x1, o.y1, o.x2, o.y2
+    boxIn(was, n, o)
+end
+
 -- The stretches of a leg worked out afresh, then compared with those it had (made the same way, from the same points): the
 -- same, the old list is kept; otherwise a new stretch that is one of the old (it begins at the same place along the leg,
--- is as long and as discovered) takes over the zoom levels made of it, so they are not made again.
+-- is as long and as discovered) takes over the zoom levels made of it, so they are not made again, and what stood in for
+-- it; one that is not is given the old stretches wholly inside it to stand in for it (wasIn).
 local function runsTask(leg)
     local pts = leg.pts
     local sample, sampled = runsJob(pts)
@@ -484,14 +505,23 @@ local function runsTask(leg)
         -- Replaced between two steps (every stretch shown and hidden again): compared again with what it has now.
         if oldRuns() ~= old then restart() end
         local units = 0
-        while k <= #runs do
+        while k <= #runs or (old and j <= #old) do
             local o = old and old[j]
-            if o and fromOld < fromNew then
-                fromOld, j = fromOld + own(old, j), j + 1
+            if o and (k > #runs or fromOld < fromNew) then
+                -- The old stretch's own places begin inside the new one before (k - 1: the old ones that began before it were
+                -- passed then): wholly inside it if they end there too.
+                local ends = fromOld + own(old, j)
+                local r = runs[k - 1]
+                if r and r.known and r.lod ~= o.lod and ends <= fromNew then
+                    wasIn(r, o)
+                    units = units + WAS_UNITS - 1
+                end
+                fromOld, j = ends, j + 1
             else
                 local r = runs[k]
+                r.was = nil
                 if same and not (old[k].known == r.known and #old[k].pts == #r.pts) then same = false end
-                if o and fromOld == fromNew and o.known == r.known and #o.pts == #r.pts then r.lod = o.lod end
+                if o and fromOld == fromNew and o.known == r.known and #o.pts == #r.pts then r.lod, r.was = o.lod, o.was end
                 fromNew, k = fromNew + own(runs, k), k + 1
             end
             units = units + 1
@@ -560,11 +590,28 @@ local function applyLod(t) t.run.lod[t.level] = t.out.list end
 -- while they are made (queued) is: a coarser level first, the nearest ("coarser" the one next to it, which strays at most
 -- twice as far from the road as this one, 2 pixels, inside the line's own width; "rough" any beyond, drawn so: polyline),
 -- else the nearest finer one ("finer": more lines than this zoom draws, so drawRoute takes them only within FINER_POINTS
--- a frame), else nil (dotted). At most LOD_WAIT of these tasks wait at once (a leg
--- zoomed out through land discovered and not by turns has thousands of stretches on the panel), so neither a frame's
--- making of them nor the queue grows with the leg; the others are asked for by later frames as those are done, and drawn
--- meanwhile as they would be while their task waited (`Prep.held` counts them in a frame).
+-- a round of drawing, shared among the maps), else nil (dotted, or the old stretches inside it standing in: wasIn). At
+-- most LOD_WAIT of these tasks wait at once (a leg zoomed out through land discovered and not by turns has thousands of
+-- stretches on the panel), so neither a frame's making of them nor the queue grows with the leg; the others are asked for
+-- by later frames as those are done, and drawn meanwhile as they would be while their task waited (`Prep.held` counts
+-- them in a frame).
 local LOD_WAIT = 32
+
+-- The pieces of a stretch's zoom levels (`lod`) nearest a level, and how near: nil for that level's own, else as above.
+local function nearest(lod, level)
+    local list = lod[level]
+    if list then return list, nil end
+    for l = level + 1, 8 do
+        list = lod[l]
+        if list then return list, l == level + 1 and "coarser" or "rough" end
+    end
+    for l = level - 1, 0, -1 do
+        list = lod[l]
+        if list then return list, "finer" end
+    end
+    return nil, nil
+end
+
 local function stretchesOf(leg, run, level)
     local list = run.lod[level]
     if list then return list, true end
@@ -580,15 +627,9 @@ local function stretchesOf(leg, run, level)
     end
     list = run.lod[level]
     if list then return list, true end
-    for l = level + 1, 8 do
-        list = run.lod[l]
-        if list then return list, false, l == level + 1 and "coarser" or "rough" end
-    end
-    for l = level - 1, 0, -1 do
-        list = run.lod[l]
-        if list then return list, false, "finer" end
-    end
-    return nil, false
+    local near
+    list, near = nearest(run.lod, level)
+    return list, false, near
 end
 
 -- Where a box is, as projected, against the panel widened by 10 pixels: 0 off it, 1 partly on it, 2 wholly on it.
@@ -627,6 +668,32 @@ local function visible(list, to, w, h, out, from)
                     for i = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
                         local it = list[i]
                         if inGroup == 2 or boxPlace(to, it.x1, it.y1, it.x2, it.y2, w, h) > 0 then n = n + 1 out[n] = it end
+                    end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- The old stretches standing in for a new one (wasIn) whose boxes can be on the panel, as `visible` finds things in a list:
+-- their numbers, in order, into `out`; how many.
+local function wasVisible(was, to, w, h, out)
+    local n, groups, blocks, box, count = 0, was.groups, was.blocks, was.box, was.n
+    local ng = #groups / 4
+    for b = 0, #blocks / 4 - 1 do
+        local k = b * 4
+        local inBlock = boxPlace(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4], w, h)
+        if inBlock == 2 then
+            for i = b * GROUP * GROUP + 1, math.min((b + 1) * GROUP * GROUP, count) do n = n + 1 out[n] = i end
+        elseif inBlock == 1 then
+            for g = b * GROUP, math.min(b * GROUP + GROUP, ng) - 1 do
+                k = g * 4
+                local inGroup = boxPlace(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4], w, h)
+                if inGroup > 0 then
+                    for i = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
+                        local q = (i - 1) * 4
+                        if inGroup == 2 or boxPlace(to, box[q + 1], box[q + 2], box[q + 3], box[q + 4], w, h) > 0 then n = n + 1 out[n] = i end
                     end
                 end
             end
@@ -744,14 +811,21 @@ local DARK = { 0.03, 0.05, 0.1 }
 local LATER = { 0.35, 0.5, 0.75 }
 
 -- Points of a finer zoom's pieces a round of drawing (every map once: Prep.finer) may draw standing in for the zoom drawn,
--- each two lines (edge and colour); the pieces beyond are dotted, each from its first point to its last.
+-- each two lines (edge and colour); the pieces beyond are dotted, each from its first point to its last. Shared out among
+-- the maps: each takes what is left of the round's, split among it and the maps still to draw this round, as many as drew
+-- last round (`Prep.mapsBefore`; this round's so far, `Prep.maps`), so the map that draws first does not spend all of it
+-- every round and leave the others dotted, what one map leaves goes to those after it, and the round's total stays
+-- within FINER_POINTS however many maps draw.
 local FINER_POINTS = 1000
+local WAS = {}
 
 local function drawRouteNow(map, to, scale, mini, view)
     local x, y = Game.position()
     local all, now = Options.get("unexplored") == true, getTimestampMs()
-    if map.kaRound == Prep.round then Prep.round, Prep.finer = Prep.round + 1, 0 end
+    if map.kaRound == Prep.round then Prep.round, Prep.finer, Prep.mapsBefore, Prep.maps = Prep.round + 1, 0, Prep.maps, 0 end
     map.kaRound = Prep.round
+    local finerLeft = math.floor((FINER_POINTS - Prep.finer) / math.max(1, Prep.mapsBefore - Prep.maps))
+    Prep.maps = Prep.maps + 1
     local legs = Route.legs
     -- Set when something drawn is not yet what it will be (a leg's line still being worked out).
     local pending = false
@@ -879,6 +953,44 @@ local function drawRouteNow(map, to, scale, mini, view)
         total = total + d * (t1 - t0)
         ops[#ops + 1] = { ax, ay, bx, by, c, stand }
     end
+    -- A zoom level's pieces on the panel, `near` the level drawn (stretchesOf): as the road, as a rough line along it, or,
+    -- for a finer level, while this map's share of the round's FINER_POINTS lasts, each piece beyond dotted.
+    local function piecesOf(list, near, c)
+        local np = visible(list, to, w, h, pieces, 1)
+        if near == "finer" then
+            for m = 1, np do
+                local pc = pieces[m]
+                local pp, more = pc.pts, #pc.pts / 2
+                if more <= finerLeft then
+                    finerLeft, Prep.finer = finerLeft - more, Prep.finer + more
+                    ops[#ops + 1] = { stretch = pc, c = c }
+                else
+                    finerLeft = 0
+                    dash(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, "pending")
+                end
+            end
+        else
+            local rough = near == "rough"
+            for m = 1, np do ops[#ops + 1] = { stretch = pieces[m], c = c, rough = rough } end
+        end
+    end
+    -- A stretch with no zoom level of its own yet, drawn from the old stretches wholly inside it (wasIn) that can be on the
+    -- panel: each from its own zoom levels as any stretch is (piecesOf), or dotted end to end when it has none (it was not
+    -- discovered, or none was made); the places of the stretch before the first and after the last are dotted too.
+    local function standIn(run, c)
+        local was, rp = run.was, run.pts
+        local at, e = was.at, was.n * 4
+        if at[1] ~= rp[1] or at[2] ~= rp[2] then dash(rp[1], rp[2], at[1], at[2], c, "pending") end
+        if at[e - 1] ~= rp[#rp - 1] or at[e] ~= rp[#rp] then dash(at[e - 1], at[e], rp[#rp - 1], rp[#rp], c, "pending") end
+        local lods = was.lod
+        for v = 1, wasVisible(was, to, w, h, WAS) do
+            local i = WAS[v]
+            local q = (i - 1) * 4
+            local list, near = nil, nil
+            if lods[i] then list, near = nearest(lods[i], level) end
+            if list then piecesOf(list, near, c) else dash(at[q + 1], at[q + 2], at[q + 3], at[q + 4], c, "pending") end
+        end
+    end
     for i = #legs, 1, -1 do
         local leg = legs[i]
         local c = i == 1 and Theme.route or LATER
@@ -897,23 +1009,11 @@ local function drawRouteNow(map, to, scale, mini, view)
                     if run.known then
                         local list, ready, near = stretchesOf(leg, run, level)
                         if not ready then pending = true end
-                        local np = list and visible(list, to, w, h, pieces, 1) or 0
-                        if near == "finer" then
-                            -- A finer level's pieces stand in while the round's FINER_POINTS last; each one beyond is dotted.
-                            for m = 1, np do
-                                local pc = pieces[m]
-                                local pp, more = pc.pts, #pc.pts / 2
-                                if Prep.finer + more <= FINER_POINTS then
-                                    Prep.finer = Prep.finer + more
-                                    ops[#ops + 1] = { stretch = pc, c = c }
-                                else
-                                    Prep.finer = FINER_POINTS
-                                    dash(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, "pending")
-                                end
-                            end
-                        elseif list then
-                            local rough = near == "rough"
-                            for m = 1, np do ops[#ops + 1] = { stretch = pieces[m], c = c, rough = rough } end
+                        if list then
+                            -- A level of its own: what stood in for it before it had one is let go.
+                            if run.was then run.was = nil end
+                            piecesOf(list, near, c)
+                        elseif run.was then standIn(run, c)
                         else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, "pending") end
                     else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
                 end
