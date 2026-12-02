@@ -663,23 +663,39 @@ local function busiestLoad()
 end
 
 test("the load brings members up to their places in steps under 8,000 instructions, at the shipped batch", function()
-    -- A rename whose collections write was lost, of a place in ten collections of 100 members each, and in one of 1,000; and 200
-    -- members with its id at 200 other positions, each kept as it is with a line of its own.
-    for _, shape in ipairs({ { 10, 100 }, { 1, 1000 }, { 1, 200, true } }) do
+    -- A rename whose collections write was lost, of a place in ten collections of 100 members each, and in one of 1,000; 200
+    -- members with its id at 200 other positions, each kept as it is with a line of its own; 90 alike kept as they are (one line,
+    -- after a step's worth of members); one kept whose name is 200 characters, all quotes (each one escaped in the line); and
+    -- twenty collections of 1, 25 and 48 members brought up (a line at each collection's end, sizes that do not fill a step), the
+    -- 48 also under 48 other names at the place's position (a line for each).
+    local quotes = string.rep('"', 200)
+    for _, shape in ipairs({ { 10, 100 }, { 1, 1000 }, { 1, 200, "spread" }, { 1, 90, "alike" }, { 1, 1, "long" },
+        { 20, 1 }, { 20, 25 }, { 20, 48 }, { 20, 48, "named" } }) do
         files = {} worldName = "One" Store.open(1) Places.load()
         local shed = Places.add("Shed", 10, 10, 0)
         for c = 1, shape[1] do
             local members = {}
-            for i = 1, shape[2] do members[i] = { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = shape[3] and 100 + i or 10, y = 10 } end
+            for i = 1, shape[2] do
+                local x = shape[3] == "spread" and 100 + i or (shape[3] and 500 or 10)
+                local title = (shape[3] == "long" and quotes) or (shape[3] == "named" and ("Shed " .. i)) or "Shed"
+                if shape[3] == "named" then x = 10 end
+                members[i] = { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = title, x = x, y = 10 }
+            end
             Places.saveCollection("C" .. c, members, nil, shape[2])
         end
         -- Kept members do not follow the rename, so the save has no collections to fail; the others do.
-        losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), shape[3] == true) end)
-        local most = busiestLoad()
+        local kept = shape[3] == "spread" or shape[3] == "alike" or shape[3] == "long"
+        -- Only members that are Shed as it is follow the rename: with none, there are no collections to fail.
+        losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), kept or shape[3] == "named") end)
+        local most, reading = busiestLoad()
         local brought = 0
         for _, c in ipairs(Places.collections) do for _, m in ipairs(c.members) do if m.title == "Barn" then brought = brought + 1 end end end
-        eq(brought, shape[3] and 0 or shape[1] * shape[2], "every member brought up, or none kept as it is")
-        eq(most <= 8000, true, shape[1] .. " x " .. shape[2] .. ": busiest step " .. most)
+        local what = shape[1] .. " x " .. shape[2] .. (shape[3] and (" " .. shape[3]) or "")
+        eq(brought, kept and 0 or shape[1] * shape[2], what .. ": every member brought up, or none kept as it is")
+        eq(most <= 8000, true, what .. ": busiest step reading members " .. most)
+        -- Reading a file is a line a step, as before this change, and a line of a collection holds all its members: not bounded
+        -- here (docs/developing.md says so with the numbers measured).
+        eq(reading > 0, true)
     end
     worldName = "Test"
 end)

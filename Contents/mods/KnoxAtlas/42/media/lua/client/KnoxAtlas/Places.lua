@@ -221,10 +221,16 @@ local function files()
 end
 
 -- Everything saved, as a job: one file after another, a line a step; then the collections' saved-place members read against the
--- places, in units of RECONCILE a step: a member or a place looked at is one, a log line RECONCILE_LINE, a whole step (encoding it
--- is the dear part). Measured in standard Lua 5.1: a line about 5,400 instructions, 50 members brought up about 5,500; the busiest
--- step 6,374, under the 8,000 a step may cost (tests/spec/export_whitelist.lua).
-Places.RECONCILE, Places.RECONCILE_LINE = 50, 50
+-- places, in units of RECONCILE a step: a member or a place looked at is one; a log line is a step of its own, begun only when
+-- nothing else was done in it (encoding it is the dear part; the names in it are cut to SAID characters, so a long one does not
+-- make it dearer). Measured in standard Lua 5.1, every step under the 8,000 a step may cost (tests/spec/export_whitelist.lua:
+-- whole and partial steps of members, lines of their own, 200-character names).
+Places.RECONCILE, Places.RECONCILE_LINE, Places.SAID = 50, 50, 60
+-- A name as a log line says it: the first SAID characters, and how long it was when cut.
+local function said(name)
+    if type(name) ~= "string" or #name <= Places.SAID then return name end
+    return string.sub(name, 1, Places.SAID) .. "... (" .. #name .. ")"
+end
 function Places.loadJob()
     local list, f, step, out = files(), 1, nil, nil
     Places.list, Places.routes, Places.collections, Places.searches, Places.progress, Places.hiddenFolders, Places.nextId = {}, {}, {}, {}, {}, {}, 1
@@ -243,6 +249,8 @@ function Places.loadJob()
         while units > 0 do
             local line = queue[qi]
             local p = Places.list[pi]
+            -- A line is written only at the start of a step, alone: one waiting ends the step it was queued in.
+            if line and units < Places.RECONCILE then return false end
             if line then
                 if line.kept then
                     Log.warn("places", { what = "collection member kept as it is", collection = line.collection, id = line.id, member = line.member, members = line.n,
@@ -291,14 +299,16 @@ function Places.loadJob()
                             local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
                             local g = groups[key]
                             if not g then
-                                g = { collection = c.name, id = m.id, n = 0, kept = not brought }
+                                g = { collection = said(c.name), id = m.id, n = 0, kept = not brought }
                                 if brought then
-                                    g.before, g.after = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                                    g.before, g.after = { title = said(m.title), x = m.x, y = m.y }, { title = said(place.name), x = place.x, y = place.y }
                                 else
-                                    g.member, g.place = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                                    g.member, g.place = { title = said(m.title), x = m.x, y = m.y }, { title = said(place.name), x = place.x, y = place.y }
                                 end
                                 groups[key] = g
                                 current[#current + 1] = g
+                                -- A new group costs about three members (its tables, its key, the names cut).
+                                units = units - 2
                             end
                             g.n = g.n + 1
                             if brought then
