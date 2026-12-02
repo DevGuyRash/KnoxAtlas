@@ -1322,7 +1322,7 @@ test("a periodic round keeps fallback support paired with its revisit snapshot",
     end
 end)
 
-test("a save whose revisit write failed leaves the sidecar as it was, and the revisit is found and weighed again", function()
+test("a save whose revisit write failed leaves the sidecar as it was: the revisit and what was learned from it are lost together", function()
     -- In a round, and in the full save the game asks for.
     for _, how in ipairs({ "round", "full save" }) do
         disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
@@ -1333,9 +1333,10 @@ test("a save whose revisit write failed leaves the sidecar as it was, and the re
         if how == "round" then periodic() else Game.save("test") end
         failing = {}
         reload(101)
-        -- Neither file holds the revisit: no support to pair or set aside, and nothing weighed twice when it is found again.
+        -- Neither file holds the revisit: no support to pair or set aside. (The container memory is written whatever happened to
+        -- the revisit file, so in the game nothing finds the revisit again: the pair stays consistent, with less evidence.)
         eq(#Revisit.Mechanics.entries, 0, how)
-        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "fallback", 100.5, true), "counted", how .. ": found again")
+        eq(Revisit.scores[KIND .. "|mp"], nil, how)
     end
 end)
 
@@ -1446,11 +1447,11 @@ test("an interrupted write of a weighed revisit: the sidecar's lost sets the sup
             eq(Revisit.Mechanics.entries[1].h.n, 1, "kept, not dropped")
             eq(Revisit.hypothesis().n, 0)
         else
-            -- The sidecar was not written either: both hold the first round, paired, and the second is found again.
+            -- The sidecar was not written either: both hold the first round, paired; the second revisit and what was learned
+            -- from it are lost together.
             eq(Revisit.scores[KIND .. "|mp"].n, 1)
             eq(Revisit.Mechanics.entries[1].id, HYPO)
             eq(Revisit.hypothesis().n, 1)
-            eq(Revisit.observe(KIND .. "|mp|kitchen|1", "second", 100.6, true), "counted", "found again")
         end
     end
 end)

@@ -1518,7 +1518,8 @@ local function saveDerived()
                 return false
             end
             -- The mechanics carry a proof of the revisit counts: in a round whose revisit.txt was not written they would be
-            -- newer than it, so they wait too and the pair stays as it was on disk (the revisits are found again).
+            -- newer than it, so they wait too and the pair stays as it was on disk: the revisits of the round and what was learned
+            -- from them are lost together (the container memory is written all the same, so nothing finds them again).
             if file.name == "mechanics" and not kstep then
                 local revisitFailed = false
                 for _, name in ipairs(waits) do if name == "revisit" then revisitFailed = true end end
