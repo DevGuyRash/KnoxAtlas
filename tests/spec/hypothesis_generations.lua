@@ -114,4 +114,36 @@ test("invalid saved phase support is refused rather than made into a default", f
     row.h.phase[1] = -1
     eq(R.Mechanics.accept(row), nil)
 end)
+test("expanded support loads without trusting the derived legacy shares", function()
+    local Store = require "KnoxAtlas/Store"
+    local files = {}
+    T.installGame({ files = function() return files end })
+    Store.open(100)
+    -- Two periods, four phases each: eight shares of 1/16 plus never/other
+    -- at 1/4 each. The legacy summary is therefore 1/4 for each of 24, 48,
+    -- never and other, with zero support for the other four legacy periods.
+    for _, w in ipairs({ false, "bad", { 99 } }) do
+        R.reset()
+        local row = { id = "?/s0/w0", proof = "{}", h = { n = 2, c = { 24, 48 },
+            phase = { 1/16, 1/16, 1/16, 1/16, 1/16, 1/16, 1/16, 1/16 }, never = 1/4, other = 1/4 } }
+        if w then row.h.w = w end
+        Store.save("mechanics", { row })
+        local rows, damaged = Store.load("mechanics", R.Mechanics.accept)
+        eq(damaged, false) eq(#rows, 1)
+        R.Mechanics.load(rows)
+        local h = R.hypothesis()
+        eq(h.n, 2)
+        for i = 1, 8 do eq(h.w[i], (i == 1 or i == 2 or i == 7 or i == 8) and 1/4 or 0) end
+        eq(#R.Mechanics.rows(), 1, "loaded support can be saved again")
+    end
+    local bad = { id = "?/s0/w0", h = { n = 2, c = { 24, 48 },
+        phase = { -1, 0, 0, 0, 0, 0, 0, 0 }, never = 1/4, other = 1/4 } }
+    Store.save("mechanics", { bad })
+    local rows, damaged = Store.load("mechanics", R.Mechanics.accept)
+    eq(damaged, true) eq(#rows, 0)
+    local saved = files[Store.root .. Store.world .. "/mechanics.damaged.txt"]
+    assert(saved and string.find(saved, Json.encode(bad), 1, true), "rejected phase data is preserved in Store's damaged file")
+    R.Mechanics.load(rows)
+end)
+
 T.finish()

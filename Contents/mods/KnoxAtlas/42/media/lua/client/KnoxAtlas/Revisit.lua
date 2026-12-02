@@ -131,7 +131,11 @@ function Mechanics.load(rows)
     local proof = revisitProof()
     for _, row in ipairs(rows or {}) do
         if Mechanics.accept(row) then
-            if row.h.c then Hypotheses.project(row.h) end
+            if row.h.c then
+                -- Legacy shares are derived from validated phase support, not trusted input.
+                row.h.w = {}
+                Hypotheses.project(row.h)
+            end
             local id = row.id
             if row.h.c and row.proof ~= proof and string.sub(id, 1, 9) ~= "unpaired/" then
                 id = "unpaired/" .. id
