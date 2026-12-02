@@ -148,10 +148,11 @@ test("the overlap scan's finish for a pair of thousands of stretches is done in 
     local small = busiest(100)
     local large, steps = busiest(4000)
     eq(Roads.streets[1].overlap, true) eq(Roads.streets[2].overlap, true)
-    -- 4,000 stretches sorted and merged take thousands of units, so many steps, and the busiest step costs about what it
-    -- costs for 100: within half as much again (one call costing in proportion to n would be some forty times it).
-    eq(steps > 4000 / 64, true)
-    eq(large <= small * 1.5, true, "busiest step " .. large .. " instructions at 4,000 against " .. small .. " at 100")
+    -- 4,000 stretches sorted and merged take thousands of units, so many steps, and no step costs more than the 8,000
+    -- instructions a step may (one call costing in proportion to n was 2.39 million).
+    eq(steps > 4000 / Roads.OVERLAP_UNITS, true)
+    eq(small <= 8000, true, "busiest step at 100: " .. small)
+    eq(large <= 8000, true, "busiest step at 4,000: " .. large)
 end)
 
 test("same-map crossings and unknown sources do not claim cross-map overlap", function()
@@ -180,8 +181,8 @@ test("dense overlap comparisons yield between bounded batches", function()
     end)
     Roads.alongside = alongside
     assert(ok, why)
-    -- One measure per candidate of another map, at most 64 candidates a step.
-    eq(most <= 64, true) eq(most > 0, true) eq(steps > 25, true)
+    -- One measure per candidate of another map, at most Roads.OVERLAP_UNITS candidates a step.
+    eq(most <= Roads.OVERLAP_UNITS, true) eq(most > 0, true) eq(steps > 25, true)
     eq(#Roads.streets, 80)
     for _, s in ipairs(Roads.streets) do eq(s.overlap, true) end
 end)

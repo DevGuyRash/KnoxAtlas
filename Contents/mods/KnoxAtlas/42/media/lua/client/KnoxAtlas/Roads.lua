@@ -10,6 +10,10 @@ local Roads = { ready = false, nodes = {}, edges = {}, streets = {}, grid = {}, 
 local CELL = 64
 local SLACK = 2.5
 local MERGE = 3
+-- The overlap scan's units a step (Roads.builder): a candidate compared, a grid cell entered, a stretch moved in the sort or
+-- merged. In standard Lua 5.1 a step of one unit costs at most about 220 instructions; at 40 the busiest step measured 5,704, under the
+-- 8,000 a step may cost (tests/spec/map_provenance.lua: 100 and 4,000 stretches of one pair, and 80 streets on top of each other).
+Roads.OVERLAP_UNITS = 40
 
 local function key(cx, cy) return cx * 100000 + cy end
 
@@ -196,7 +200,7 @@ function Roads.builder(raw)
     end
     local function overlaps()
         if mapCount < 2 then return true end
-        local units = 64
+        local units = Roads.OVERLAP_UNITS
         while units > 0 do
             if settling then
                 units = units - settleStep(units)
