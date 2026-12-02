@@ -281,44 +281,52 @@ end
 -- `t.key`) while it waits, so it is asked once, and let go from there once over, unless it failed. It is checked before
 -- each step and given up, with a line in the log, when the answer would no longer be the one asked for: the leg has other
 -- points or left the route, the setting or what is discovered changed, the stretches it was simplifying were worked out
--- again, or no frame has asked for it for STALE routes drawn (STALE_LOD for a zoom level: a zoom left is let go at once,
--- before the one drawn now waits behind it) or for STALE_MS (the map was closed). A task that fails is not asked again
--- for the same question for RETRY_MS (its leg keeps what it has).
--- The queue itself is a chain of blocks of BLOCK tasks: one is added at the end of the last block (a new block when it is
--- full), the first is taken from the head of the first (`at`), and a block whose tasks are all taken is let go, or begun
--- again when it is the only one. Adding and taking are each a few operations however many wait.
+-- again, or no frame has asked for it for STALE rounds of drawing (STALE_LOD for a zoom level: a zoom left is let go at
+-- once, before the one drawn now waits behind it) or for STALE_MS (the map was closed). A round is every map drawing once
+-- (`Prep.round`: a new one begins when a map draws again), so it is a frame however many maps draw the route, the
+-- minimaps of a split screen too. A task that fails is not asked again for the same question for RETRY_MS (its leg keeps
+-- what it has).
+-- Two lanes: what a frame is waiting for to draw (`Prep.now`: boxes, stretches never worked out, zoom levels), and the
+-- stretches of a leg that has some worked out again to see what was discovered since (`Prep.later`), taken only while the
+-- first is empty, so a refresh that takes many steps never holds back what is on screen. Each lane is a chain of blocks of
+-- BLOCK tasks: one is added at the end of the last block (a new block when it is full), the first is taken from the head
+-- of the first (`at`), and a block whose tasks are all taken is let go, or begun again when it is the only one. Adding
+-- and taking are each a few operations however many wait.
 local JOB, STALE, STALE_LOD, STALE_MS, BLOCK = "mapprep", 12, 3, 5000, 64
 MapLayer.runsRev = 0
-local Prep = { draws = 0, epoch = 0, lods = 0, held = 0 }
-Prep.first = { at = 1, n = 0 }
-Prep.last = Prep.first
+local function lane() local b = { at = 1, n = 0 } return { first = b, last = b } end
+local Prep = { round = 0, epoch = 0, lods = 0, held = 0, now = lane(), later = lane() }
 MapLayer.preparing = false
 
-local function head() local b = Prep.first return b[b.at] end
+local function laneHead(q) local b = q.first return b[b.at] end
+local function head() return laneHead(Prep.now) or laneHead(Prep.later) end
 
-local function push(t)
-    local b = Prep.last
+local function push(q, t)
+    local b = q.last
     if b.n == BLOCK then
         local fresh = { at = 1, n = 0 }
-        b.next, Prep.last, b = fresh, fresh, fresh
+        b.next, q.last, b = fresh, fresh, fresh
     end
     b.n = b.n + 1
     b[b.n] = t
 end
 
-local function pop()
-    local b = Prep.first
+local function pop(q)
+    local b = q.first
     b[b.at] = nil
     b.at = b.at + 1
     if b.at > b.n then
-        if b.next then Prep.first = b.next else b.at, b.n = 1, 0 end
+        if b.next then q.first = b.next else b.at, b.n = 1, 0 end
     end
 end
 
 -- How many tasks wait (for tests and the log): a walk over the blocks, not used while drawing.
 function MapLayer.queued()
-    local n, b = 0, Prep.first
-    while b do n, b = n + b.n - b.at + 1, b.next end
+    local n = 0
+    for _, q in ipairs({ Prep.now, Prep.later }) do
+        local b = q.first
+        while b do n, b = n + b.n - b.at + 1, b.next end
+    end
     return n
 end
 
@@ -332,7 +340,7 @@ end
 -- for stretches compared with those a leg had, the old ones; what it found is the leg's now. What it was about lets go of
 -- it too, unless it failed (it says when, so the question waits RETRY_MS: `asked`).
 local function over(t)
-    if head() == t then pop() end
+    if laneHead(t.lane) == t then pop(t.lane) end
     if t.live and t.kind == "lod" then Prep.lods = Prep.lods - 1 end
     t.live, t.step, t.out, t.check, t.runs = false, nil, nil, nil, nil
     if not t.failedAt and t.owner[t.key] == t then t.owner[t.key] = nil end
@@ -344,7 +352,7 @@ local function prepStep()
     if not t then return true end
     Prep.current = t
     local why
-    if Prep.draws - t.wanted > (t.kind == "lod" and STALE_LOD or STALE) then why = "not drawn any more"
+    if Prep.round - t.wanted > (t.kind == "lod" and STALE_LOD or STALE) then why = "not drawn any more"
     elseif getTimestampMs() - t.wantedAt > STALE_MS then why = "not drawn for 5 s"
     elseif t.leg.pts ~= t.pts then why = "the leg has other points"
     elseif not inRoute(t.leg) then why = "the leg is no longer on the route"
@@ -376,10 +384,11 @@ local function prepFailed()
     Log.warn("map", { what = "route drawing: work failed; the leg keeps what it has, asked again in 30 s", kind = t.kind, points = #t.pts / 2, steps = t.steps, level = t.level })
 end
 
-local function queue(t)
-    t.wanted, t.wantedAt, t.live, t.steps = Prep.draws, getTimestampMs(), true, 0
+local function queue(t, later)
+    t.wanted, t.wantedAt, t.live, t.steps = Prep.round, getTimestampMs(), true, 0
+    t.lane = later and Prep.later or Prep.now
     if t.kind == "lod" then Prep.lods = Prep.lods + 1 end
-    push(t)
+    push(t.lane, t)
 end
 
 -- Starts the job when there is work and it is not running (a job that failed or was cancelled leaves the rest queued). The
@@ -406,9 +415,12 @@ function MapLayer.dropWork(why)
     Log.debug("map", { what = "route drawing: work given up", why = why, tasks = n })
 end
 
+-- The route cleared with every map closed: nothing would draw to give its work up.
+Route.onCleared = function() MapLayer.dropWork("the route was cleared") end
+
 -- Whether a task for the same question is queued (asked for again: kept) or failed less than RETRY_MS ago (not asked again
 -- yet).
-local function wantedNow(t) t.wanted, t.wantedAt = Prep.draws, getTimestampMs() end
+local function wantedNow(t) t.wanted, t.wantedAt = Prep.round, getTimestampMs() end
 local function asked(t, pts)
     if not (t and t.pts == pts) then return false end
     if t.live then wantedNow(t) return true end
@@ -496,7 +508,8 @@ local function wantRuns(leg)
     if not (asked(t, leg.pts) and t.epoch == Prep.epoch) then
         t = runsTask(leg)
         leg.kaRunsTask = t
-        queue(t)
+        -- A leg drawn from stretches of its own already is being refreshed: the later lane.
+        queue(t, leg.runs ~= nil and leg.runsAll == false and leg.runsPts == leg.pts)
     end
 end
 
@@ -543,10 +556,11 @@ end
 
 local function applyLod(t) t.run.lod[t.level] = t.out.list end
 
--- The pieces of a stretch for a zoom level, and whether they are that level's: while they are made (queued), those of the
--- level next to it, the coarser first (a level strays at most twice as far from the road as this one, 2 pixels, inside the
--- line's own width; the finer has at most the points of the stretch), or nil: no other level stands in, a coarser one
--- being far off the road and a finer one many more lines a frame than this zoom draws. At most LOD_WAIT of these tasks wait at once (a leg
+-- The pieces of a stretch for a zoom level, whether they are that level's, and if not how near the level standing in for it
+-- while they are made (queued) is: a coarser level first, the nearest ("coarser" the one next to it, which strays at most
+-- twice as far from the road as this one, 2 pixels, inside the line's own width; "rough" any beyond, drawn so: polyline),
+-- else the nearest finer one ("finer": more lines than this zoom draws, so drawRoute takes them only within FINER_POINTS
+-- a frame), else nil (dotted). At most LOD_WAIT of these tasks wait at once (a leg
 -- zoomed out through land discovered and not by turns has thousands of stretches on the panel), so neither a frame's
 -- making of them nor the queue grows with the leg; the others are asked for by later frames as those are done, and drawn
 -- meanwhile as they would be while their task waited (`Prep.held` counts them in a frame).
@@ -566,8 +580,15 @@ local function stretchesOf(leg, run, level)
     end
     list = run.lod[level]
     if list then return list, true end
-    list = run.lod[level + 1] or run.lod[level - 1]
-    return list, false
+    for l = level + 1, 8 do
+        list = run.lod[l]
+        if list then return list, false, l == level + 1 and "coarser" or "rough" end
+    end
+    for l = level - 1, 0, -1 do
+        list = run.lod[l]
+        if list then return list, false, "finer" end
+    end
+    return nil, false
 end
 
 -- Where a box is, as projected, against the panel widened by 10 pixels: 0 off it, 1 partly on it, 2 wholly on it.
@@ -614,13 +635,20 @@ local function visible(list, to, w, h, out, from)
     return n
 end
 
+-- A stretch's pieces as the road: a dark edge, then the colour. A rough stand-in (a zoom much coarser than the one drawn,
+-- strays from the road by more than the line is wide) is one thin faint line, like the dots of a leg still worked out,
+-- so it is not taken for the road itself.
 local SX, SY = {}, {}
-local function polyline(map, to, stretch, scale, wide, narrow, dark, c)
+local function polyline(map, to, stretch, scale, wide, narrow, dark, c, rough)
     local w, h = map.width, map.height
     if not stretchOnPanel(to, stretch, w, h) then return end
     local pts = stretch.pts
     local n = #pts / 2
     for i = 1, n do SX[i], SY[i] = to(pts[i * 2 - 1], pts[i * 2]) end
+    if rough then
+        for i = 2, n do line(map, SX[i - 1], SY[i - 1], SX[i], SY[i], 2, c, 0.6) end
+        return
+    end
     for pass = 1, 2 do
         local width, colour = pass == 1 and wide or narrow, pass == 1 and dark or c
         for i = stretch.joined and 1 or 2, n do
@@ -698,10 +726,14 @@ local DARK = { 0.03, 0.05, 0.1 }
 
 local LATER = { 0.35, 0.5, 0.75 }
 
-local function drawRoute(map, to, scale, mini, view)
+-- Points of a finer zoom's pieces a frame may draw standing in for the zoom it draws (each two lines, edge and colour).
+local FINER_POINTS = 1000
+
+local function drawRouteNow(map, to, scale, mini, view)
     local x, y = Game.position()
     local all, now = Options.get("unexplored") == true, getTimestampMs()
-    Prep.draws = Prep.draws + 1
+    if map.kaRound == Prep.round then Prep.round = Prep.round + 1 end
+    map.kaRound = Prep.round
     local legs = Route.legs
     -- Set when something drawn is not yet what it will be (a leg's line still being worked out).
     local pending = false
@@ -774,7 +806,6 @@ local function drawRoute(map, to, scale, mini, view)
         MapLayer.runsRev, all and 1 or 0 }, "|")
     if key and map.kaRouteKey == key then
         serve()
-        rest()
         replay(map, map.kaRouteCalls, map.kaRouteN)
         MapLayer.preparing = false
         return
@@ -806,18 +837,20 @@ local function drawRoute(map, to, scale, mini, view)
             end
         end
     end
-    if Prep.held > 0 then
-        Log.debug("map", { what = "route drawing: zoom work left for later frames, enough waits", waiting = Prep.lods, held = Prep.held, level = level })
+    -- Said when this map begins holding zoom work back (enough waits) and when it stops, not every frame between.
+    if (Prep.held > 0) ~= (map.kaHeld == true) then
+        map.kaHeld = Prep.held > 0
+        Log.debug("map", { what = Prep.held > 0 and "route drawing: zoom work left for later frames, enough waits" or "route drawing: no zoom work held back",
+            waiting = Prep.lods, held = Prep.held, level = level })
     end
     serve()
-    rest()
     -- Kept only once the view (not the route) has stayed the same for a frame: while it
     -- moves (following the player) every frame is new, and keeping its calls would be wasted.
     if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
     map.kaLastView = still
     -- First what to draw, in order (later legs under the next one); then how far apart the
     -- dashes go for how much dashed line is on screen in this view; then the drawing.
-    local ops, total = {}, 0
+    local ops, total, finer = {}, 0, 0
     local function dash(x1, y1, x2, y2, c, stand)
         local ax, ay = to(x1, y1)
         local bx, by = to(x2, y2)
@@ -844,10 +877,18 @@ local function drawRoute(map, to, scale, mini, view)
                     local run = s.list[k]
                     local rp = run.pts
                     if run.known then
-                        local list, ready = stretchesOf(leg, run, level)
+                        local list, ready, near = stretchesOf(leg, run, level)
                         if not ready then pending = true end
+                        local np = list and visible(list, to, w, h, pieces, 1) or 0
+                        -- A finer level stands in only while the frame's FINER_POINTS last: else dotted, as with none.
+                        if near == "finer" then
+                            local more = 0
+                            for m = 1, np do more = more + #pieces[m].pts / 2 end
+                            if finer + more > FINER_POINTS then list = nil else finer = finer + more end
+                        end
                         if list then
-                            for m = 1, visible(list, to, w, h, pieces, 1) do ops[#ops + 1] = { stretch = pieces[m], c = c } end
+                            local rough = near == "rough"
+                            for m = 1, np do ops[#ops + 1] = { stretch = pieces[m], c = c, rough = rough } end
                         else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, true) end
                     else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
                 end
@@ -862,13 +903,24 @@ local function drawRoute(map, to, scale, mini, view)
     end
     local period = math.max(14, total / DASHES)
     for _, op in ipairs(ops) do
-        if op.stretch then polyline(map, to, op.stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, op.c)
+        if op.stretch then polyline(map, to, op.stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, op.c, op.rough)
         else dashed(map, op[1], op[2], op[3], op[4], op[5], period, op[6]) end
     end
     if REC and not pending then map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
     else map.kaRouteKey = nil end
     REC, RECN = nil, 0
     MapLayer.preparing = pending
+end
+
+-- The map's job is ended however the drawing ends, an error included (it would otherwise stay in Work's front lane), and
+-- calls are no longer kept from it; the error goes on to the caller's guard.
+local function drawRoute(map, to, scale, mini, view)
+    local ok, err = pcall(drawRouteNow, map, to, scale, mini, view)
+    rest()
+    if not ok then
+        REC, RECN = nil, 0
+        error(err, 0)
+    end
 end
 MapLayer.drawRoute = drawRoute
 

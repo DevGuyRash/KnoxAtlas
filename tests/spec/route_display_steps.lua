@@ -1220,12 +1220,14 @@ test("zoomed far out while a far zoom is made, a frame draws no more lines than 
     -- 0.59), frame by frame until it is ready, counting each frame's lines.
     repeat frame(map, near, 1) until (l.runs and l.runs[1].lod[0] and not MapLayer.preparing)
     local most, frames = 0, 0
+    local blank = 0
     repeat
         frame(map, far, 0.01)
         frames = frames + 1
         local lines = 0
         for _, c in ipairs(map.calls) do if c[1] == 1 then lines = lines + 1 end end
         if MapLayer.preparing and lines > most then most = lines end
+        if MapLayer.preparing and lines == 0 then blank = blank + 1 end
     until not MapLayer.preparing or frames > 5000
     counting(false)
     getTimestampMs = saved
@@ -1234,7 +1236,156 @@ test("zoomed far out while a far zoom is made, a frame draws no more lines than 
     note(string.format("far zoom made after the finest: at most %d lines a frame while waiting (%d frames), %d once ready", most, frames, ready))
     eq(frames > 1, true, "it took frames")
     eq(most <= ready, true, "lines while waiting: " .. most .. " against " .. ready)
+    eq(blank, 0, "the route on the panel every frame meanwhile")
     sameCalls(map.calls, oldDrawing({ leg(pts) }, far, 0.01, false), "and drawn ready as the old layer draws it")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+-- The lines of a frame whose first end is on the panel, and of those how many are of each width.
+local function onPanel(map)
+    local n, widths = 0, {}
+    for _, c in ipairs(map.calls) do
+        if c[1] == 1 and c[2] >= 0 and c[2] <= map.width and c[3] >= 0 and c[3] <= map.height then
+            n = n + 1
+            widths[c[6]] = (widths[c[6]] or 0) + 1
+        end
+    end
+    return n, widths
+end
+
+test("zoomed in across several levels at once, the route stays on the panel every frame, drawn as roughly placed until its zoom is made", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts = road(9000, 0, 0)
+    local l = leg(pts)
+    Route.legs = { l }
+    -- Centred on its middle: the line from its first point to its last is far off the panel at scale 1.
+    local cx, cy = pts[9000 - 1], pts[9000]
+    local far, near = view(0.1, cx, cy, 0), view(1, cx, cy, 0)
+    local map = panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    repeat frame(map, far, 0.1) until (l.runs and l.runs[1].lod[4] and not MapLayer.preparing)
+    -- Scale 0.1 is level 4, scale 1 level 0 (worked out by hand in the test of a zoom left).
+    local frames, blank, road = 0, 0, 0
+    repeat
+        frame(map, near, 1)
+        frames = frames + 1
+        if MapLayer.preparing then
+            local n, widths = onPanel(map)
+            if n == 0 then blank = blank + 1 end
+            road = road + (widths[7] or 0) + (widths[4] or 0)
+        end
+    until not MapLayer.preparing or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    note("zoomed in from level 4 to 0: " .. frames .. " frames until ready, " .. blank .. " with nothing on the panel")
+    eq(frames > 1, true, "it took frames")
+    eq(blank, 0, "something of the route on the panel every frame")
+    eq(road, 0, "a zoom four levels coarser is not drawn as the road (widths 7 and 4)")
+    sameCalls(map.calls, oldDrawing({ leg(pts) }, near, 1, false), "drawn ready as the old layer draws it")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("four and five maps drawing the route each frame (minimaps of a split screen) all come to be ready", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    seed = 99
+    local pts = road(9000, 0, 0)
+    local scales = { 1, 0.45, 0.2, 0.08, 0.03 }
+    for _, k in ipairs({ 4, 5 }) do
+        MapLayer.dropWork("a new test")
+        Route.legs = { leg(pts) }
+        local maps, views = {}, {}
+        for i = 1, k do maps[i], views[i] = panel(400, 300), view(scales[i], pts[4001], pts[4002], 0) end
+        getTimestampMs = instructionClock
+        counting(true, 100)
+        local frames, all = 0, false
+        repeat
+            frames = frames + 1
+            Work.tick(3, 3)
+            all = true
+            for i = 1, k do
+                maps[i].calls = {}
+                MapLayer.drawRoute(maps[i], views[i], scales[i], i > 1, nil)
+                if MapLayer.preparing then all = false end
+            end
+            Work.endFrame()
+        until all or frames > 4000
+        counting(false)
+        getTimestampMs = saved
+        note(k .. " maps at once: all ready after " .. frames .. " frames")
+        eq(all, true, k .. " maps all ready")
+    end
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("an error in the drawing after the map's job has begun still ends the job, so the jobs behind it run", function()
+    local savedKnown, savedPos, saved, savedNow = Game.known, Game.position, getTimestampMs, Work.now
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(90)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts = road(10000, 0, 0)
+    Route.legs = { leg(pts) }
+    local map = panel(800, 600)
+    -- A scale that is not a number fails where the zoom level is worked out, after the job's first slice and before
+    -- anything is drawn. The log's guard rests a job that failed lately (the test of a failed task): not this one.
+    Log.faults["work:mapprep"] = nil
+    local unfinished = false
+    Work.now = function(...)
+        savedNow(...)
+        if Work.busy("mapprep") then unfinished = true end
+    end
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    Work.tick(3, 3)
+    local ok = pcall(MapLayer.drawRoute, map, view(1, pts[1], pts[2], 0), {}, false, nil)
+    Work.now = savedNow
+    Work.endFrame()
+    eq(ok, false, "the error goes on to the caller")
+    eq(unfinished, true, "the map's job was running, its first slice over and the leg not done")
+    eq(Work.busy("mapprep"), false, "the map's job ended")
+    eq(MapLayer.queued() > 0, true, "its work still waits")
+    local steps = 0
+    Work.add("test save", function() steps = steps + 1 return true end)
+    Work.tick(3, 3) Work.endFrame()
+    counting(false)
+    getTimestampMs = saved
+    eq(steps, 1, "a background job ran at the next tick")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a route cleared while no map draws lets the map's work go at once", function()
+    local savedKnown, savedPos, saved, savedPlan = Game.known, Game.position, getTimestampMs, Route.plan
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(90)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts = road(10000, 0, 0)
+    Route.legs = { leg(pts) }
+    local map = panel(800, 600)
+    getTimestampMs = function() return 5000 end
+    -- One frame with a clock that stands still: the job's first slice runs until the frame's budget, which it never
+    -- reaches, so cut short: the work for a leg of 10,000 points is still waiting after a single step of each kind.
+    local savedNow = Work.now
+    Work.now = function(key, step, done, failed) return savedNow(key, function() step() return true end, done, failed) end
+    MapLayer.drawRoute(map, view(1, pts[1], pts[2], 0), 1, false, nil)
+    Work.now = savedNow
+    eq(MapLayer.queued() > 0, true, "work waits")
+    Route.plan = nil
+    Route.calculate("test")
+    eq(MapLayer.queued(), 0, "let go when the route was cleared")
+    Route.plan = savedPlan
+    getTimestampMs = saved
     Game.known, Game.position = savedKnown, savedPos
 end)
 

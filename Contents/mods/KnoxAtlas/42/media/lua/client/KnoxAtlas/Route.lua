@@ -336,7 +336,11 @@ function Route.calculate(reason, scope)
     local run = Route.version
     -- What it was asked, while it is worked out: asked again as it was if it is cancelled.
     Route.runningScope = scope
-    if not Route.exists() then return end
+    -- No route any more: whoever holds work for the old legs (the map's drawing) lets it go.
+    if not Route.exists() then
+        if Route.onCleared then Route.onCleared() end
+        return
+    end
     local began = getTimestampMs and getTimestampMs() or 0
     local x, y = Route.env.position()
     Route.originX, Route.originY = x, y
