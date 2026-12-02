@@ -99,7 +99,8 @@ local function placeChildren(ctx)
             Ask.text("place.rename", t("rename"), place.name, function(name)
                 local ok, failed = Places.change(place, "name", name)
                 -- Said as it is: the place saved but not the collections that hold it, or not saved at all.
-                if not ok then Game.tell((#failed == 1 and failed[1] == "collections") and "collectionsNotSaved" or "saveFailed") end
+                if not ok and #failed == 1 and failed[1] == "collections" then Game.tell("collectionsNotSaved")
+                elseif not ok then Game.tell("saveFailed") end
                 Select.target(Targets.saved(place))
             end)
         end },
