@@ -14,6 +14,13 @@ local function write(name, rows)
     return Store.save(name, rows)
 end
 
+-- The collections file was written whole: it says each place as it is now, so what it said before a rename or move (`was`) is
+-- let go, here and from the places file with its next write (the load lets go of one that no member needs, Places.loadJob).
+local function collectionsWritten()
+    Places.membersChanged = false
+    for _, p in ipairs(Places.list) do p.was = nil end
+end
+
 
 -- How long a name, note or tag may be, and how many tags a place has.
 local LONGEST, TAGS = 200, 12
@@ -226,6 +233,8 @@ function Places.loadJob()
     -- The places by id, then where the walk over the members is, how many it changed and kept, and the lines of the collection
     -- being read: one for each place whose members it brought up and each member it kept as it is, with how many.
     local byId, pi, ci, mi, changed, kept = nil, 1, 1, 1, 0, 0
+    -- The places whose record (`was`) brought a member up, and where the last walk, over the places again, is.
+    local needed, wi = {}, 1
     -- `current`: the lines of the collection being read; `queue`: those of the one read last, being written.
     local groups, current, queue, qi = {}, {}, {}, 1
     local function reconcile()
@@ -249,45 +258,54 @@ function Places.loadJob()
             else
                 local c = Places.collections[ci]
                 if not c then
-                    if changed > 0 then Places.membersChanged = true end
-                    return true
-                end
-                local m = (c.members or {})[mi]
-                if m == nil then
-                    -- The collection read: its lines are written, then the next one is.
-                    queue, qi, current, groups = current, 1, {}, {}
-                    ci, mi, units = ci + 1, 1, units - 1
-                else
-                    -- The places file is written before the collections file, and holds what the collections may still say for a
-                    -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place.
-                    -- Nothing else is evidence: any other member with the id of a place here and another name or position may be
-                    -- another world's place (a collection imported before imports let go of such ids), one deleted before its id
-                    -- was given again (ids.txt lost), or the player's own place renamed or moved under 2.6.1, which never made
-                    -- members follow; which, nothing on disk says. Kept as it is, never rewritten, held back, and said.
-                    local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
-                    if place and not sameAs(m, place.name, place.x, place.y) then
-                        local brought = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
-                        local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
-                        local g = groups[key]
-                        if not g then
-                            g = { collection = c.name, id = m.id, n = 0, kept = not brought }
-                            if brought then
-                                g.before, g.after = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
-                            else
-                                g.member, g.place = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
-                            end
-                            groups[key] = g
-                            current[#current + 1] = g
-                        end
-                        g.n = g.n + 1
-                        if brought then
-                            m.title, m.x, m.y = place.name, place.x, place.y
-                            changed = changed + 1
-                        else
-                            kept = kept + 1
-                        end
+                    -- A record no member needed: the collections already say the place as it is (a later write of them
+                    -- succeeded, or they never held it). Let go, so the next change records what they say now.
+                    local q = Places.list[wi]
+                    if q then
+                        if q.was and not needed[q] then q.was = nil end
+                        wi, units = wi + 1, units - 1
+                    else
+                        if changed > 0 then Places.membersChanged = true end
+                        return true
                     end
-                    mi, units = mi + 1, units - 1
+                else
+                    local m = (c.members or {})[mi]
+                    if m == nil then
+                        -- The collection read: its lines are written, then the next one is.
+                        queue, qi, current, groups = current, 1, {}, {}
+                        ci, mi, units = ci + 1, 1, units - 1
+                    else
+                        -- The places file is written before the collections file, and holds what the collections may still say for a
+                        -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place.
+                        -- Nothing else is evidence: any other member with the id of a place here and another name or position may be
+                        -- another world's place (a collection imported before imports let go of such ids), one deleted before its id
+                        -- was given again (ids.txt lost), or the player's own place renamed or moved under 2.6.1, which never made
+                        -- members follow; which, nothing on disk says. Kept as it is, never rewritten, held back, and said.
+                        local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
+                        if place and not sameAs(m, place.name, place.x, place.y) then
+                            local brought = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
+                            local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
+                            local g = groups[key]
+                            if not g then
+                                g = { collection = c.name, id = m.id, n = 0, kept = not brought }
+                                if brought then
+                                    g.before, g.after = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                                else
+                                    g.member, g.place = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                                end
+                                groups[key] = g
+                                current[#current + 1] = g
+                            end
+                            g.n = g.n + 1
+                            if brought then
+                                m.title, m.x, m.y = place.name, place.x, place.y
+                                changed, needed[place] = changed + 1, true
+                            else
+                                kept = kept + 1
+                            end
+                        end
+                        mi, units = mi + 1, units - 1
+                    end
                 end
             end
         end
@@ -660,7 +678,10 @@ local function keep(list, file, row, what)
         copy[#copy + 1] = row
         Util.sortBy(copy, function(r) return string.lower(r.name) end)
     end
+    -- Members that followed a rename or move go only after the places file that records it (Places.save).
+    if file == "collections" and Places.membersChanged and not write("places", Places.list) then return nil end
     if not write(file, copy) then return nil end
+    if file == "collections" then collectionsWritten() end
     for i = #list, 1, -1 do list[i] = nil end
     for i, r in ipairs(copy) do list[i] = r end
     Log.step(what .. (replaced and " replaced" or " saved"), { name = row.name })
@@ -672,7 +693,9 @@ local function drop(list, file, name, what)
         if r.name == name then
             local copy = {}
             for k, other in ipairs(list) do if k ~= i then copy[#copy + 1] = other end end
+            if file == "collections" and Places.membersChanged and not write("places", Places.list) then return false end
             if not write(file, copy) then return false end
+            if file == "collections" then collectionsWritten() end
             table.remove(list, i)
             Log.step(what .. " deleted", { name = name })
             return true
@@ -716,10 +739,8 @@ function Places.save()
     -- the next edit of a place or route, and meanwhile the next load brings them up to their places (Places.loadJob). Never
     -- over places that could not be written: the places file holds what the collections may still say (`was`), so it goes first.
     if Places.membersChanged then
-        if placesOk and write("collections", Places.collections) then Places.membersChanged = false else failed[#failed + 1] = "collections" end
+        if placesOk and write("collections", Places.collections) then collectionsWritten() else failed[#failed + 1] = "collections" end
     end
-    -- Once the collections agree, what they said before is not needed: let go, and gone from the places file with its next write.
-    if not Places.membersChanged then for _, p in ipairs(Places.list) do p.was = nil end end
     if not write("routes", Places.routes) then failed[#failed + 1] = "routes" end
     return #failed == 0, failed
 end

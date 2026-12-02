@@ -557,6 +557,58 @@ test("members with no id are counted once for each name and position", function(
     worldName = "Test"
 end)
 
+test("the record of what the collections said is let go once they agree, even read back from an older places file", function()
+    -- GPT's repro: a rename written whole, a reload, then a move and a rename whose collections writes are lost.
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local g = Places.add("Garage", 50, 60, 0)
+    Places.saveCollection("C1", { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }, nil, 1)
+    assert(Places.change(g, "name", "Workshop"))
+    Places.load()
+    g = Places.list[1]
+    losing("/collections.", function()
+        eq(Places.change(g, "x", 100), false)
+        eq(Places.change(g, "name", "New Base"), false)
+    end)
+    Places.load()
+    local m = Places.collections[1].members[1]
+    -- By hand: the collections say Workshop at 50,60, what the place was before the move: brought up to New Base at 100,60.
+    eq(m.title, "New Base") eq(m.x, 100) eq(m.y, 60)
+    eq(select(2, Places.exportRowsCounted(false)).savedMembers, 0)
+    worldName = "Test"
+end)
+
+test("a collection saved between a lost collections write and the next change brings the record up to date", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local g = Places.add("Garage", 50, 60, 0)
+    Places.saveCollection("C1", { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }, nil, 1)
+    losing("/collections.", function() eq(Places.change(g, "name", "Workshop"), false) end)
+    -- Another collection saved: every collection is written, C1's member as Workshop.
+    assert(Places.saveCollection("C2", {}, nil, 0))
+    losing("/collections.", function()
+        eq(Places.change(g, "x", 100), false)
+        eq(Places.change(g, "name", "New Base"), false)
+    end)
+    Places.load()
+    local c1
+    for _, c in ipairs(Places.collections) do if c.name == "C1" then c1 = c.members[1] end end
+    eq(c1.title, "New Base") eq(c1.x, 100)
+    worldName = "Test"
+end)
+
+test("a collection saved while the places file could not be written does not write members ahead of it", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local g = Places.add("Garage", 50, 60, 0)
+    Places.saveCollection("C1", { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }, nil, 1)
+    losing("/places.", function()
+        eq(Places.change(g, "name", "Workshop"), false)
+        -- The members of C1 follow the rename, which the places file does not have: the collection is not saved.
+        eq(Places.saveCollection("C2", {}, nil, 0), nil)
+    end)
+    Places.load()
+    eq(Places.list[1].name, "Garage") eq(Places.collections[1].members[1].title, "Garage")
+    worldName = "Test"
+end)
+
 test("a change says which files were not written", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)
