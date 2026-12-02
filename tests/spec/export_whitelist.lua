@@ -464,10 +464,12 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     Log.sink = sink
     local function member() for _, c in ipairs(Places.collections) do if c.name == "Theirs" then return c.members[1] end end end
     local function mine() for _, c in ipairs(Places.collections) do if c.name == "Mine" then return c.members[1] end end end
-    -- By hand (no version ever moved a place, only renamed it): a member at the place's position with another name is a rename
-    -- 2.6.1 did not follow, brought up with the name it had kept as `formerly`: Mine's (Local Garage at 50,60), and Their
-    -- shed at 50,60. Foreign Stash at 900,800 (another name and position) and Workshop at 900,800 (the name, far away) are kept as
-    -- they are and held back.
+    -- By hand (no version ever moved a place, only renamed it): a member at the place's position with another name is taken for a
+    -- rename 2.6.1 did not follow, brought up with the name it had kept as `formerly`: Mine's (Local Garage at 50,60), and Their
+    -- shed at 50,60 too, though it is another world's place: a foreign member on exactly the same tile under another name is linked
+    -- to the local place (nothing of it leaves in a plain export: it goes as the Workshop; its own name stays as `formerly`).
+    -- Foreign Stash at 900,800 (another name and position) and Workshop at 900,800 (the name, far away) are kept as they are and
+    -- held back.
     eq(mine().title, "Workshop") eq(mine().x, 50) eq(mine().formerly, "Local Garage")
     eq(member().id, 1, "2.6.1 kept the foreign id")
     eq(member().title, "Foreign Stash") eq(member().x, 900) eq(member().y, 800)
