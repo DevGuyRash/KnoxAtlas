@@ -124,6 +124,36 @@ test("a street that doubles back beside another counts the stretch it covers onc
     eq(Roads.streets[1].overlap, true) eq(Roads.streets[2].overlap, true)
 end)
 
+-- The instructions of the busiest step of the overlap scan, and the steps, for A (0,0)-(n,0) and B a line of n one-tile
+-- segments 1 tile beside it: n stretches for the one pair, each a tile, as one set the whole n (so they overlap).
+local function busiest(n)
+    local pts = {}
+    for i = 0, n do pts[#pts + 1] = i pts[#pts + 1] = 1 end
+    local raw = { maps = { "Map A", "Map B" }, street("A", 1, { 0, 0, n, 0 }), street("B", 2, pts) }
+    local step = Roads.builder(raw)
+    -- The four phases before the scan: 1 + 2 streets, 1 + (1 + n) segments, 1 + 2, 1 + 2 calls.
+    for _ = 1, 3 + (n + 2) + 3 + 3 do eq(step(), false) end
+    local most, steps, count, done = 0, 0, 0, false
+    debug.sethook(function() count = count + 1 end, "", 1)
+    repeat
+        count = 0
+        done = step()
+        most, steps = math.max(most, count), steps + 1
+    until done
+    debug.sethook()
+    return most, steps
+end
+
+test("the overlap scan's finish for a pair of thousands of stretches is done in steps of bounded cost", function()
+    local small = busiest(100)
+    local large, steps = busiest(4000)
+    eq(Roads.streets[1].overlap, true) eq(Roads.streets[2].overlap, true)
+    -- 4,000 stretches sorted and merged take thousands of units, so many steps, and the busiest step costs about what it
+    -- costs for 100: within half as much again (one call costing in proportion to n would be some forty times it).
+    eq(steps > 4000 / 64, true)
+    eq(large <= small * 1.5, true, "busiest step " .. large .. " instructions at 4,000 against " .. small .. " at 100")
+end)
+
 test("same-map crossings and unknown sources do not claim cross-map overlap", function()
     Roads.build({ maps = { "Map A" }, street("A", 1, { 0, 0, 100, 0 }),
         street("B", 1, { 50, -30, 50, 30 }), street("C", nil, { 0, 0, 100, 0 }) })

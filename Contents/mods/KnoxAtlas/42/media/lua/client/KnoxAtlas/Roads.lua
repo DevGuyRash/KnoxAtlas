@@ -153,60 +153,89 @@ function Roads.builder(raw)
     -- a T or a corner never counts; a merge that shares less than half the shorter street does not.
     -- Each candidate costs one unit, including repeats in adjacent grid cells; dense cells resume
     -- next step instead of comparing every pair in one frame. A street's segments are consecutive
-    -- in segs, so a pair's sum is complete when the scan leaves the lower id's street.
-    local oi, ox, oy, ox0, ox1, oy1, ol, oj, seen, shared = 1, nil, nil, nil, nil, nil, nil, 1, {}, {}
-    local function settle(s)
-        for o, stretches in pairs(shared) do
-            -- The stretches as one set: sorted by start, overlapping ones merged.
-            Util.sortBy(stretches, function(r) return r[1] end)
-            local along, from, to = 0, nil, nil
-            for _, r in ipairs(stretches) do
-                if to and r[1] <= to then
-                    if r[2] > to then to = r[2] end
+    -- in segs, so a pair's stretches are all there when the scan leaves the lower id's street; they
+    -- are then made one set (sorted by start, overlapping ones merged) in steps from the same budget:
+    -- a unit moves one stretch in the sort or merges one.
+    local oi, ox, oy, ox0, ox1, oy1, ol, oj, seen = 1, nil, nil, nil, nil, nil, nil, 1, {}
+    -- The pairs of the street being scanned, in the order first met, and the street being finished.
+    local shared, others, settling = {}, {}, nil
+    local function byStart(r, q) return r[1] < q[1] end
+    -- Does up to `units` of the finish; returns how many it did (at least one).
+    local function settleStep(units)
+        local st, used = settling, 0
+        while used < units do
+            local o = st.others[st.i]
+            if not o then settling = nil return math.max(used, 1) end
+            local list = st.shared[o]
+            if not st.sorted then
+                st.sort = st.sort or Util.sortJob(list, byStart)
+                local finished, n = st.sort(units - used, false)
+                used = used + math.max(n, 1)
+                if finished then st.sorted, st.sort, st.j, st.along, st.from, st.to = true, nil, 1, 0, nil, nil end
+            else
+                local r = list[st.j]
+                if r then
+                    if st.to and r[1] <= st.to then
+                        if r[2] > st.to then st.to = r[2] end
+                    else
+                        if st.to then st.along = st.along + (st.to - st.from) end
+                        st.from, st.to = r[1], r[2]
+                    end
+                    st.j = st.j + 1
                 else
-                    if to then along = along + (to - from) end
-                    from, to = r[1], r[2]
+                    if st.to then st.along = st.along + (st.to - st.from) end
+                    local s = st.s
+                    local reach = (s.width + o.width) / 2 + 2 * SLACK
+                    if st.along >= math.min(s.length, o.length) / 2 and st.along > reach then s.overlap, o.overlap = true, true end
+                    st.i, st.sorted = st.i + 1, false
                 end
+                used = used + 1
             end
-            if to then along = along + (to - from) end
-            local reach = (s.width + o.width) / 2 + 2 * SLACK
-            if along >= math.min(s.length, o.length) / 2 and along > reach then s.overlap, o.overlap = true, true end
         end
-        shared = {}
+        return used
     end
     local function overlaps()
         if mapCount < 2 then return true end
-        for _ = 1, 64 do
-            local a = segs[oi]
-            if not a then return true end
-            if not ox then
-                local pad = (a.street.width + maxWidth) / 2
-                ox0, ox1 = math.floor((math.min(a.ax, a.bx) - pad) / CELL), math.floor((math.max(a.ax, a.bx) + pad) / CELL)
-                ox, oy = ox0, math.floor((math.min(a.ay, a.by) - pad) / CELL)
-                oy1 = math.floor((math.max(a.ay, a.by) + pad) / CELL)
-            end
-            if not ol then ol, oj = segGrid[key(ox, oy)] or {}, 1 end
-            local b = ol[oj]
-            if b then
-                oj = oj + 1
-                local o = b.street
-                if o.id > a.street.id and a.street.map and o.map and a.street.map ~= o.map and not seen[b] then
-                    seen[b] = true
-                    local along, lo, hi = Roads.alongside(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by, (a.street.width + o.width) / 2)
-                    if along > 0 then
-                        -- Where along the lower id's street, from its start.
-                        local at = a.street.cum[a.i]
-                        local list = shared[o]
-                        if not list then list = {} shared[o] = list end
-                        list[#list + 1] = { at + lo, at + hi }
-                    end
-                end
+        local units = 64
+        while units > 0 do
+            if settling then
+                units = units - settleStep(units)
             else
-                ol, ox = nil, ox + 1
-                if ox > ox1 then ox, oy = ox0, oy + 1 end
-                if oy > oy1 then
-                    oi, ox, seen = oi + 1, nil, {}
-                    if not segs[oi] or segs[oi].street ~= a.street then settle(a.street) end
+                units = units - 1
+                local a = segs[oi]
+                if not a then return true end
+                if not ox then
+                    local pad = (a.street.width + maxWidth) / 2
+                    ox0, ox1 = math.floor((math.min(a.ax, a.bx) - pad) / CELL), math.floor((math.max(a.ax, a.bx) + pad) / CELL)
+                    ox, oy = ox0, math.floor((math.min(a.ay, a.by) - pad) / CELL)
+                    oy1 = math.floor((math.max(a.ay, a.by) + pad) / CELL)
+                end
+                if not ol then ol, oj = segGrid[key(ox, oy)] or {}, 1 end
+                local b = ol[oj]
+                if b then
+                    oj = oj + 1
+                    local o = b.street
+                    if o.id > a.street.id and a.street.map and o.map and a.street.map ~= o.map and not seen[b] then
+                        seen[b] = true
+                        local along, lo, hi = Roads.alongside(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by, (a.street.width + o.width) / 2)
+                        if along > 0 then
+                            -- Where along the lower id's street, from its start.
+                            local at = a.street.cum[a.i]
+                            local list = shared[o]
+                            if not list then list = {} shared[o] = list others[#others + 1] = o end
+                            list[#list + 1] = { at + lo, at + hi }
+                        end
+                    end
+                else
+                    ol, ox = nil, ox + 1
+                    if ox > ox1 then ox, oy = ox0, oy + 1 end
+                    if oy > oy1 then
+                        oi, ox, seen = oi + 1, nil, {}
+                        if (not segs[oi] or segs[oi].street ~= a.street) and #others > 0 then
+                            settling = { s = a.street, shared = shared, others = others, i = 1, sorted = false }
+                            shared, others = {}, {}
+                        end
+                    end
                 end
             end
         end
