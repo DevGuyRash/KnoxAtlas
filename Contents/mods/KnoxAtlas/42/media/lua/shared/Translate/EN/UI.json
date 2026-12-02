@@ -372,6 +372,8 @@
   "UI_KnoxAtlas_turnsUturnBan": "Never turn back along the same road at a junction (at a stop it is allowed; a sharp turn onto another road is weighed, not refused)",
   "UI_KnoxAtlas_turnsUnreadableRow": "The turn rules saved with this route cannot be read, so it is not worked out; a choice below replaces them",
   "UI_KnoxAtlas_turnsUnreadable": "This route's turn rules cannot be read, so it is not worked out: choose them again in its Turns menu",
+  "UI_KnoxAtlas_turnsUnreadableTitle": "Not worked out: its turn rules cannot be read",
+  "UI_KnoxAtlas_turnsUnreadableTag": "no guidance",
   "UI_KnoxAtlas_turnsReplaced": "%1: the turn rules that could not be read are replaced",
   "UI_KnoxAtlas_turnConflict": "No way without turning back at a junction",
   "UI_KnoxAtlas_turnConflictHelp": "Every way to this stop turns back along a road at a junction, which this route's turn rules refuse. Nothing gives way by itself: allow it on this route, or let go of a road chosen for the stop.",

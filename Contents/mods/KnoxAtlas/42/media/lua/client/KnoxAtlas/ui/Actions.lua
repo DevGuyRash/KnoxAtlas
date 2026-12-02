@@ -303,7 +303,9 @@ local function roadChildren(ctx)
         if info.whole then
             -- The whole leg is worked out, not a way: nothing is kept to say.
             Actions.entryStreet = nil
-            if info.blocked then Game.tell("approachBlocked") else Game.tell("entryWhole") end
+            if info.blocked then Game.tell("approachBlocked")
+            elseif info.rules then Game.tell("keptNotUnderRules")
+            else Game.tell("entryWhole") end
         end
         return info.whole and "whole leg" or "way to the road"
     end }
@@ -375,6 +377,7 @@ local function stopChildren(ctx)
             Actions.approachWaiting = nil
             if not ok then Actions.approachDone = nil return false, "no leg to work out" end
             if info.blocked then Game.tell("approachBlocked")
+            elseif info.rules then Game.tell("keptNotUnderRules")
             elseif info.whole then Game.tell("approachWhole")
             else
                 local street = info.street and Game.known(stop.x, stop.y) and info.street or t("theRoad")
@@ -704,6 +707,8 @@ local function turnChildren()
     end
     return rows
 end
+-- The Turns menu's rows, for the route panel's row of rules that cannot be read too.
+Actions.turnChildren = turnChildren
 local function savedRoutes()
     local rows = {}
     for _, saved in ipairs(Places.routes) do

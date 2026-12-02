@@ -1053,9 +1053,10 @@ test("a way in worked out again under turn rules never keeps a part planned with
     Route.chooseRoad(Roads.at(50, 0, 5), "use", require("KnoxAtlas/Util").compass(0, 0, 100, 0), nil, Route.plan.stops[1])
     near(Route.legs[1].length, 250)
     driving = true
-    local said = logged(function() eq((Route.recalculateApproach(Route.plan.stops[1])), true) end)
+    -- Said as what happens (Opus's round 3): the whole leg, for the rules, not "approach only".
+    local ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    eq(ok, true) eq(info.whole, true) eq(info.rules, true)
     near(Route.legs[1].length, 550, 1e-6, "worked out whole under the rules")
-    assert(said:find("the part kept was not worked out under the turn rules", 1, true), said)
     Route.calculate("moved")
     near(Route.legs[1].length, 550, 1e-6, "and stays so")
     Route.env.heading = nil
@@ -1079,11 +1080,33 @@ test("a way to a chosen road worked out again under turn rules never keeps parts
     Route.chooseRoad(d, "use", Util.compass(0, 0, 0, 100), nil, Route.plan.stops[1])
     near(Route.legs[1].length, 400)
     driving = true
-    local ok = Route.recalculateRoadApproach(d)
-    eq(ok, true)
+    local ok, info = Route.recalculateRoadApproach(d)
+    eq(ok, true) eq(info.whole, true) eq(info.rules, true)
     near(Route.legs[1].length, 800, 1e-6, "worked out whole under the rules")
     Route.calculate("moved")
     near(Route.legs[1].length, 800)
+end)
+
+-- Opus's round 3 on 531eb9a -------------------------------------------------------------------------------------------------
+test("a scoped recalculation never keeps a leg planned without the turn rules, even when the heading it starts with matches", function()
+    -- Opus's case: the leg to stop 1 was planned on foot and turns back at (100,0) freely (250, the probe above); stop 2
+    -- (beside D at (2,50)) is recalculated alone while driving with the ban and no heading known, so leg 1 starts with none,
+    -- as it did on foot ("none" = "none"). It must not be kept: worked out again under the rules it is 550.
+    Roads.build({ T.street("E", 6, -100, 0, 0, 0), T.street("A", 6, 0, 0, 100, 0), T.street("B", 6, 100, 0, 100, 100), T.street("C", 6, 100, 100, 0, 100), T.street("D", 6, 0, 100, 0, 0) })
+    local driving = false
+    Route.env = { position = function() return -100, 0 end, driving = function() return driving end }
+    Route.turns = { turn = 1, uturn = 37, noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "beside A", x = 50, y = -2 })
+    Route.addStop({ name = "beside D", x = 2, y = 50 }, "last")
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", require("KnoxAtlas/Util").compass(0, 0, 100, 0), nil, Route.plan.stops[1])
+    near(Route.legs[1].length, 250)
+    local onFoot = Route.legs[1]
+    driving = true
+    Route.recalculate(Route.plan.stops[2], false)
+    assert(Route.legs[1] ~= onFoot, "not kept")
+    near(Route.legs[1].length, 550)
 end)
 
 T.finish()

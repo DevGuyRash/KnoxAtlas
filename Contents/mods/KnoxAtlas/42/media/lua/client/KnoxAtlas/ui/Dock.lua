@@ -561,6 +561,14 @@ local function tripView()
         rows[#rows + 1] = { title = t("orderBroken", bad.name, need.name), sub = t("orderBrokenTag"), explain = { t("orderBrokenWhy", bad.name, need.name), t("orderBrokenHelp") }, color = Theme.bad, icon = "map_exclamation",
             run = function() Actions.centerOn(bad.x, bad.y) end }
     end
+    -- A route not worked out because its turn rules cannot be read: no leg, so no guidance; said for as long as it lasts,
+    -- with the Turns menu, any choice in which replaces them.
+    if Route.refused and Route.refused.plan == Route.plan then
+        rows[#rows + 1] = { title = t("turnsUnreadableTitle"), sub = t("turnsUnreadableTag"), color = Theme.bad, icon = "map_exclamation",
+            menu = function(_, sx, sy, list)
+                Menus.open(explained({ t("turnsUnreadable") }, Actions.turnChildren()), { surface = "trip", focus = list }, sx, sy)
+            end }
+    end
     -- A chosen road that the roads never driven keep out of reach: shown with the ways
     -- out, for the player to pick; nothing gives way by itself.
     for _, leg in ipairs(Route.legs) do

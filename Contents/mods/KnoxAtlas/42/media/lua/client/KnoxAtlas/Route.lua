@@ -176,6 +176,16 @@ end
 -- What a leg was asked, leaving out the heading it started with.
 local function baseOf(leg) return leg.baseSig or leg.sig end
 
+-- Whether a leg, or the part of it kept, was worked out under turn rules as they are now: with rules in force, a leg made
+-- without them (on foot, or before they were chosen) has no arriving stretch and may turn back at any junction, and one
+-- that turned back at a junction cannot be kept under a ban (Opus reviews: such a leg turned back and was then kept or
+-- reused as if worked out under the rules). Such a leg is worked out again, whole. A straight line keeps no road.
+local function keepable(old, opts)
+    if not opts.turnActive or old.direct then return true end
+    if not (old.turnAware and old.viaArrivals) then return false end
+    return not (opts.turns.noUturn and old.uturn)
+end
+
 -- The chosen roads a leg kept as it is was made with, in the order it was made with them (its spans are indexes into
 -- them), each as the plan has it now: never the plan's list for the stop now, which may hold a road the leg was made
 -- without (lost then, back since), so that driving one road would tick off another (GPT's review). A road no longer in
@@ -481,7 +491,7 @@ function Route.calculate(reason, scope)
                 end
                 -- Shown meanwhile, but not something to steer by: unless it is the leg kept for this stop with its own inputs as
                 -- they were, which only the heading it arrives with can still change. Cleared when it is kept or replaced.
-                l.waiting = not (keep and l == keep and baseOf(keep) == input.sig) or nil
+                l.waiting = not (keep and l == keep and baseOf(keep) == input.sig and keepable(keep, opts)) or nil
             end
             l.missing = l.missing or input.missing
             Route.legs[n] = l
@@ -519,13 +529,14 @@ function Route.calculate(reason, scope)
             local previous = Route.legs[item.n - 1]
             local incoming = item.n == 1 and start or (previous and previous.arrival) or nil
             local prior = item.keep and item.keep.incoming
-            if item.keep and incomingKey(incoming) == incomingKey(prior) then
+            if item.keep and keepable(item.keep, opts) and incomingKey(incoming) == incomingKey(prior) then
                 retained(item.keep, item.input, item.n)
                 kept = kept + 1
                 i = i + 1
                 return false
             end
-            if item.keep then Log.step("leg arriving heading changed", { stop = item.input.stop.name, before = incomingKey(prior), after = incomingKey(incoming) }) end
+            if item.keep and not keepable(item.keep, opts) then Log.step("kept leg worked out again", { stop = item.input.stop.name, why = Route.WHOLE_FOR_RULES })
+            elseif item.keep then Log.step("leg arriving heading changed", { stop = item.input.stop.name, before = incomingKey(prior), after = incomingKey(incoming) }) end
             arriving(item.input, incoming)
             local reuse = same[item.input.sig]
             if reuse and not scope then
@@ -555,10 +566,10 @@ function Route.calculate(reason, scope)
                 if older then older.prev = nil end
             end
             if item.approach and item.approach.entry then
-                Log.step(out.failed and "way to road kept" or "way to road recalculated", { stop = item.input.stop.name, road = item.approach.street, why = out.failed })
+                Log.step(out.failed and "way to road: whole leg worked out again" or "way to road recalculated", { stop = item.input.stop.name, road = item.approach.street, why = out.failed })
                 if Route.onEntry then Route.onEntry(item.input.stop, out.failed) end
             elseif item.approach then
-                Log.step(out.failed and "approach kept" or "approach recalculated", { stop = item.input.stop.name, why = out.failed })
+                Log.step(out.failed and "approach: whole leg worked out again" or "approach recalculated", { stop = item.input.stop.name, why = out.failed })
                 if Route.onApproach then Route.onApproach(item.input.stop, out.failed) end
             end
             out.leg.missing = item.input.missing
@@ -1148,16 +1159,6 @@ end
 
 -- The leg with its way in from the end of the last chosen road worked out again: a job in
 -- steps like legJob, whose result is { leg }.
--- Whether what a leg keeps of an old one was worked out under turn rules as they are now: with rules in force, a leg made
--- without them (on foot, or before they were chosen) has no arriving stretch at its kept end and may turn back anywhere in
--- the part kept, and one that turned back at a junction cannot be kept under a ban (Opus review: such a kept part turned
--- back and was then reused as if worked out under the rules). Such a leg is worked out whole.
-local function keepable(old, opts)
-    if not opts.turnActive then return true end
-    if not (old.turnAware and old.viaArrivals) then return false end
-    return not (opts.turns.noUturn and old.uturn)
-end
-
 -- Worked out whole, said as such (`out.failed`, Route.onApproach and Route.onEntry).
 Route.WHOLE_FOR_RULES = "the part kept was not worked out under the turn rules"
 local function wholeJob(input, opts, why)
@@ -1369,6 +1370,9 @@ function Route.recalculateApproach(stop)
     if not leg then return false end
     local j, joinLength = joinOf(leg)
     local info = { whole = j == nil }
+    -- A leg not worked out under the turn rules as they are now keeps nothing: the whole leg, said so (`rules`).
+    local current = options()
+    if j and current and not keepable(leg, current) then j, info.whole, info.rules = nil, true, true end
     -- A road kept for this leg that is now never to be driven is not kept: the player's own
     -- rule comes before keeping what was worked out.
     if j then
@@ -2361,6 +2365,7 @@ function Route.recalculateRoadApproach(edge)
         end
     end
     if info.mismatch then result.whole = true end
+    if not result.whole and not keepable(leg, opts) then result.whole, result.rules = true, true end
     before = nil -- worked out: nothing to take back
     Route.dirty = true
     Route.previewing = nil
@@ -2390,6 +2395,8 @@ function Route.start()
     end
     Route.plan.active = true
     changed("start")
+    -- A route not worked out because its turn rules cannot be read is said again as the trip starts: there is no guidance.
+    if Route.refused and Route.refused.plan == Route.plan and Route.onRefuse then Route.onRefuse(Route.refused.why) end
     return true
 end
 

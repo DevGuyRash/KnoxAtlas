@@ -366,4 +366,51 @@ test("allowing turning back on this route from the conflict changes this route o
     eq(Route.turns.noUturn, true, "a new plan still starts without it")
 end)
 
+-- Opus's round 3 on 531eb9a -------------------------------------------------------------------------------------------------
+test("with turn rules that cannot be read, the trip says so as it starts and the panel shows no guidance, with the Turns menu", function()
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    local Dock = require "KnoxAtlas/ui/Dock"
+    local Menus = require "KnoxAtlas/ui/Menus"
+    Roads.build({ T.street("line", 6, 0, 0, 400, 0), T.street("cross", 6, 200, -100, 200, 100) })
+    fresh(0, 0)
+    Route.load({ name = "Saved", stops = { { id = 1, name = "Mid", x = 300, y = 0 }, { id = 2, name = "End", x = 400, y = 0 } },
+        vias = { { key = Roads.keyOf(Roads.at(250, 0, 3)), stop = 1 } }, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 3, turns = { turn = -1 } })
+    eq(#Route.legs, 0)
+    told = {}
+    Route.start()
+    eq(told[#told], "turnsUnreadable", "said again as the trip starts")
+    -- The route's panel: a row of its own, whose menu is the Turns menu.
+    local saved = { Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed }
+    Game.known = function() return true end
+    Game.player, Game.daylight, Game.steadySpeed = function() return nil end, function() return nil, "noDusk" end, function() return nil end
+    local opened
+    Menus.open = function(list) opened = list end
+    local ok, err = pcall(function()
+        local row
+        for _, r in ipairs(Dock.tripView().rows) do if r.title == "turnsUnreadableTitle()" then row = r end end
+        assert(row, "a row says the route is not worked out") eq(row.sub, "turnsUnreadableTag()")
+        row.menu(nil, 0, 0, nil)
+        local some
+        for _, a in ipairs(opened) do if a.id == "turns.some" then some = a end end
+        assert(some, "the Turns menu, to replace the rules")
+    end)
+    Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed = saved[1], saved[2], saved[3], saved[4], saved[5]
+    assert(ok, err)
+end)
+
+test("a stop reached with no leg to follow (rules that cannot be read) is not said to be reached without its chosen road", function()
+    -- Opus's round 3: with no leg there is nothing to tell whether the chosen road was driven; it was recorded as not.
+    Roads.build({ T.street("line", 6, 0, 0, 400, 0), T.street("cross", 6, 200, -100, 200, 100) })
+    fresh(0, 0)
+    Route.load({ name = "Saved", stops = { { id = 1, name = "Mid", x = 300, y = 0 }, { id = 2, name = "End", x = 400, y = 0 } },
+        vias = { { key = Roads.keyOf(Roads.at(250, 0, 3)), stop = 1 } }, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 3, turns = { turn = -1 } })
+    Route.start()
+    -- Driven along the chosen road to Mid with no leg to follow: reached, and not said to be without the road (not known).
+    for x = 0, 300, 5 do Trip.update(x, 0, 0) end
+    local mid = Route.plan.stops[1]
+    eq(mid.done, true) eq(mid.withoutRoad, nil, "nothing was followed to tell")
+end)
+
 T.finish()

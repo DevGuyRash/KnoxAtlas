@@ -148,7 +148,8 @@ function Places.aRoute(row)
     -- says so, and a choice in its Turns menu replaces them (the player's intent kept and flagged, not lost).
     if row.turns ~= nil then
         local turns, active = require("KnoxAtlas/Roads").checkTurns(row.turns)
-        if turns then row.turns = active and turns or nil end
+        if turns then row.turns = active and turns or nil
+        else row.turns = Places.unreadableTurns(row.turns) end
     end
     local next = 1
     for _, stop in ipairs(row.stops) do if stop.id >= next then next = stop.id + 1 end end
@@ -251,6 +252,23 @@ local function road(k)
     return { street = whole(k.street), x = num(k.x), y = num(k.y) }
 end
 
+-- Turn rules that cannot be read, kept so: the six fields of them as read, except that a number that is not finite (which a
+-- file can hold as 1e999 but the writer would write as null, read back as no field: a weaker rule that can be read) becomes
+-- the text "inf", "-inf" or "nan", which is written and read as it is and never read as a cost (GPT's and Opus's reviews).
+local TURN_FIELDS = { "straight", "slight", "turn", "sharp", "uturn", "noUturn" }
+function Places.unreadableTurns(t)
+    local function keep(v)
+        if type(v) == "number" and v ~= v then return "nan" end
+        if v == math.huge then return "inf" end
+        if v == -math.huge then return "-inf" end
+        return Util.copy(v)
+    end
+    if type(t) ~= "table" then return keep(t) end
+    local out = {}
+    for _, k in ipairs(TURN_FIELDS) do out[k] = keep(t[k]) end
+    return out
+end
+
 local STOP_FLAGS = { "locked", "optional", "back" }
 function Places.cleanRoute(r)
     local out = { name = str(r.name), rid = whole(r.rid), from = whole(r.from), trip = whole(r.trip), objective = str(r.objective),
@@ -297,10 +315,7 @@ function Places.cleanRoute(r)
     if r.turns ~= nil then
         local readable = require("KnoxAtlas/Roads").checkTurns(r.turns)
         if readable then out.turns = readable
-        elseif type(r.turns) == "table" then
-            out.turns = {}
-            for _, k in ipairs({ "straight", "slight", "turn", "sharp", "uturn", "noUturn" }) do out.turns[k] = Util.copy(r.turns[k]) end
-        else out.turns = r.turns end
+        else out.turns = Places.unreadableTurns(r.turns) end
     end
     return out
 end
