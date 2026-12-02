@@ -1014,12 +1014,12 @@ local function countingSteps(fn)
     if not ok then error(err, 0) end
 end
 
-test("a long leg through land discovered and undiscovered by turns: a whole frame does not grow with it, nor the work waiting", function()
+test("a long leg through land discovered and undiscovered by turns: a whole frame does not grow with it, nor the work waiting, zoomed in or out", function()
     local savedKnown, savedPos = Game.known, Game.position
     Game.position = function() return 0, 0, 0 end
     Game.known = byTurns
     setAll(false)
-    local near, waiting = {}, {}
+    local near, waiting, overview = {}, {}, {}
     countingSteps(function(box)
         for _, n in ipairs({ 1000, 10000 }) do
             -- Zoomed in on its start: the same on the panel whatever its length. Each frame whole (the jobs' tick, the map
@@ -1052,16 +1052,24 @@ test("a long leg through land discovered and undiscovered by turns: a whole fram
             local saved = getTimestampMs
             getTimestampMs = instructionClock
             counting(true, 100)
-            local most = 0
+            -- And each whole frame while the zoom's levels are made, less the job's steps.
+            local most, worst, frames = 0, 0, 0
             for _ = 1, 60 do
                 map.calls = {}
+                local before, inSteps = count, box.total
                 Work.tick(3, 3) MapLayer.drawRoute(map, far, scale, false, nil) Work.endFrame()
                 if MapLayer.queued() > most then most = MapLayer.queued() end
+                if MapLayer.preparing then
+                    frames = frames + 1
+                    local outside = (count - before) - (box.total - inSteps)
+                    if outside > worst then worst = outside end
+                end
             end
             counting(false)
             getTimestampMs = saved
-            waiting[n] = most
-            note(string.format("by turns, zoomed out, %d points: at most %d tasks waiting at the end of a frame", n, most))
+            waiting[n], overview[n] = most, { worst = worst, frames = frames }
+            note(string.format("by turns, zoomed out, %d points: at most %d tasks waiting at the end of a frame; %d frames waiting, each at most %d instructions outside the job's steps",
+                n, most, frames, worst))
         end
     end)
     eq(near[1000].runs, 366) eq(near[10000].runs, 3651)
@@ -1072,6 +1080,9 @@ test("a long leg through land discovered and undiscovered by turns: a whole fram
     local bound = 10 * RATE + 4 * LIMIT + near[1000].outside * 1.35
     eq(near[10000].whole <= bound, true, "a whole frame: " .. near[10000].whole .. " of at most " .. bound)
     eq(waiting[10000] <= waiting[1000] * 1.35, true, "tasks waiting: " .. waiting[10000] .. " / " .. waiting[1000])
+    -- Zoomed out, the whole leg on the panel: a frame waiting for its levels no dearer at ten times the stretches.
+    eq(overview[1000].frames > 0 and overview[10000].frames > 0, true, "frames waiting zoomed out")
+    eq(overview[10000].worst <= overview[1000].worst * 1.35, true, "a whole frame zoomed out: " .. overview[10000].worst .. " / " .. overview[1000].worst)
     Game.known, Game.position = savedKnown, savedPos
 end)
 
@@ -1736,9 +1747,7 @@ test("a finer zoom stands in for one being made only within 1,000 points a round
         return not waits[a] and not waits[b]
     end
     repeat until round(nearA, nearB, 1)
-    -- Scale 1 is level 0, scale 0.6 level 1 (0.8 / 0.6 = 1.33, halved once): level 0 stands in for it. Each point of a
-    -- piece drawn as the road is two lines at most (edge and colour), so a round draws at most 2,000 of the road's widths
-    -- (7 and 4) on both maps together.
+    -- Scale 1 is level 0, scale 0.6 level 1 (0.8 / 0.6 = 1.33, halved once): level 0 stands in for it.
     -- Each map on its own: the rounds it drew while waiting, and of those how many with the finer zoom standing in (lines of
     -- the road's widths). A piece is at most 25 points (STRETCH + 1), far less than half the round's 1,000, so a map that
     -- has a fair share of them, with pieces of the finer zoom on its panel, draws some every round it waits.
@@ -1769,7 +1778,9 @@ test("a finer zoom stands in for one being made only within 1,000 points a round
     note(string.format("a finer zoom standing in on two maps: %d rounds; at most %d lines of the road a round; %d rounds used it; map A waited %d rounds and used it in %d, map B %d and %d",
         frames, most, used, waited[a], stood[a], waited[b], stood[b]))
     eq(frames > 1, true, "it took rounds")
-    eq(most <= 2000, true, "lines of the road a round: " .. most)
+    -- A piece of p points is 2 (p - 1) lines; at most 1,000 points a round in pieces of at most 25 (STRETCH + 1): 40 pieces
+    -- of 25, 1,920 lines (worked out by hand).
+    eq(most <= 1920, true, "lines of the road a round: " .. most)
     eq(used > 0, true, "the finer zoom stood in")
     eq(blank, 0, "both maps show the route every round")
     -- The first round drawn at the new zoom has no count of the maps from the round before at it, but the round before is
@@ -1812,6 +1823,468 @@ test("holding zoom work back is said when it begins and when it ends, not every 
     eq(#began, 1, "said once as it began")
     eq(#ended, 1, "and once as it ended")
     eq(began[1] < ended[1], true)
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+-- GPT review of 2.6.1 and of what stands in for a stretch worked out again ------------------------------------------------
+local function roadCount(calls)
+    local n = 0
+    for _, c in ipairs(calls) do if c[1] == 1 and (c[6] == 7 or c[6] == 4) then n = n + 1 end end
+    return n
+end
+local function lineCount(calls)
+    local n = 0
+    for _, c in ipairs(calls) do if c[1] == 1 then n = n + 1 end end
+    return n
+end
+local function onePerServe(fn)
+    local savedNow = Work.now
+    Work.now = function(key, step, done, failed) return savedNow(key, function() step() return true end, done, failed) end
+    local ok, err = pcall(fn, savedNow)
+    Work.now = savedNow
+    if not ok then error(err, 0) end
+end
+
+test("rough stand-ins are drawn within 600 dashes a round, the rest dotted: 100 legs across the panel drawn waiting little more than ready", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    -- 100 straight legs east, 2,000 tiles long, 5 tiles apart: each one discovered stretch of 51 places 40 tiles apart.
+    local legs = {}
+    for k = 1, 100 do legs[k] = leg({ -1000, -250 + k * 5, 1000, -250 + k * 5 }) end
+    Route.legs = legs
+    local far, near = view(0.1, 0, 0, 0), view(1, 0, 0, 0)
+    local map = panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    repeat frame(map, far, 0.1) until not MapLayer.preparing
+    -- Scale 0.1 is level 4 (tolerance 8 tiles), scale 1 level 0: 8 tiles are 8 pixels, more than half the road's 7, so
+    -- level 4 stands in rough. Its pieces (51 places in a line: every 24th kept, so places 1, 25, 49 and 51) are one piece a
+    -- leg, about 135 dashes across the panel's 800 pixels: 13,500 for the 100 legs if nothing held them back.
+    frame(map, near, 1)
+    local waiting = MapLayer.preparing
+    local rough, lines = 0, lineCount(map.calls)
+    for _, c in ipairs(map.calls) do
+        if c[1] == 1 and c[6] == 2 and Util.dist(c[2], c[3], c[4], c[5]) <= 3.6 + 1e-6 then rough = rough + 1 end
+    end
+    repeat frame(map, near, 1) until not MapLayer.preparing
+    local ready = lineCount(map.calls)
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("100 legs across the panel, a zoom four levels finer: %d lines waiting (%d short rough dashes), %d ready", lines, rough, ready))
+    eq(waiting, true, "the first frame waited for the zoom")
+    eq(rough <= 600, true, "rough dashes: " .. rough)
+    -- The rest dotted, a piece each: the dots of a frame about DASHES (600) and one more for each of at most 100 pieces.
+    eq(lines <= ready + 600 + 600 + 100, true, "lines waiting: " .. lines .. " against " .. ready .. " ready")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("the finer stand-in's 1,000 points are a frame's whatever maps come and go, and a map that comes in drawn first has a share", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts, x, y, heading = {}, 0, 0, 0
+    for i = 1, 9000 do
+        heading = heading + (rand() - 0.5) * 0.8
+        x, y = x + math.cos(heading) * 1.5, y + math.sin(heading) * 1.5
+        if x * x + y * y > 300 * 300 then heading = heading + math.pi end
+        pts[i * 2 - 1], pts[i * 2] = x, y
+    end
+    Route.legs = { leg(pts) }
+    local a, b, c3 = panel(800, 600), panel(800, 600), panel(800, 600)
+    local farA, farB, farC = view(0.6, 0, 0, 0), view(0.6, 40, 40, 0.5), view(0.6, -40, 20, 1)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    repeat frame(a, view(1, 0, 0, 0), 1) until not MapLayer.preparing
+    local function draw(m, to) m.calls = {} MapLayer.drawRoute(m, to, 0.6, false, nil) return MapLayer.preparing, roadCount(m.calls) end
+    -- Scale 0.6 is level 1; level 0 stands in while it is made (the test above). Map A alone for three frames.
+    for _ = 1, 3 do Work.tick(3, 3) draw(a, farA) Work.endFrame() end
+    -- Map B comes in, drawn before A in the frame.
+    Work.tick(3, 3)
+    local wb, lb = draw(b, farB)
+    local wa, la = draw(a, farA)
+    Work.endFrame()
+    -- Then both, A first, and in the last of them map C comes in, drawn last.
+    local most, starved = la + lb, 0
+    for f = 1, 6 do
+        Work.tick(3, 3)
+        local w1, l1 = draw(a, farA)
+        local w2, l2 = draw(b, farB)
+        local l3 = 0
+        if f == 6 then _, l3 = draw(c3, farC) end
+        Work.endFrame()
+        if l1 + l2 + l3 > most then most = l1 + l2 + l3 end
+        if (w1 and l1 == 0) or (w2 and l2 == 0) then starved = starved + 1 end
+    end
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("maps coming in: the frame B came in drawn first, %d lines of the road on B and %d on A; at most %d lines a frame", lb, la, most))
+    eq(wa and wb, true, "both waiting as B came in")
+    -- B had not drawn the frame before: half of the frame's points (it and A, which had), A what B left.
+    eq(lb > 0, true, "B had a share the frame it came in")
+    eq(la > 0, true, "and A what B left")
+    eq(starved, 0, "each map waiting had some every frame after")
+    -- 1,000 points a frame across the maps: at most 1,920 lines (a piece of p points is 2 (p - 1) lines, p at most 25).
+    eq(most <= 1920, true, "lines of the road a frame: " .. most)
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("after the map's Forget, a route in a still view has its stretches worked out again as they are discovered, on time", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 5
+    local pts = road(1500, 0, 0)
+    local l = leg(pts)
+    Route.legs = { l }
+    local to = view(0.2, pts[1], pts[2], 0)
+    local map = panel(800, 600)
+    local clock = 5000
+    getTimestampMs = function() return clock end
+    local function still() map.calls = {} Work.tick(3, 3) MapLayer.drawRoute(map, to, 0.2, false, "still") Work.endFrame() clock = clock + 50 end
+    repeat still() until l.runsDone and not MapLayer.preparing
+    -- A second more of frames: all of it discovered, nothing is due again.
+    for _ = 1, 20 do still() end
+    -- Forgotten, then only some of it known again; worked out again.
+    MapLayer.forgetKnown()
+    Game.known = knownIn(100)
+    repeat still() until l.runs and l.runsDone == false
+    local at = l.runsAt
+    -- All of it discovered since: due again 4,000 ms and 350 for the first leg after it was worked out (by hand), a frame
+    -- every 50 ms.
+    Game.known = function() return true end
+    repeat still() until l.runsDone or clock > at + 20000
+    getTimestampMs = saved
+    note(string.format("after Forget, discovered again: worked out again %d ms after", l.runsAt - at))
+    eq(l.runsDone, true, "worked out again with all of it discovered")
+    eq(l.runsAt - at <= 4350 + 50, true, "on time: " .. (l.runsAt - at) .. " ms")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a coarser zoom standing in is drawn as the road only while it strays from it by no more than half the road's width", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    getTimestampMs = function() return 5000 end
+    -- A road east a tile a step, every 10th point 0.9 tiles north: level 1 (tolerance 1 tile) leaves the bends out.
+    local pts = {}
+    for i = 1, 3000 do pts[i * 2 - 1], pts[i * 2] = i, (i % 10 == 0) and 0.9 or 0 end
+    local cases = {}
+    onePerServe(function()
+        for _, case in ipairs({
+            -- Level 1 made at scale 0.6 (0.8 / 0.6 = 1.33, halved once), drawn at scale 7 (level 0): 1 tile is 7 pixels,
+            -- more than 3.5: rough.
+            { made = 0.6, drawn = 7, want = "rough" },
+            -- Level 6 made at scale 0.03 (1.5 / 0.03 = 50, halved six times to 0.78), drawn at scale 0.1 (level 4): 32
+            -- tiles are 3.2 pixels, within 3.5: the road, though two levels coarser.
+            { made = 0.03, drawn = 0.1, want = "road" },
+        }) do
+            MapLayer.dropWork("a new test")
+            local l = leg(pts)
+            Route.legs = { l }
+            local map = panel(800, 600)
+            local frames = 0
+            repeat frame(map, view(case.made, 1500, 0, 0), case.made) frames = frames + 1 until not MapLayer.preparing or frames > 5000
+            frame(map, view(case.drawn, 1500, 0, 0), case.drawn)
+            local road, thin = roadCount(map.calls), 0
+            for _, c in ipairs(map.calls) do if c[1] == 1 and c[6] == 2 then thin = thin + 1 end end
+            cases[#cases + 1] = { want = case.want, waiting = MapLayer.preparing, road = road, thin = thin }
+        end
+    end)
+    getTimestampMs = saved
+    note(string.format("a coarser zoom standing in: 7 px a tile, level 1: %d road lines, %d thin; 0.1 px a tile, level 6: %d road lines, %d thin",
+        cases[1].road, cases[1].thin, cases[2].road, cases[2].thin))
+    eq(cases[1].waiting and cases[2].waiting, true, "both drawn while their own level was made")
+    eq(cases[1].road, 0, "not drawn as the road 7 pixels off it") eq(cases[1].thin > 0, true, "drawn rough")
+    eq(cases[2].road > 0, true, "drawn as the road within 3.2 pixels of it")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a leg bending away and back across the panel, its line end to end off it, shows it is being worked out where its box crosses the panel", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(100)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    getTimestampMs = function() return 5000 end
+    -- From (-2,000, -2,000) down to (0, 0) and back up to (2,000, -2,000), 5 tiles a step each way: the line from its first
+    -- point to its last is 700 pixels above the panel (300 + 0.5 x -2,000), its box's lower side (y 0) across the middle.
+    local pts = {}
+    for i = 0, 400 do pts[#pts + 1], pts[#pts + 2] = -2000 + i * 5, -2000 + i * 5 end
+    for i = 1, 400 do pts[#pts + 1], pts[#pts + 2] = i * 5, -i * 5 end
+    local l = leg(pts)
+    Route.legs = { l }
+    local to = view(1, 0, 0, 0)
+    local map = panel(800, 600)
+    local shown, frames = nil, 0
+    onePerServe(function()
+        repeat
+            local boxed = l.kaBoxPts == l.pts
+            frame(map, to, 1)
+            frames = frames + 1
+            if boxed and not l.runs then
+                shown = 0
+                for _, c in ipairs(map.calls) do
+                    if c[1] == 1 and c[6] == 2 and c[10] == 0.6 and c[2] >= 0 and c[2] <= 800 and c[3] >= 0 and c[3] <= 600 then shown = shown + 1 end
+                end
+            end
+        until shown or frames > 1000
+    end)
+    getTimestampMs = saved
+    note("a leg bending away and back, its box known and its stretches not: " .. tostring(shown) .. " dots on the panel")
+    eq(shown ~= nil and shown > 0, true, "dotted where its box crosses the panel")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("zoomed out in the frame a refresh is due, the new zoom's levels are worked on before the refresh is begun", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(60)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 31
+    local pts = road(3000, 0, 0)
+    local l = leg(pts)
+    Route.legs = { l }
+    local near, far = view(1, pts[1], pts[2], 0), view(0.2, pts[1], pts[2], 0)
+    local map = panel(800, 600)
+    local extra = 0
+    getTimestampMs = function() return extra + instructionClock() end
+    counting(true, 100)
+    repeat frame(map, near, 1) until l.runs and not MapLayer.preparing
+    eq(l.runsDone, false, "partly undiscovered")
+    -- Its refresh due and, in the same frame, zoomed out to scale 0.2 (level 3).
+    extra = extra + 20000
+    frame(map, far, 0.2)
+    counting(false)
+    getTimestampMs = saved
+    local t = l.kaRunsTask
+    local begun, waiting = 0, 0
+    for _, r in ipairs(l.runs) do
+        local z = r.lodWant and r.lodWant[3]
+        if r.lod[3] or (z and z.steps and z.steps > 0) then begun = begun + 1 end
+        if z and z.live then waiting = waiting + 1 end
+    end
+    note(string.format("a refresh due as the zoom changed: the refresh %d steps in that frame, %d of the zoom's levels begun or made, %d waiting",
+        t and t.steps or -1, begun, waiting))
+    eq(t ~= nil and t.live, true, "the refresh asked for")
+    eq(waiting > 0, true, "zoom levels still waiting at the end of the frame")
+    eq(begun > 0, true, "the zoom's levels worked on")
+    eq(t.steps, 0, "the refresh not begun while they wait")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("what stood in for a stretch worked out again is let go when its own level is made, though it is off the panel then", function()
+    local savedKnown, savedPos = Game.known, Game.position
+    Game.position = function() return 0, 0, 0 end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local realNow = Work.now
+    local made, kept = nil, nil
+    mergedByRefresh(function(map, l, merged)
+        local t = merged.lodWant and merged.lodWant[1]
+        if not (t and t.live and t.steps > 0 and merged.was) then return nil end
+        -- Its level begun: the view moved east to x 12,000, where the stretch (to x 8,600: 400 + 0.5 (8,600 - 12,000) =
+        -- -1,300 on the panel) is off it, and the job given its whole slice.
+        local oneStep = Work.now
+        Work.now = realNow
+        frame(map, view(0.5, 12000, 0, 0), 0.5)
+        Work.now = oneStep
+        made, kept = merged.lod[1] ~= nil, merged.was ~= nil
+        return true
+    end)
+    eq(made, true, "its level made while it was off the panel")
+    eq(kept, false, "what stood in for it let go")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a whole long leg discovered at once seen whole: what stands in draws at most 1,000 points as the road, marks the old undiscovered stretches, and costs no more at ten times the length", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    setAll(false)
+    local res = {}
+    countingSteps(function(box)
+        for _, n in ipairs({ 1000, 10000 }) do
+            MapLayer.dropWork("a new test")
+            Game.known = byTurns
+            local pts = eastward(n)
+            local l = leg(pts)
+            Route.legs = { l }
+            local scale = 700 / (n * 7.3)
+            local function far(px, py) return 50 + (px - pts[1]) * scale, 300 + py * scale end
+            local map = panel(800, 600)
+            local extra = 0
+            getTimestampMs = function() return extra + instructionClock() end
+            counting(true, 10)
+            local frames = 0
+            -- Ready, and no refresh half done (it would be of the old discovery).
+            repeat frame(map, far, scale) frames = frames + 1
+            until (l.runs and not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)) or frames > 5000
+            -- The middle of each old undiscovered stretch on the panel.
+            local gaps = {}
+            for _, r in ipairs(l.runs) do
+                if not r.known then
+                    local p = r.pts
+                    local ax, ay = far(p[1], p[2])
+                    local bx, by = far(p[#p - 1], p[#p])
+                    gaps[#gaps + 1] = { (ax + bx) / 2, (ay + by) / 2 }
+                end
+            end
+            Game.known = function() return true end
+            extra = extra + 20000
+            local r = nil
+            repeat
+                local before, inSteps = count, box.total
+                frame(map, far, scale)
+                frames = frames + 1
+                local run = l.runs[1]
+                if #l.runs == 1 and run.was and MapLayer.preparing then
+                    local own = false
+                    for lv = 0, 8 do if run.lod[lv] then own = true end end
+                    if not own then
+                        r = { outside = (count - before) - (box.total - inSteps), road = roadCount(map.calls), gaps = #gaps, marked = 0, n = run.was.n }
+                        for _, g in ipairs(gaps) do
+                            for _, c in ipairs(map.calls) do
+                                if c[1] == 1 and c[6] == 2 and c[10] == 0.6 and math.abs((c[2] + c[4]) / 2 - g[1]) <= 2 and math.abs((c[3] + c[5]) / 2 - g[2]) <= 2 then
+                                    r.marked = r.marked + 1
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            until r or frames > 20000
+            counting(false)
+            res[n] = r
+            note(string.format("a whole leg of %d points discovered at once, seen whole: the first frame drawn from %d old stretches: %d instructions outside the job's steps, %d lines of the road, %d of %d old undiscovered stretches marked",
+                n, r.n, r.outside, r.road, r.marked, r.gaps))
+        end
+    end)
+    getTimestampMs = saved
+    -- 1,000 points: 366 old stretches, 183 of them undiscovered (by turns, the first discovered), each 20 tiles: 1.9 pixels
+    -- at scale 700 / 7,300, under the 2 a line needs, yet marked.
+    eq(res[1000].n, 366) eq(res[1000].gaps, 183) eq(res[1000].marked, 183)
+    eq(res[10000].n, 3651)
+    for _, n in ipairs({ 1000, 10000 }) do eq(res[n].road <= 1920, true, n .. " points: lines of the road " .. res[n].road) end
+    eq(res[10000].outside <= res[1000].outside * 1.35, true, "a frame outside the steps: " .. res[10000].outside .. " / " .. res[1000].outside)
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+
+test("a map drawn ready takes no share of the finer stand-in's points: the map waiting has all 1,000", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts, x, y, heading = {}, 0, 0, 0
+    for i = 1, 9000 do
+        heading = heading + (rand() - 0.5) * 0.8
+        x, y = x + math.cos(heading) * 1.5, y + math.sin(heading) * 1.5
+        if x * x + y * y > 300 * 300 then heading = heading + math.pi end
+        pts[i * 2 - 1], pts[i * 2] = x, y
+    end
+    Route.legs = { leg(pts) }
+    local a, b = panel(800, 600), panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    repeat frame(a, view(1, 0, 0, 0), 1) until not MapLayer.preparing
+    -- A at scale 0.6 (level 1 made, level 0 standing in); B at scale 1 (level 0, ready).
+    local fewest, frames, readyB = math.huge, 0, true
+    for f = 1, 8 do
+        a.calls, b.calls = {}, {}
+        Work.tick(3, 3)
+        MapLayer.drawRoute(a, view(0.6, 0, 0, 0), 0.6, false, nil)
+        local waiting = MapLayer.preparing
+        MapLayer.drawRoute(b, view(1, 40, 40, 0.5), 1, false, nil)
+        if MapLayer.preparing then readyB = false end
+        Work.endFrame()
+        if f > 1 and waiting then
+            frames = frames + 1
+            local n = roadCount(a.calls)
+            if n < fewest then fewest = n end
+        end
+    end
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("a map waiting beside one drawn ready: at least %d lines of the road a frame from the finer stand-in", fewest))
+    eq(readyB, true, "B drawn ready")
+    eq(frames > 0, true, "A waited")
+    -- Half the points (500, in pieces of up to 25: 20 of them) would be at most 2 x 480 = 960 lines; all of them more.
+    eq(fewest > 960, true, "A had all the points: " .. fewest .. " lines")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a stretch still standing in that is joined again before it was drawn passes on what stood in for it", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local clock = 5000
+    getTimestampMs = function() return clock end
+    Game.known = gapsOf
+    local mid, east = view(0.5, 7150, 0, 0), view(0.5, 12000, 0, 0)
+    local function sx(px) return 400 + 0.5 * (px - 7150) end
+    -- What the old layer drew with the first discovery (it puts its own legs on the route: first).
+    local want = roadLinesIn(oldDrawing({ leg(eastward(2000)) }, mid, 0.5, false), sx(6898) - 1, sx(7700) + 1)
+    local pts = eastward(2000)
+    local l = leg(pts)
+    Route.legs = { l }
+    local map = panel(800, 600)
+    local function joined(last)
+        for _, r in ipairs(l.runs) do
+            if r.known and r.pts[1] > 6800 and r.pts[1] < 6900 and r.pts[#r.pts - 1] > last then return r end
+        end
+    end
+    local r1, r2, got, waiting
+    local frames = 0
+    local function step(to)
+        frame(map, to, 0.5)
+        frames = frames + 1
+        if frames > 5000 then
+            local t = l.kaRunsTask
+            error(string.format("not done in 5,000 frames (queued %d, refresh %s live %s steps %s, runsAt %s, clock %d, preparing %s)", MapLayer.queued(), tostring(t ~= nil),
+                tostring(t and t.live), tostring(t and t.steps), tostring(l.runsAt), clock, tostring(MapLayer.preparing)), 0)
+        end
+    end
+    onePerServe(function()
+        repeat step(mid) until l.runs and not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)
+        -- Looking east (x 7,400 is 400 + 0.5 (7,400 - 12,000) = -1,900 on the panel): 7,100 to 7,200 discovered, then
+        -- 7,400 to 7,500, each refresh done before the next.
+        local runs = l.runs
+        Game.known = function(px) return (px >= 7100 and px < 7200) or gapsOf(px) end
+        clock = clock + 10000
+        repeat step(east) until l.runs ~= runs
+        r1 = joined(7300)
+        runs = l.runs
+        Game.known = function(px) return (px >= 7100 and px < 7200) or (px >= 7400 and px < 7500) or gapsOf(px) end
+        clock = clock + 10000
+        repeat step(east) until l.runs ~= runs
+        r2 = joined(7600)
+        frame(map, mid, 0.5)
+        waiting, got = MapLayer.preparing, roadLinesIn(map.calls, sx(6898) - 1, sx(7700) + 1)
+    end)
+    getTimestampMs = saved
+    eq(r1 ~= nil and r1.was ~= nil, true, "the first join stood in by its three old stretches")
+    eq(r1.was.n, 3)
+    local own = false
+    for lv = 0, 8 do if r1.lod[lv] then own = true end end
+    eq(own, false, "and had no level of its own (off the panel)")
+    -- By hand: its three (6,900 to 7,100 discovered, to 7,200 not, to 7,400 discovered), then 7,400 to 7,500 not and 7,500
+    -- to 7,700 discovered.
+    eq(r2 ~= nil and r2.was ~= nil and r2.was.n, 5, "the second join's stand-in")
+    eq(waiting, true, "drawn while its own level is made")
+    eq(#got, #want, "lines of the road where the old discovered stretches were")
+    for i = 1, #want do for k = 1, 10 do eq(got[i][k], want[i][k], "line " .. i) end end
     Game.known, Game.position = savedKnown, savedPos
 end)
 
