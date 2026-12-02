@@ -112,15 +112,30 @@ def _num(v, lo=None, hi=None):
     return (lo is None or v >= lo) and (hi is None or v <= hi)
 
 
+def _proof_ok(text):
+    """A proof as Revisit.lua's proofList reads it: JSON text of a list of [scope, whole count] pairs, every entry there (a
+    null is one the Lua decoder would drop), nothing else in a pair. `{}`, an empty object, is the empty list in Lua."""
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    if value == {}:
+        return True
+    return isinstance(value, list) and all(
+        isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and _num(p[1], 0, 1e12) and p[1] == int(p[1])
+        for p in value)
+
+
 def _mechanics_row(r):
-    """Whether r is a whole mechanics row, by the checks Revisit.lua's Mechanics.accept makes: a string id, a string proof or
-    none, a whole count; a legacy row's eight shares in [0, 1] summing above 0; an expanded row's 2 to 32 periods, each
+    """Whether r is a whole mechanics row, by the checks Revisit.lua's Mechanics.accept makes: a string id, a proof and a
+    weighed proof each none or a whole list of counts (_proof_ok), a whole count; a legacy row's eight shares in [0, 1] summing above 0; an expanded row's 2 to 32 periods, each
     positive and larger than the one before, a phase weight in [0, 1] for each of the four phases of each period, never and
     other in [0, 1], all of them summing to 1 within 1e-4."""
     if not isinstance(r, dict) or not isinstance(r.get("id"), str):
         return False
-    if r.get("proof") is not None and not isinstance(r["proof"], str):
-        return False
+    for field in ("proof", "weighed"):
+        if r.get(field) is not None and not (isinstance(r[field], str) and _proof_ok(r[field])):
+            return False
     h = r.get("h")
     if not isinstance(h, dict) or not _num(h.get("n"), 0, 1e12) or h["n"] != int(h["n"]):
         return False
@@ -173,15 +188,20 @@ def check_newer_mechanics(problems):
         found.append("a row the release set aside (unpaired/) and started afresh is excused")
     if not _newer_mechanics(ours, [newer]):
         found.append("a whole row with a larger count is not excused")
-    for what, r in (("stripped of its periods, weights and proof", stripped), ("whose weights sum to 0.9", short),
-                    ("whose periods are out of order", unordered)):
+    bad_proofs = []
+    for text in ("[", "", "[null]", '[["?|mp",1],null]', '[["?|mp"]]', '[["?|mp",1.5]]', "{}x"):
+        r = json.loads(json.dumps(newer))
+        r["proof"] = text
+        bad_proofs.append((f"whose proof is {text!r}", r))
+    for what, r in [("stripped of its periods, weights and proof", stripped), ("whose weights sum to 0.9", short),
+                    ("whose periods are out of order", unordered)] + bad_proofs:
         if _newer_mechanics(ours, [r]):
             found.append(f"a row {what} is excused")
     for f in found:
         problems.append("superseded mechanics check: " + f)
         print("PROBLEM superseded mechanics check: " + f)
     if not found:
-        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order, one set aside and started afresh refused")
+        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order, one set aside and started afresh, seven with a proof that is not a whole list of counts refused")
 
 
 SUPERSEDED_SAME = [
