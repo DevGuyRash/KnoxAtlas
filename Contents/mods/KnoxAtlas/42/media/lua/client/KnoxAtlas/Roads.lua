@@ -795,7 +795,7 @@ local function turnCost(incoming, edge, dir, turns)
     return turns[class]
 end
 
--- Two states per stretch, plus heading-free origin states. Relaxation and traceback
+-- States identify the junction and arriving stretch/direction, or an unknown heading. Relaxation and traceback
 -- each consume one work unit, including at a junction with many incident stretches.
 local function turnSearcher(from, to, opts, turns)
     local function endpoint(place, start)
@@ -810,8 +810,21 @@ local function turnSearcher(from, to, opts, turns)
     from, to = endpoint(from, true), endpoint(to, false)
     local starts, ends = seedsFor(from, opts, "start"), seedsFor(to, opts, "end")
     local out, heap, best, came, closed, states = {}, {}, {}, {}, {}, {}
+    if #starts == 0 or #ends == 0 then return function() return true end, out end
+    local gx, gy, slack = to.x or to.node.x, to.y or to.node.y, 0
+    for _, seed in ipairs(ends) do
+        slack = math.max(slack, Util.dist(seed.node.x, seed.node.y, gx, gy) - seed.cost)
+    end
+    local floor = 1
+    if opts.prefer then for _ in pairs(opts.prefer) do floor = 0.5 break end end
+    local function bound(n) return math.max(0, Util.dist(n.x, n.y, gx, gy) - slack) * floor end
+    local function stopCost(hit, dir)
+        local h = from.incoming
+        if not h or not hit or hit.dir or h.edge ~= hit.edge then return 0 end
+        return h.dir ~= dir and turns.uturn or 0
+    end
     local function state(node, incoming)
-        local key = incoming and (incoming.edge.id * 2 + incoming.dir) or ("n" .. node.id)
+        local key = "n" .. node.id .. (incoming and ("/" .. incoming.edge.id .. "/" .. incoming.dir) or "")
         if not states[key] then states[key] = { id = key, node = node, incoming = incoming } end
         return states[key]
     end
@@ -821,7 +834,9 @@ local function turnSearcher(from, to, opts, turns)
             local distance = seed.node == h.edge.a and h.at or h.edge.length - h.at
             if distance > 0.01 then return { edge = h.edge, dir = seed.node == h.edge.b and 1 or 2 } end
         end
-        return from.incoming
+        local h = from.incoming
+        if h and (h.dir == 1 and h.edge.b or h.edge.a) == seed.node then return h end
+        return nil
     end
     local function departure(seed)
         if seed.hit then
@@ -832,10 +847,11 @@ local function turnSearcher(from, to, opts, turns)
         return to.outgoing
     end
     for _, seed in ipairs(starts) do
+        seed.cost = seed.cost + stopCost(seed.hit, seed.hit and (seed.node == seed.hit.edge.b and 1 or 2))
         local n = state(seed.node, arrival(seed))
         if not best[n.id] or seed.cost < best[n.id] then
             best[n.id], came[n.id] = seed.cost, { seed = seed }
-            heapPush(heap, seed.cost, n)
+            heapPush(heap, seed.cost + bound(seed.node), n)
         end
     end
     local finish, finishState, finishCost, direct
@@ -845,7 +861,7 @@ local function turnSearcher(from, to, opts, turns)
             if a.edge == b.edge and (not a.dir or a.dir == dir) and (not b.dir or b.dir == dir) then
                 local c = edgeCost(a.edge, opts)
                 -- A zero-length connector at a via boundary must still price the join.
-                local extra = 0
+                local extra = stopCost(a, dir)
                 if from.incoming and from.incoming.edge ~= a.edge then extra = turnCost(from.incoming, a.edge, dir, turns) end
                 if c and extra then
                     local cost = (a.d + b.d) * OFFROAD + math.abs(a.at - b.at) * c / math.max(a.edge.length, 0.01) + extra
@@ -901,11 +917,14 @@ local function turnSearcher(from, to, opts, turns)
                     if extra then
                         local c = edgeCost(e, opts)
                         if c then
-                            local o = state(dir == 1 and e.b or e.a, { edge = e, dir = dir })
+                            local node = dir == 1 and e.b or e.a
+                            local key = "n" .. node.id .. "/" .. e.id .. "/" .. dir
+                            local o = states[key]
                             local cost = best[current.id] + c + extra
-                            if not closed[o.id] and (not best[o.id] or cost < best[o.id]) then
+                            if not closed[key] and (not best[key] or cost < best[key]) then
+                                o = o or state(node, { edge = e, dir = dir })
                                 best[o.id], came[o.id] = cost, { edge = e, from = n, prev = current }
-                                heapPush(heap, cost, o)
+                                heapPush(heap, cost + bound(o.node), o)
                             end
                         end
                     end
@@ -913,7 +932,7 @@ local function turnSearcher(from, to, opts, turns)
             else
                 if #heap == 0 then return conclude() end
                 local top = heapPop(heap)
-                if finishCost and top[1] >= finishCost then return conclude() end
+                if (finishCost and top[1] >= finishCost) or (direct and top[1] >= direct.cost) then return conclude() end
                 if not closed[top[2].id] then
                     current, index, goalIndex = top[2], 1, 1
                     closed[current.id] = true
@@ -1201,14 +1220,6 @@ function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals, heading)
             nearFrom = nearFrom or Roads.nearJob(x1, y1)
             if not nearFrom.step() then return false end
             from = { x = x1, y = y1, hits = nearFrom.hits, incoming = turnsActive and opts.incoming or nil }
-            if turnsActive and opts.incoming then
-                for _, hit in ipairs(from.hits) do
-                    if hit.edge == opts.incoming.edge and hit.at > 0.01 and hit.at < hit.edge.length - 0.01 then
-                        from.hits = { { edge = hit.edge, at = hit.at, d = hit.d, x = hit.x, y = hit.y, dir = opts.incoming.dir } }
-                        break
-                    end
-                end
-            end
             -- Only inside a stretch: at a junction (a chosen road's end) the way on may take any
             -- stretch meeting there, as the planner does (Claude's review: forcing one made a detour).
             local inside = heading and from.hits[1] and from.hits[1].at > 1 and from.hits[1].at < from.hits[1].edge.length - 1
@@ -1254,7 +1265,7 @@ function Roads.routeJob(x1, y1, x2, y2, opts, vias, dirs, intervals, heading)
                 end
                 return false
             end
-            if best then build(best) else out.why = "no connected road" end
+            if best then build(best) else out.why = turnsActive and opts.turns.noUturn and "no route under turn rules" or "no connected road" end
             return not assembling
         end
         local target = to

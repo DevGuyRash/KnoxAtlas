@@ -63,7 +63,7 @@ end
 -- possible and prefer (costs). A choice that matches no road is kept and marked lost.
 local function options()
     local plan = Route.plan
-    local turns, turnActive, turnKey = Roads.turnOptions(Route.turns)
+    local turns, turnActive, turnKey = Roads.turnOptions(Route.env.driving() and Route.turns or nil)
     local avoid, soft, prefer, list = {}, {}, {}, {}
     local function bind(k, into, mark)
         local edge = Roads.fromKey(k)
@@ -167,7 +167,7 @@ end
 
 local function direct(input, why)
     return { pts = { input.x, input.y, input.tx, input.ty }, roads = {}, edges = {}, length = Util.dist(input.x, input.y, input.tx, input.ty),
-        startGap = 0, endGap = 0, direct = true, why = why, stop = input.stop, sig = input.sig, input = input }
+        startGap = 0, endGap = 0, direct = true, why = why, stop = input.stop, sig = input.sig, input = input, incoming = input.incoming }
 end
 
 local function rawLegJob(input, opts)
@@ -199,7 +199,7 @@ local function rawLegJob(input, opts)
         else
             found.stop, found.vias, found.sig = input.stop, input.choices, input.sig
             -- What it was made from (its own start and target, road choices): Route.rework asks the router again with it.
-            found.input = input
+            found.input, found.incoming = input, input.incoming
             out.leg = found
         end
         return true
@@ -369,7 +369,7 @@ function Route.calculate(reason, scope)
             end
             if l then
                 same[input.sig] = nil -- going the same way twice takes two legs
-                l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
+                l.stop, l.vias, l.missing, l.waiting = stop, l.vias and input.choices, input.missing, nil
             else
                 todo[#todo + 1] = { n = n, input = input, keep = keep, approach = approach and approach[stop.id], old = approach and old[stop.id],
                     link = scope and scope.link, replaced = scope and scope.link and old[stop.id] or nil }
@@ -380,7 +380,7 @@ function Route.calculate(reason, scope)
                     l = direct(input, "calculating")
                     l.pending = true
                 end
-                l.waiting = true
+                l.waiting = not opts.turnActive or nil
             end
             l.missing = l.missing or input.missing
             Route.legs[n] = l
@@ -396,6 +396,13 @@ function Route.calculate(reason, scope)
     -- finished by a run that something newer took over before its next step).
     local prepare = {}
     for _, l in ipairs(Route.legs) do if not l.waiting and not l.boxes then prepare[#prepare + 1] = l end end
+    local function retained(leg, input, n)
+        leg.stop, leg.vias, leg.missing, leg.waiting = input.stop, leg.vias and input.choices, input.missing, nil
+        Route.legs[n] = leg
+        Route.legSerial = (Route.legSerial or 0) + 1
+        measure()
+        if not leg.boxes then prepare[#prepare + 1] = leg end
+    end
     local i, step, out = 1, nil, nil
     local function advance()
         if run ~= Route.version then return true end -- something newer took over
@@ -409,20 +416,18 @@ function Route.calculate(reason, scope)
             item.headingSet = true
             local previous = Route.legs[item.n - 1]
             local incoming = previous and previous.arrival
-            local prior = item.keep and item.keep.input and item.keep.input.incoming
-            if item.keep and item.keep.input and (incoming == prior or incoming and prior and incoming.edge == prior.edge and incoming.dir == prior.dir) then
-                item.keep.stop, item.keep.waiting = item.input.stop, nil
-                Route.legs[item.n] = item.keep
-                if not item.keep.boxes then prepare[#prepare + 1] = item.keep end
+            local prior = item.keep and item.keep.incoming
+            if item.keep and (incoming == prior or incoming and prior and incoming.edge == prior.edge and incoming.dir == prior.dir) then
+                retained(item.keep, item.input, item.n)
                 kept = kept + 1
                 i = i + 1
                 return false
             end
+            if item.keep then Log.step("leg arriving heading changed", { stop = item.input.stop.name, before = prior and { prior.edge.id, prior.dir }, after = incoming and { incoming.edge.id, incoming.dir } }) end
             arriving(item.input, incoming)
             local reuse = same[item.input.sig]
             if reuse and not scope then
-                reuse.stop, reuse.waiting = item.input.stop, nil
-                Route.legs[item.n] = reuse
+                retained(reuse, item.input, item.n)
                 same[item.input.sig] = nil
                 kept = kept + 1
                 i = i + 1
@@ -430,6 +435,7 @@ function Route.calculate(reason, scope)
             end
         end
         if not step then
+            Route.legs[item.n].waiting = true
             if item.approach and item.old and item.approach.entry then step, out = entryJob(item.input, opts, item.old, item.approach)
             elseif item.approach and item.old then step, out = approachJob(item.input, opts, item.old, item.approach.j, item.approach.length)
             else step, out = legJob(item.input, opts) end
@@ -834,7 +840,7 @@ function Route.preview(change, done, serial)
             local l = {}
             for k, v in pairs(reuse) do l[k] = v end
             -- The copy's own stop and road choices, so ticking a road off marks the plan's.
-            l.stop, l.vias = input.stop, input.choices
+            l.stop, l.vias, l.missing = input.stop, input.choices, input.missing
             p.legs[i], i = l, i + 1
             return false
         end
@@ -1073,7 +1079,7 @@ rawApproachJob = function(input, opts, old, j, joinLength)
         else leg.driven = nil end
         leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
         -- Made from the old leg with a part kept as it was: not from these inputs alone, so none are said.
-        leg.input = nil
+        leg.input, leg.incoming = nil, input.incoming
         out.leg = leg
         return true
     end, out
@@ -1094,7 +1100,9 @@ rawEntryJob = function(input, opts, old, span)
     local ex, ey = old.pts[span.jE * 2 - 1], old.pts[span.jE * 2]
     local intervals = {}
     if span.from then intervals[1] = { span.from, span.to } end
-    local step, result = Roads.routeJob(sx, sy, ex, ey, searchOptions(opts, span.jA and old.viaArrivals and old.viaArrivals[span.k - 1] or input.incoming), { span.via }, { span.dir }, intervals, span.heading)
+    local incoming = input.incoming
+    if span.jA then incoming = old.viaArrivals and old.viaArrivals[span.k - 1] end
+    local step, result = Roads.routeJob(sx, sy, ex, ey, searchOptions(opts, incoming), { span.via }, { span.dir }, intervals, span.heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then
@@ -1174,7 +1182,7 @@ rawEntryJob = function(input, opts, old, span)
         leg.runs, leg.runsAll, leg.runsAt, leg.runsDone, leg.kaBox = nil, nil, nil, nil, nil
         leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
         -- Made from the old leg with a part kept as it was: not from these inputs alone, so none are said.
-        leg.input = nil
+        leg.input, leg.incoming = nil, input.incoming
         out.leg = leg
         return true
     end, out

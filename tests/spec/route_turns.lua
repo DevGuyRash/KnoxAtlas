@@ -43,11 +43,25 @@ end)
 
 -- Exhaust every path without a repeated directed edge. With nonnegative costs an
 -- optimal walk never needs a repeated directed state; junction revisits ARE allowed.
-local function oracle(start, goal, turns, incoming, avoid, required, requiredDir)
+local function oracle(start, goal, turns, incoming, avoid, required, requiredDir, outgoing, perTile)
     local best, used = math.huge, {}
     local function visit(n, previous, cost, passed)
         if cost >= best then return end
-        if n == goal and (not required or passed) then best = cost return end
+        if n == goal and (not required or passed) then
+            if not outgoing then best = cost return end
+            local e, dir = outgoing.edge, outgoing.dir
+            if not (previous and previous.edge == e and previous.dir ~= dir and turns.noUturn) then
+                local extra = 0
+                if previous then
+                    local p = previous.edge
+                    local ax, ay = (p.b.x - p.a.x) * (previous.dir == 1 and 1 or -1), (p.b.y - p.a.y) * (previous.dir == 1 and 1 or -1)
+                    local bx, by = (e.b.x - e.a.x) * (dir == 1 and 1 or -1), (e.b.y - e.a.y) * (dir == 1 and 1 or -1)
+                    local angle = math.acos(math.max(-1, math.min(1, (ax * bx + ay * by) / math.sqrt((ax*ax+ay*ay)*(bx*bx+by*by))))) * 180 / math.pi
+                    extra = turns[angle <= 15 and "straight" or angle <= 45 and "slight" or angle <= 120 and "turn" or angle <= 165 and "sharp" or "uturn"]
+                end
+                best = math.min(best, cost + extra)
+            end
+        end
         for _, e in ipairs(n.edges) do
             local dir, other = e.a == n and 1 or 2, e.a == n and e.b or e.a
             local id = e.id .. "/" .. dir .. tostring(passed)
@@ -63,7 +77,7 @@ local function oracle(start, goal, turns, incoming, avoid, required, requiredDir
                     local class = angle <= 15 and "straight" or angle <= 45 and "slight" or angle <= 120 and "turn" or angle <= 165 and "sharp" or "uturn"
                     extra = turns[class]
                 end
-                if not banned then used[id] = true visit(other, { edge = e, dir = dir }, cost + e.length + extra, passed or (e == required and dir == requiredDir)) used[id] = nil end
+                if not banned then used[id] = true visit(other, { edge = e, dir = dir }, cost + e.length * (perTile or 1) + extra, passed or (e == required and dir == requiredDir)) used[id] = nil end
             end
         end
     end
@@ -99,7 +113,7 @@ test("required reversal at a junction is refused, not silently relaxed", functio
     local e = Roads.edges[1]
     local step, out = Roads.routeJob(0, 0, 0, 0, { turns = { noUturn = true } }, { e }, { 1 })
     while not step() do end
-    eq(out.route, nil) eq(out.why, "no connected road")
+    eq(out.route, nil) eq(out.why, "no route under turn rules")
     local r = Roads.route(0, 0, 0, 0, { turns = { uturn = 37 } }, { e })
     near(assert(r).cost, 237)
 end)
@@ -126,7 +140,8 @@ end)
 test("scoped recalculation recomputes the selected leg even with identical inputs", function()
     for _, turns in ipairs({ {}, { turn = 40, noUturn = true } }) do
         Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0) })
-        Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+        local x = 0
+        Route.env = { position = function() return x, 0 end, driving = function() return true end }
         Route.turns = turns
         Route.goTo({ name = "join", x = 100, y = 0 })
         Route.addStop({ name = "end", x = 200, y = 0 }, "last")
@@ -136,26 +151,35 @@ test("scoped recalculation recomputes the selected leg even with identical input
         assert(Route.legs[1] ~= first, "the selected leg must be searched again")
         near(Route.legs[1].cost, 100)
         eq(Route.legs[2], second, "unchanged incoming heading keeps the downstream leg")
+        local kept = Route.legs[1]
+        x = 200
+        Route.recalculate(Route.plan.stops[2], false)
+        eq(Route.legs[1], kept, "an unselected earlier leg stays as it was despite the moved origin")
+        assert(Route.legs[2] ~= second, "a selected later leg must also be searched again")
+        near(Route.legs[2].cost, 100)
     end
 end)
-test("scoped changed arrival refuses a downstream U-turn just as full recalculation does", function()
-    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0) })
+test("scoped changed arrival allows a stop reversal just as full recalculation does", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0) })
     local x = 0
     Route.env = { position = function() return x, 0 end, driving = function() return true end }
-    Route.turns = { noUturn = true }
+    Route.turns = { noUturn = true, uturn = 37 }
     Route.goTo({ name = "join", x = 100, y = 0 })
     Route.addStop({ name = "end", x = 200, y = 0 }, "last")
+    Route.addStop({ name = "beyond", x = 300, y = 0 }, "last")
     Route.plan.objective = "short" Route.calculate("short")
     near(Route.legs[1].cost, 100) near(Route.legs[2].cost, 100)
-    local second = Route.legs[2]
+    local second, third = Route.legs[2], Route.legs[3]
     x = 200
     Route.recalculate(Route.plan.stops[1], false)
     near(Route.legs[1].cost, 100)
     assert(Route.legs[2] ~= second)
-    -- Arrive westbound at 100: the only exit toward 200 reverses the same stretch.
-    eq(Route.legs[2].direct, true) eq(Route.legs[2].why, "no connected road")
+    -- Stops permit a reversal, including under the junction-only ban.
+    near(Route.legs[2].cost, 137)
+    eq(Route.legs[3], third)
     Route.calculate("full")
-    eq(Route.legs[2].direct, true) eq(Route.legs[2].why, "no connected road")
+    near(Route.legs[2].cost, 137)
+    near(Route.legs[3].cost, 100)
 end)
 test("scoped side arrival charges the downstream turn and stops propagating at unchanged headings", function()
     Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("side", 6, 100, -100, 100, 100) })
@@ -171,11 +195,15 @@ test("scoped side arrival charges the downstream turn and stops propagating at u
     local advance, finish
     Route.env.later = function(step, done) advance, finish = step, done end
     x, y = 100, -100
+    local Log, logs = require("KnoxAtlas/Log"), {}
+    Log.sink = function(line) logs[#logs + 1] = line end
     Route.recalculate(Route.plan.stops[1], false)
-    eq(Route.busy, true) eq(Route.legs[2].waiting, true)
+    eq(Route.busy, true) eq(Route.legs[2].waiting, nil)
     while not advance() do end
     finish()
     eq(Route.busy, false)
+    assert(table.concat(logs, "\n"):find("leg arriving heading changed", 1, true))
+    T.quietLog()
     assert(Route.legs[2] ~= second)
     -- 100 tiles east plus one right-angle turn at 40 cost units.
     near(Route.legs[2].cost, 140) near(Route.legs[2].length, 100)
@@ -266,5 +294,150 @@ end)
 test("invalid turn costs fail at the boundary", function()
     eq(pcall(Roads.turnOptions, false), false)
     for _, n in ipairs({ -1, math.huge, 0 / 0, "4", false }) do eq(pcall(Roads.turnOptions, { turn = n }), false) end
+end)
+test("mid-road stops reverse freely with a U-turn charge, including under noUturn", function()
+    Roads.build({ T.street("line", 6, 0, 0, 300, 0) })
+    local e = Roads.edges[1]
+    for _, ban in ipairs({ false, true }) do
+        local opts = { objective = "short", incoming = { edge = e, dir = 1 }, turns = { turn = 1, uturn = 37, noUturn = ban } }
+        local r = assert(Roads.route(200, 0, 100, 0, opts))
+        near(r.cost, 137) near(r.length, 100)
+        near(assert(Roads.route(100, 0, 200, 0, opts)).cost, 100)
+    end
+    Route.env = { position = function() return 0, 0 end, driving = function() return false end }
+    Route.turns = { uturn = 999, noUturn = true }
+    Route.goTo({ name = "far", x = 2000, y = 0 })
+    eq(Route.legs[1].input.incoming, nil)
+    assert(not Route.legs[1].turnAware)
+end)
+test("a heading that does not arrive at the seed junction is unknown", function()
+    Roads.build({ T.street("line", 6, 0, 0, 300, 0) })
+    local r = assert(Roads.route(0, 0, 300, 0, { objective = "short", incoming = { edge = Roads.edges[1], dir = 1 }, turns = { noUturn = true, turn = 1 } }))
+    near(r.cost, 300)
+end)
+test("empty allowed seed sets finish before exploring the connected network", function()
+    local raw = { T.street("start", 6, 0, 0, 100, 0), T.street("end", 6, 1000, 0, 1100, 0) }
+    for i = 1, 80 do raw[#raw + 1] = T.street("branch" .. i, 6, i*100, 100, (i+1)*100, 100) end
+    Roads.build(raw)
+    for _, x in ipairs({ 25, 1075 }) do
+        local avoid = {}
+        for _, h in ipairs(Roads.near(x, 0)) do avoid[h.edge.id] = true end
+        local step, out = Roads.routeJob(25, 0, 1075, 0, { avoid = avoid, turns = { turn = 1 } })
+        local steps = 0
+        repeat steps = steps + 1 until step()
+        eq(out.route, nil) assert(steps < 25, steps)
+    end
+end)
+test("a direct mid-road incumbent cuts off distant exploration", function()
+    local raw = { T.street("row", 6, 0, 0, 100, 0) }
+    for i = 0, 100 do raw[#raw + 1] = T.street("long" .. i, 6, -i*100, 0, -(i+1)*100, 0) end
+    Roads.build(raw)
+    local step, out = Roads.routeJob(20, 0, 80, 0, { objective = "short", turns = { turn = 1 } })
+    local steps = 0
+    repeat steps = steps + 1 until step()
+    near(assert(out.route).cost, 60)
+    assert(steps < 25, steps)
+end)
+test("straight-line bound leaves branches pointing away from the goal unexplored", function()
+    local raw = { T.street("goal", 6, 0, 0, 1000, 0) }
+    for i = 1, 80 do raw[#raw + 1] = T.street("away" .. i, 6, 0, 0, -500, i * 20) end
+    Roads.build(raw)
+    local step, out = Roads.routeJob(0, 0, 1000, 0, { objective = "short", turns = { turn = 1 } })
+    local steps = 0
+    repeat steps = steps + 1 until step()
+    near(assert(out.route).cost, 1000)
+    assert(steps < 30, steps)
+end)
+test("exhaustive connectors cover mid-road endpoints, nearby roads, same road and quiet costs", function()
+    for i = 1, 80 do
+        Roads.build({ T.street("bottom", 6, 0, 0, 100, 0), T.street("top", 6, 0, 8, 100, 8), T.street("left", 6, 0, 0, 0, 8), T.street("right", 6, 100, 0, 100, 8) })
+        local fx, fy, tx, ty = 10 + random(30), random(7), 60 + random(30), random(7)
+        if i % 3 == 0 then
+            Roads.build(graph(3))
+            local a, b = Roads.edges[1], Roads.edges[#Roads.edges]
+            fx, fy = a.a.x * 0.7 + a.b.x * 0.3, a.a.y * 0.7 + a.b.y * 0.3
+            tx, ty = b.a.x * 0.3 + b.b.x * 0.7, b.a.y * 0.3 + b.b.y * 0.7
+        end
+        local turns = { straight = random(4), slight = 7, turn = 13, sharp = 19, uturn = 31, noUturn = i % 2 == 0 }
+        local quiet, want = i % 2 == 0, math.huge
+        -- Constant risk 1/4 means each driven tile costs 1 + 6/4 = 2.5.
+        local per = quiet and 2.5 or 1
+        for _, a in ipairs(Roads.near(fx, fy)) do for _, b in ipairs(Roads.near(tx, ty)) do
+            if a.edge == b.edge then want = math.min(want, 3*(a.d+b.d) + math.abs(a.at-b.at)*per) end
+            for dir = 1, 2 do for exit = 1, 2 do
+                local n = dir == 1 and a.edge.b or a.edge.a
+                local g = exit == 1 and b.edge.a or b.edge.b
+                local first = (dir == 1 and a.edge.length-a.at or a.at)*per
+                local last = (exit == 1 and b.at or b.edge.length-b.at)*per
+                local c = oracle(n, g, turns, { edge = a.edge, dir = dir }, nil, nil, nil, { edge = b.edge, dir = exit }, per)
+                want = math.min(want, first + last + 3*(a.d+b.d) + c)
+            end end
+        end end
+        local r = assert(Roads.route(fx, fy, tx, ty, { objective = quiet and "quiet" or "short", risk = function() return 0.25 end, turns = turns }))
+        near(r.cost, want, 1e-6)
+    end
+end)
+test("retained and reused legs refresh plan references, totals and preparation", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0), T.street("cross", 6, 100, -100, 100, 100) })
+    Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+    Route.turns = { turn = 1 }
+    Route.goTo({ name = "first", x = 100, y = 0 })
+    Route.addStop({ name = "last", x = 200, y = 0 }, "last")
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", "E")
+    Route.plan.objective = "short" Route.calculate("setup")
+    local copy = require("KnoxAtlas/Util").copy
+    for _, scoped in ipairs({ false, true }) do
+        local old = Route.legs[1]
+        old.boxes, old.missing = nil, true
+        Route.plan = copy(Route.plan)
+        local serial = Route.legSerial
+        if scoped then Route.recalculate(Route.plan.stops[2], false) else Route.calculate("copied plan") end
+        eq(Route.legs[1], old)
+        eq(old.stop, Route.plan.stops[1])
+        eq(old.vias[1], Route.plan.vias[1])
+        eq(old.missing, false)
+        assert(old.boxes) assert(Route.legSerial > serial)
+        near(Route.length, 200)
+    end
+end)
+test("an approach-only leg keeps its incoming heading without whole-leg inputs", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("cross", 6, 100, -100, 100, 100) })
+    Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+    Route.turns = { turn = 1 }
+    Route.goTo({ name = "first", x = 200, y = 0 })
+    Route.addStop({ name = "last", x = 300, y = 0 }, "last")
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", "E")
+    eq(Route.recalculateApproach(Route.plan.stops[1]), true)
+    local leg = Route.legs[1]
+    eq(leg.input, nil)
+    Route.recalculate(Route.plan.stops[2], false)
+    eq(Route.legs[1], leg)
+end)
+test("a road entry with an unknown kept-boundary heading never borrows the leg start", function()
+    local raw = { T.street("row", 6, 0, 0, 500, 0) }
+    for x = 100, 400, 100 do raw[#raw+1] = T.street("cross" .. x, 6, x, -100, x, 100) end
+    Roads.build(raw)
+    Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+    Route.turns = { turn = 1 }
+    Route.goTo({ name = "first", x = 100, y = 0 })
+    Route.addStop({ name = "last", x = 500, y = 0 }, "last")
+    local a, b = Roads.at(150, 0, 5), Roads.at(350, 0, 5)
+    Route.chooseRoad(a, "use", "E") Route.chooseRoad(b, "use", "E")
+    local leg = Route.legs[2]
+    assert(leg.incoming)
+    leg.viaArrivals = nil
+    local original, captured, incoming = Roads.routeJob, false, false
+    Roads.routeJob = function(x, y, tx, ty, opts, ...)
+        captured, incoming = true, opts.incoming
+        return original(x, y, tx, ty, opts, ...)
+    end
+    local ok, info = Route.recalculateRoadApproach(b)
+    Roads.routeJob = original
+    eq(ok, true) eq(info.whole, false)
+    eq(captured, true) eq(incoming, nil)
+    eq(Route.legs[2].input, nil)
+    local kept = Route.legs[2]
+    Route.recalculate(Route.plan.stops[1], false)
+    eq(Route.legs[2], kept)
 end)
 T.finish()
