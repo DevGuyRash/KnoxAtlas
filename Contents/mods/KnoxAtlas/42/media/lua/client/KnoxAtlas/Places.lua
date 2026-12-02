@@ -307,12 +307,29 @@ end
 -- which are what this player saw.
 local PLAIN_KINDS = { item = true, place = true, street = true, saved = true, route = true, building = true, room = true, fixture = true, listed = true }
 
--- How many collection members only a full export carries (remembered containers and vehicles, and kinds a plain export
--- does not know), for the export's question.
+-- How many remembered containers and vehicles only a full export carries, for the export's question, each counted once
+-- however many collections hold it (the Opus review: the phrase names containers and vehicles, so only they are counted;
+-- members of kinds a plain export does not know are left out of a plain export too, and counted in its log).
 function Places.observedMembers()
+    local seen, n = {}, 0
+    for _, c in ipairs(Places.collections) do
+        for _, m in ipairs(c.members or {}) do
+            if type(m) == "table" and (m.kind == "container" or m.kind == "vehicle") then
+                local key = tostring(m.key or (m.kind .. ":" .. tostring(m.id)))
+                if not seen[key] then seen[key], n = true, n + 1 end
+            end
+        end
+    end
+    return n
+end
+
+-- How many collection members of kinds a plain export does not know (a later version's, another file's), for the log.
+function Places.unknownMembers()
     local n = 0
     for _, c in ipairs(Places.collections) do
-        for _, m in ipairs(c.members or {}) do if type(m) == "table" and not PLAIN_KINDS[m.kind] then n = n + 1 end end
+        for _, m in ipairs(c.members or {}) do
+            if type(m) == "table" and not PLAIN_KINDS[m.kind] and m.kind ~= "container" and m.kind ~= "vehicle" then n = n + 1 end
+        end
     end
     return n
 end
