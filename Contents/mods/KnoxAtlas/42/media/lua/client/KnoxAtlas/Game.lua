@@ -1678,7 +1678,12 @@ function Game.exportPlaces()
     local function write(full)
         local rows = Places.exportRows(full)
         local ok = Store.writeFile(name, rows)
-        Log.info("store", { what = "exported", ok = ok, rows = #rows, full = full, heldBack = not full and { hiddenPlaces = all - places, rememberedMembers = Places.observedMembers() } or nil })
+        local heldBack = nil
+        if not full then
+            local shown, every = count(rows), count(Places.exportRows(true))
+            heldBack = { hiddenPlaces = every - shown, rememberedMembers = Places.observedMembers() }
+        end
+        Log.info("store", { what = "exported", ok = ok, rows = #rows, full = full, heldBack = heldBack })
         if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end
         return ok
     end
