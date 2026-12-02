@@ -393,8 +393,9 @@ end
 function Rows:activate(i)
     local row = self.rows[i]
     if row and row.run then Log.guard("rows:run", row.run, row)
-    -- A row that only explains itself: a click, Enter and the A button open the explanation.
-    elseif row and row.explain and not row.menu then self:openMenu(i) end
+    -- A row that only explains itself, or whose menu is what it is for (`openOnActivate`): a click, Enter and the A button
+    -- open it.
+    elseif row and (row.openOnActivate or (row.explain and not row.menu)) then self:openMenu(i) end
 end
 
 function Rows:openMenu(i)

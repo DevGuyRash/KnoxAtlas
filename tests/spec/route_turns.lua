@@ -1109,4 +1109,23 @@ test("a scoped recalculation never keeps a leg planned without the turn rules, e
     near(Route.legs[1].length, 550)
 end)
 
+test("way in again reads the plan's rules once for its own check: a lost road is logged once there, once by the calculation", function()
+    -- Opus's final check: options() ran twice in Route.recalculateApproach, each time logging a lost road choice (and reading
+    -- the sightings). One read for the check and one by the calculation it starts: 2 lines, where there were 3.
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("side", 6, 200, -100, 200, 100), T.street("gone", 6, 0, 50, 300, 50), T.street("link", 6, 300, 0, 300, 50) })
+    Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+    Route.turns = {}
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "end", x = 300, y = 0 })
+    Route.chooseRoad(Roads.at(100, 50, 5), "avoid")
+    Route.chooseRoad(Roads.at(250, 0, 5), "use", nil, nil, Route.plan.stops[1])
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("side", 6, 200, -100, 200, 100) })
+    Route.calculate("the avoided road is gone")
+    local said = logged(function() eq((Route.recalculateApproach(Route.plan.stops[1])), true) end)
+    local n = 0
+    for _ in said:gmatch("road choice missing") do n = n + 1 end
+    eq(n, 2)
+end)
+
 T.finish()

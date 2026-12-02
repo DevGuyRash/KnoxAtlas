@@ -707,8 +707,9 @@ local function turnChildren()
     end
     return rows
 end
--- The Turns menu's rows, for the route panel's row of rules that cannot be read too.
+-- The Turns menu's rows, for the route panel's row of rules that cannot be read too (Navigate.unreadableRow).
 Actions.turnChildren = turnChildren
+Navigate.turnMenu = turnChildren
 local function savedRoutes()
     local rows = {}
     for _, saved in ipairs(Places.routes) do

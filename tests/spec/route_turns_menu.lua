@@ -413,4 +413,46 @@ test("a stop reached with no leg to follow (rules that cannot be read) is not sa
     eq(mid.done, true) eq(mid.withoutRoad, nil, "nothing was followed to tell")
 end)
 
+-- Opus's final checks on 8dff5e5 -------------------------------------------------------------------------------------------
+test("Navigate says a route with unreadable turn rules is not worked out, and its row opens the Turns menu, where a choice replaces them", function()
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    local Navigate = require "KnoxAtlas/ui/Navigate"
+    local Rows = require "KnoxAtlas/ui/Rows"
+    local Menus = require "KnoxAtlas/ui/Menus"
+    town() fresh(0, 0)
+    Route.load({ name = "Saved", stops = { { id = 1, name = "Corner", x = 200, y = 100 } }, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 2, turns = { turn = -1 } })
+    Route.start()
+    Trip.update(0, 0, 0)
+    local saved = { Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position }
+    Game.known, Game.position = function() return true end, function() return 0, 0, 0 end
+    Game.player, Game.daylight, Game.steadySpeed = function() return nil end, function() return nil, "noDusk" end, function() return nil end
+    local opened
+    Menus.open = function(list) opened = list end
+    local ok, err = pcall(function()
+        local view = Navigate.view(nil, nil)
+        eq(view.title, "turnsUnreadableTitle()", "not \"no guidance yet\"")
+        local row
+        for _, r in ipairs(view.rows) do if r.title == "turnsUnreadableTitle()" then row = r end end
+        assert(row, "the row is in Navigate too")
+        -- A click, Enter or the A button (Rows:activate) opens its menu, as a warning row's does.
+        local list = { rows = { row }, getAbsoluteX = function() return 0 end, getAbsoluteY = function() return 0 end, scroll = 0 }
+        row.top, row.height = 0, 20
+        Rows.activate(setmetatable(list, { __index = Rows }), 1)
+        assert(opened, "opened by activating the row")
+        for _, a in ipairs(opened) do assert(a.label ~= "turnsUnreadable()", "the menu does not send the player where they are") end
+        -- Picking a rule from it replaces the rules: worked out at once (the loop, 320, with a turn at 30), said, and the row goes.
+        local some
+        for _, a in ipairs(opened) do if a.id == "turns.some" then some = a end end
+        eq(assert(some).run({}), true)
+        eq(told[#told], "turnsReplaced") eq(Route.plan.turns.turn, 30)
+        eq(names(Route.legs[1]), "loop")
+        Trip.update(0, 0, 0)
+        for _, r in ipairs(Navigate.view(nil, nil).rows) do assert(r.title ~= "turnsUnreadableTitle()", "no longer said") end
+    end)
+    Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed, Game.position = saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
+    assert(ok, err)
+end)
+
 T.finish()

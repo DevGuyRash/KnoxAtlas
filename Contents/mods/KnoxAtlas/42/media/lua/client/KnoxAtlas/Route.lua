@@ -391,8 +391,10 @@ entryJob = function(...) return weighed(rawEntryJob(...)) end
 -- for are kept; the others keep showing what they had until the new one is ready.
 -- `scope.only`, a set of stop ids, works out just those legs again and keeps every other
 -- leg exactly as it was, even one that would now come out differently: the player asked
--- for no more, except when active turn rules require a new incoming heading. Without
--- a scope, a leg is kept only when nothing it depends on changed.
+-- for no more, except under active turn rules, where a leg is searched again when the heading
+-- it starts with changed, and also when it was not worked out under the rules as they are now
+-- (made without them, or turning back at a junction under a ban: `keepable`), every such leg of
+-- the plan, selected or not. Without a scope, a leg is kept only when nothing it depends on changed.
 function Route.calculate(reason, scope)
     -- `scope.approach`, { [stop id] = { j, length } }, works out only the way in to those
     -- stops (Route.recalculateApproach): from point j of their leg, which is `length` along it.
@@ -1370,17 +1372,17 @@ function Route.recalculateApproach(stop)
     if not leg then return false end
     local j, joinLength = joinOf(leg)
     local info = { whole = j == nil }
+    -- The rules as they are, read once (a lost road is logged once, the sightings read once).
+    local opts, bad = options()
+    if not opts then
+        Log.step("approach not recalculated", { stop = stop.name, why = bad })
+        return false
+    end
     -- A leg not worked out under the turn rules as they are now keeps nothing: the whole leg, said so (`rules`).
-    local current = options()
-    if j and current and not keepable(leg, current) then j, info.whole, info.rules = nil, true, true end
+    if j and not keepable(leg, opts) then j, info.whole, info.rules = nil, true, true end
     -- A road kept for this leg that is now never to be driven is not kept: the player's own
     -- rule comes before keeping what was worked out.
     if j then
-        local opts, bad = options()
-        if not opts then
-            Log.step("approach not recalculated", { stop = stop.name, why = bad })
-            return false
-        end
         for id, first in pairs(leg.firstDriven or {}) do
             if first <= joinLength + 0.01 and not Roads.allowed(Roads.edges[id], opts) then j, info.whole, info.blocked = nil, true, true break end
         end
