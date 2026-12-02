@@ -85,8 +85,11 @@ end
 
 -- Stable bottom-up merge sort, with one scratch array. A unit moves one element;
 -- the final copy back is stepped too. Equal keys always take the left input first.
+-- The comparison of plain values, passed by name: callers never leave `less` out, since the game's Lua can hand a parameter
+-- not passed a stale value (docs/developing.md).
+function Util.less(a, b) return a < b end
 function Util.sortJob(list, less)
-    less = less or function(a, b) return a < b end
+    if type(less) ~= "function" then less = Util.less end
     local n, src, dst = #list, list, {}
     local width, lo, a, b, mid, hi, to = 1, 1
     local copyAt, finished = nil, #list < 2
@@ -116,7 +119,7 @@ function Util.sortJob(list, less)
                 to, done = to + 1, done + 1
                 if to >= hi then lo, a = hi, nil end
             end
-            if done > 0 and over and over() then break end
+            if done > 0 and type(over) == "function" and over() then break end
         end
         return finished, done
     end
@@ -124,7 +127,7 @@ end
 
 function Util.sort(list, less)
     local step = Util.sortJob(list, less)
-    while not step(math.huge) do end
+    while not step(math.huge, false) do end
     return list
 end
 
@@ -337,7 +340,7 @@ function Util.packCounts(map)
         out[#out + 1] = name .. "=" .. tostring(n)
     end
     if #out == 0 then return "" end
-    Util.sort(out)
+    Util.sort(out, Util.less)
     return "|" .. table.concat(out, "|") .. "|"
 end
 

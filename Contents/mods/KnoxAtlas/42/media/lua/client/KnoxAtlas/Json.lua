@@ -30,8 +30,8 @@ local function sortKeys(keys, stepped)
             return Util.sort(keys, keyLess)
         end
     end
-    if stepped then return Util.sortJob(keys) end
-    return Util.sort(keys)
+    if stepped then return Util.sortJob(keys, Util.less) end
+    return Util.sort(keys, Util.less)
 end
 
 local encode
@@ -61,7 +61,7 @@ encode = function(v, out)
         out[#out + 1] = "{"
         local keys = {}
         for k in pairs(v) do keys[#keys + 1] = k end
-        sortKeys(keys)
+        sortKeys(keys, false)
         local first = true
         for i = 1, #keys do
             local k = keys[i]

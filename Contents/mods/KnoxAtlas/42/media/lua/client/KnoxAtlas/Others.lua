@@ -305,7 +305,7 @@ function Others.rows()
         local places = Others[kind[2]].places
         local keys = {}
         for k in pairs(places) do keys[#keys + 1] = k end
-        Util.sort(keys)
+        Util.sort(keys, Util.less)
         for _, k in ipairs(keys) do rows[#rows + 1] = rowOf(kind[1], k, places[k]) end
     end
     if #Others.gaps > 0 then rows[#rows + 1] = { t = "gaps", s = copy(Others.gaps) } end
