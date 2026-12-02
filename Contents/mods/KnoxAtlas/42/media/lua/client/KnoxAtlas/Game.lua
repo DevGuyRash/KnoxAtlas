@@ -1728,13 +1728,9 @@ function Game.exportPlaces()
         return places, routes, collections
     end
     local function write(full)
-        local rows = Places.exportRows(full)
+        -- A plain export counts what it leaves out as it goes (Places.exportRowsCounted).
+        local rows, heldBack = Places.exportRowsCounted(full)
         local ok = Store.writeFile(name, rows)
-        local heldBack = nil
-        if not full then
-            local shown, every = count(rows), count(Places.exportRows(true))
-            heldBack = { hiddenPlaces = every - shown, rememberedMembers = Places.observedMembers(), unknownKinds = Places.unknownMembers() }
-        end
         Log.info("store", { what = "exported", ok = ok, rows = #rows, full = full, heldBack = heldBack })
         if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end
         return ok

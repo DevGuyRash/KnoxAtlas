@@ -357,53 +357,81 @@ function Places.observedMembers()
     return n
 end
 
--- How many collection members of kinds a plain export does not know (a later version's, another file's), for the log.
-function Places.unknownMembers()
-    local n = 0
-    for _, c in ipairs(Places.collections) do
-        for _, m in ipairs(c.members or {}) do
-            if type(m) == "table" and not PLAIN_KINDS[m.kind] and m.kind ~= "container" and m.kind ~= "vehicle" then n = n + 1 end
-        end
-    end
-    return n
-end
+-- Something the player wrote there: a string or a list that is not empty.
+local function written(v) return (type(v) == "string" and v ~= "") or (type(v) == "table" and #v > 0) end
 
-function Places.exportRows(full)
+-- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
+-- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, or no longer saved), rememberedMembers (containers and vehicles,
+-- each once however many collections hold it, as Places.observedMembers), unknownKinds (members of a kind a
+-- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
+-- places that go, and the hidden folders), searches (collections that came from one) }.
+function Places.exportRowsCounted(full)
     local rows = { { t = "knoxatlas", format = 1 } }
     local kept = {}
+    local left = not full and { hiddenPlaces = 0, savedMembers = 0, rememberedMembers = 0, unknownKinds = 0, notes = 0, tags = 0, folders = 0, searches = 0 } or nil
+    local folders, remembered = {}, {}
     for _, p in ipairs(Places.list) do
         if full or Places.shown(p) then
             local r = copy(p)
-            if not full then r.note, r.tags, r.folder, r.hidden = nil, nil, nil, nil end
+            if not full then
+                if written(r.note) then left.notes = left.notes + 1 end
+                if written(r.tags) then left.tags = left.tags + 1 end
+                if written(r.folder) then folders[r.folder] = true end
+                r.note, r.tags, r.folder, r.hidden = nil, nil, nil, nil
+            end
             r.t = "place"
             rows[#rows + 1] = r
             kept[p.id] = true
+        else
+            left.hiddenPlaces = left.hiddenPlaces + 1
         end
     end
     for _, r0 in ipairs(Places.routes) do
         local r = Places.cleanRoute(r0)
-        if not full then r.tags, r.rid, r.trip, r.from = nil, nil, nil, nil end
+        if not full then
+            if written(r.tags) then left.tags = left.tags + 1 end
+            r.tags, r.rid, r.trip, r.from = nil, nil, nil, nil
+        end
         r.t = "route"
         rows[#rows + 1] = r
     end
     for _, c in ipairs(Places.collections) do
         local r = Places.cleanCollection(c)
         if not full then
+            if written(r.query) then left.searches = left.searches + 1 end
             r.query = nil
             -- Observations and hidden places are not given away by a collection either: only the kinds of member that are
             -- names and positions anyone could look up go (an allow list, so a kind from another file or a later version does
             -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or kept[m.id]) then members[#members + 1] = m end
+                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or kept[m.id]) then
+                    members[#members + 1] = m
+                elseif m.kind == "saved" then
+                    left.savedMembers = left.savedMembers + 1
+                elseif m.kind == "container" or m.kind == "vehicle" then
+                    local key = tostring(m.key or (m.kind .. ":" .. tostring(m.id)))
+                    if not remembered[key] then remembered[key], left.rememberedMembers = true, left.rememberedMembers + 1 end
+                else
+                    left.unknownKinds = left.unknownKinds + 1
+                end
             end
             r.members, r.total = members, #members
         end
         r.t = "collection"
         rows[#rows + 1] = r
     end
-    if full then for folder in pairs(Places.hiddenFolders) do rows[#rows + 1] = { t = "folder", folder = folder, hidden = true } end end
-    return rows
+    if full then
+        for folder in pairs(Places.hiddenFolders) do rows[#rows + 1] = { t = "folder", folder = folder, hidden = true } end
+    else
+        for folder in pairs(Places.hiddenFolders) do folders[folder] = true end
+        left.folders = Util.count(folders)
+    end
+    return rows, left
+end
+
+function Places.exportRows(full)
+    return (Places.exportRowsCounted(full))
 end
 
 local function samePlace(a, b) return a.name == b.name and math.abs(a.x - b.x) <= 1 and math.abs(a.y - b.y) <= 1 and (a.z or 0) == (b.z or 0) end

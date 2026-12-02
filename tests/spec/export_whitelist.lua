@@ -320,7 +320,10 @@ test("a plain export keeps only kinds of member it knows to be names and positio
     eq(#plain.members, 1) eq(plain.members[1].kind, "item") eq(plain.total, 1)
     eq(#collectionOf(Places.exportRows(true)).members, 3, "a full export keeps them all")
     eq(Places.observedMembers(), 1, "the remembered crate: the phrase names containers and vehicles only")
-    eq(Places.unknownMembers(), 1, "the kind a plain export does not know, counted for the log")
+    local _, left = Places.exportRowsCounted(false)
+    eq(left.unknownKinds, 1, "the kind a plain export does not know, counted for the log")
+    eq(left.rememberedMembers, 1, "the crate, counted for the log")
+    eq(select(2, Places.exportRowsCounted(true)), nil, "a full export leaves nothing out")
     worldName = "Test"
 end)
 
