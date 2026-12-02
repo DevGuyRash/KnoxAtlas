@@ -376,7 +376,7 @@ function Places.loadJob()
                                 -- Kept with the key of the place here (as 2.6.1 kept an import): picking it would be picking the
                                 -- place, and two such one pick. A key of its own (written by the next save); the rest stays.
                                 if m.key == "saved:" .. tostring(m.id) then
-                                    m.key, rekeyed = elsewhereKey(m), rekeyed + 1
+                                    m.key, rekeyed, units = elsewhereKey(m), rekeyed + 1, units - 1
                                 end
                             end
                         end

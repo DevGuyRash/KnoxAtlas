@@ -133,16 +133,19 @@ local function busiest(n)
     local step = Roads.builder(raw)
     -- The four phases before the scan: 1 + 2 streets, 1 + (1 + n) segments, 1 + 2, 1 + 2 calls.
     for _ = 1, 3 + (n + 2) + 3 + 3 do eq(step(), false) end
-    local most, steps, count, done = 0, 0, 0, false
+    -- The busiest step, the steps, and the busiest before the last (the last also starts the search for connected parts).
+    local most, steps, count, done, scan = 0, 0, 0, false, 0
     debug.sethook(function() count = count + 1 end, "", 1)
     repeat
         count = 0
         done = step()
         most, steps = math.max(most, count), steps + 1
+        if not done then scan = math.max(scan, count) end
     until done
     debug.sethook()
-    return most, steps
+    return most, steps, scan
 end
+local note = ""
 
 test("the overlap scan's finish for a pair of thousands of stretches is done in steps of bounded cost", function()
     local small = busiest(100)
@@ -153,6 +156,13 @@ test("the overlap scan's finish for a pair of thousands of stretches is done in 
     eq(steps > 4000 / Roads.OVERLAP_UNITS, true)
     eq(small <= 8000, true, "busiest step at 100: " .. small)
     eq(large <= 8000, true, "busiest step at 4,000: " .. large)
+    -- Each unit is a fixed amount of work: a step of one unit, its own cost included, under 200 (so 40 stay under 8,000).
+    local units = Roads.OVERLAP_UNITS
+    Roads.OVERLAP_UNITS = 1
+    local _, _, one = busiest(100)
+    Roads.OVERLAP_UNITS = units
+    eq(one < 200, true, "a step of one unit: " .. one)
+    note = string.format("busiest overlap step %d at 100 stretches and %d at 4,000 (%d units); a step of one unit %d", small, large, units, one)
 end)
 
 test("same-map crossings and unknown sources do not claim cross-map overlap", function()
@@ -265,4 +275,5 @@ test("a room kind shared across maps counts only the buildings selected", functi
     World.mapSource = nil
 end)
 
+if note ~= "" then io.write("map_provenance: " .. note .. "\n") end
 T.finish()

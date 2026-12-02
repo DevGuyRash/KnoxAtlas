@@ -776,6 +776,9 @@ test("collections are not written over places that could not be", function()
     worldName = "Test"
 end)
 
+-- What the step test below measured, printed at the end of this file.
+local busiestMembers, readHundred, readThousand = 0, nil, nil
+
 -- Loads the places as the game does, a step at a time, and returns the instructions of the busiest step that read members against
 -- the places (standard Lua 5.1), and of the busiest that read a file (a line a step, as the load did before).
 local function busiestLoad()
@@ -828,8 +831,11 @@ test("the load brings members up to their places in steps under 8,000 instructio
         eq(brought, kept and 0 or shape[1] * shape[2], what .. ": every member brought up, or none kept as it is")
         eq(most <= 8000, true, what .. ": busiest step reading members " .. most)
         -- Reading a file is a line a step, as before this change, and a line of a collection holds all its members: not bounded
-        -- here (docs/developing.md says so with the numbers measured).
+        -- here (docs/developing.md says so); what it cost is printed with the rest.
         eq(reading > 0, true)
+        busiestMembers = math.max(busiestMembers, most)
+        if shape[1] == 10 and shape[2] == 100 then readHundred = reading end
+        if shape[1] == 1 and shape[2] == 1000 then readThousand = reading end
     end
     worldName = "Test"
 end)
@@ -959,4 +965,8 @@ test("a turn cost that is not finite stays unreadable through import, saving, re
     eq(Roads.checkTurns(reread.turns), nil)
 end)
 
+if readHundred then
+    io.write(string.format("export_whitelist: busiest step reading collection members %d; one step reading a collection line of 100 members %d, of 1,000 %d\n",
+        busiestMembers, readHundred, readThousand or 0))
+end
 T.finish()
