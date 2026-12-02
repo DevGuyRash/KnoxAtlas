@@ -8,7 +8,7 @@
 - The fallback restock model (used only where the game's respawn rules cannot be read, never in 42.22) keeps evidence per rules generation, refines its candidate intervals within a bound, and counts opportunities by time window.
 - Turn-aware route search is built and switched off: nothing turns it on yet, and routes are identical to before. What remains before it can be switched on is listed in docs/developing.md.
 - Internals: plain modules no longer read the game directly (SYS-01); scale tests for regex search and multi-stop order (SYS-04); test harness fixes (NaN no longer passes a closeness check, a failing child fails the run, expected values written by hand); lab scripts for a dedicated-server batch.
-- In the game (lab batch 14, a dedicated server with one client): settings layers and profiles with the server allowing and then forbidding the full-map reveal (28 and 31 checks as worked out by hand), the memory's save, read-back, limit and tidy, and a scan of every file the mod wrote for the account, password, address and port (none found). The rest was tested outside the game only.
+- In the game (lab batch 14, single player): the two export questions and what each file then held, and a `map:` search typed into the map. On a dedicated server with one client: settings layers and profiles with the server allowing and then forbidding the full-map reveal (28 and 31 checks as worked out by hand), the memory's save, read-back, limit and tidy, and a scan of every file the mod wrote for the account, password, address and port (none found). The rest was tested outside the game only.
 - Reviewed by Claude (Opus) and GPT; GPT's quota ran out partway, and its review of the later commits is pending (tracked).
 
 ## 2.5.0
