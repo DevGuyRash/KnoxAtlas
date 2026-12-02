@@ -1740,7 +1740,7 @@ function Game.exportPlaces()
         return ok
     end
     local places, routes, collections = count(plain)
-    Ask.choose("places.export", getText("UI_KnoxAtlas_exportAsk", counted(places, "placesCountOne", "placesCount"), counted(routes, "routesCountOne", "routesCount"), counted(collections, "collectionsCountOne", "collectionsCount"), counted(heldBack.hiddenPlaces, "hiddenPlacesCountOne", "hiddenPlacesCount"), counted(heldBack.rememberedMembers, "rememberedMembersCountOne", "rememberedMembersCount")),
+    Ask.choose("places.export", getText("UI_KnoxAtlas_exportAsk", counted(places, "placesCountOne", "placesCount"), counted(routes, "routesCountOne", "routesCount"), counted(collections, "collectionsCountOne", "collectionsCount"), counted(heldBack.hiddenPlaces, "hiddenPlacesCountOne", "hiddenPlacesCount"), counted(heldBack.rememberedMembers, "rememberedMembersCountOne", "rememberedMembersCount"), counted(heldBack.savedMembers, "savedMembersCountOne", "savedMembersCount")),
         getText("UI_KnoxAtlas_exportPlain"), function() return write(false) end, getText("UI_KnoxAtlas_exportFull"), function() return write(true) end)
 end
 

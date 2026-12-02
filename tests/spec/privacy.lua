@@ -281,6 +281,8 @@ test("the export question counts what a full export adds, and the plain export's
     -- one remembered crate, in both collections, counted once.
     Places.saveCollection("Seen", { { key = "container:c1", kind = "container", id = "c1", title = "Crate", x = 3, y = 3 } }, nil, 1)
     table.insert(Places.collections[1].members, { key = "container:c1", kind = "container", id = "c1", title = "Crate", x = 3, y = 3 })
+    -- And a saved place no longer here (id 99): a plain export holds it back, and the question says so.
+    table.insert(Places.collections[1].members, { key = "saved:99", kind = "saved", id = 99, title = "Gone", x = 9, y = 9 })
     sunk = {}
     answer = "plain"
     -- The texts the question is made of, in the order the game's getText gets them.
@@ -293,8 +295,8 @@ test("the export question counts what a full export adds, and the plain export's
     local parts
     for _, c in ipairs(said) do if c.key == "UI_KnoxAtlas_exportAsk" then parts = c end end
     assert(parts, "the question was asked")
-    local want = { "placesCountOne", "routesCountOne", "collectionsCount", "hiddenPlacesCount", "rememberedMembersCountOne" }
-    local counts = { "1", "1", "2", "0", "1" }
+    local want = { "placesCountOne", "routesCountOne", "collectionsCount", "hiddenPlacesCount", "rememberedMembersCountOne", "savedMembersCountOne" }
+    local counts = { "1", "1", "2", "0", "1", "1" }
     local k = 0
     for _, c in ipairs(said) do
         if c.key ~= "UI_KnoxAtlas_exportAsk" and c.key:find("Count") and k < #want then
@@ -302,12 +304,13 @@ test("the export question counts what a full export adds, and the plain export's
             eq(c.key, "UI_KnoxAtlas_" .. want[k], "phrase " .. k) eq(c[1], counts[k], "count " .. k)
         end
     end
-    eq(k, 5, "five phrases, in the question's order")
+    eq(k, 6, "six phrases, in the question's order")
     local line
     for _, text in ipairs(sunk) do if text:find('"what":"exported"', 1, true) then line = text end end
     assert(line, "the export's log line")
     assert(line:find('"rememberedMembers":1', 1, true), line)
     assert(line:find('"hiddenPlaces":0', 1, true), line)
+    assert(line:find('"savedMembers":1', 1, true), line)
 end)
 
 test("the plain export's log line counts each thing it left out, and a full export's counts nothing", function()
