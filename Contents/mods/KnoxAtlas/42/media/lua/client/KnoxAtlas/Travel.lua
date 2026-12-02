@@ -240,7 +240,9 @@ end
 function Travel.proposals()
     local out = {}
     for key, o in pairs(Travel.offs) do if o.n >= Travel.OFF_TIMES and not o.dismissed then out[#out + 1] = { key = key, x = o.x, y = o.y, n = o.n } end end
-    table.sort(out, function(a, b) return a.n > b.n end)
+    -- The stable merge sort (the game's table.sort is quadratic on ordered input), and ties by key: the walk of a table
+    -- gives no order of its own, so places left as often are listed the same way every time.
+    Util.sort(out, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.key < b.key end)
     return out
 end
 

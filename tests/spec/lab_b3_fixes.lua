@@ -124,7 +124,8 @@ test("streets: where the engine reads the file, every step makes one call that c
     eq(Roads.maps[Roads.streets[4].map], "Mod Map")
     -- A step is a few dozen table appends and getters: nowhere near what a file's worth of work in one step was.
     -- (Where the first file has no stream, one step says so in the log: a few thousand instructions of the log, once.)
-    -- The shared Lua merge sort is counted here; the former native table.sort body was invisible to the hook.
+    -- The shared merge sort is counted here. In the game table.sort is Lua too (stdlib.lua, a first-element quicksort, quadratic
+    -- on ordered input); only plain Lua's is native and not counted: the limit follows the test, not a slowdown in the game.
     eq(most < 14000, true, "the busiest step ran " .. most .. " instructions")
 end)
 
