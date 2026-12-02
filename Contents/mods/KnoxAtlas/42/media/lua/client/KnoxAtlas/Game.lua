@@ -107,6 +107,7 @@ function Game.restockPlace(x, y)
 end
 
 World.env = { buildingAt = Game.buildingAt }
+Options.env = { revealAllowed = Game.revealAllowed }
 Recipes.env = { resourceKind = Game.resourceKind }
 Search.env = { itemWeight = Game.itemWeight }
 Restock.env = { options = Game.restockOptions, safehouseRule = Game.restockSafehouseRule,
