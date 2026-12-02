@@ -39,6 +39,28 @@ def run(code):
     )
 
 
+# Expectations of a "before" spec (at BASE) that the shipped code has since changed on purpose, for reasons other
+# than the gap a case demonstrates: each is replaced in that spec, by hand, so that "before" is BASE's spec for
+# everything but them and passes on the unmutated code. Each must occur exactly once.
+REBASE = {
+    # 2.6.0 (#113): a plain export's collection counts the members it carries (one of the fixture's three), no longer the
+    # search's total of 12, which told how many were held back.
+    "export_whitelist": [
+        ('    c.query, c.members, c.t = nil, { c.members[1] }, "collection"\n',
+         '    c.query, c.members, c.t, c.total = nil, { c.members[1] }, "collection", 1\n'),
+    ],
+}
+
+
+def spec_source(spec, before):
+    text = source("tests/spec/" + spec + ".lua", before)
+    if before:
+        for old, new in REBASE.get(spec, []):
+            assert text.count(old) == 1, (spec, old)
+            text = text.replace(old, new)
+    return text
+
+
 def spec_code(spec, before, module, old, new):
     path = CLIENT + module + ".lua"
     shipped = source(path)
@@ -51,7 +73,7 @@ table.insert(package.loaders, 1, function(name)
     if name == {lua_string(module)} then return assert(loadstring({lua_string(mutated)}, '@{path}')) end
 end)
 arg = {{ [1] = '' }}
-assert(loadstring({lua_string(source('tests/spec/' + spec + '.lua', before))}, '@tests/spec/{spec}.lua'))()
+assert(loadstring({lua_string(spec_source(spec, before))}, '@tests/spec/{spec}.lua'))()
 """
 
 
