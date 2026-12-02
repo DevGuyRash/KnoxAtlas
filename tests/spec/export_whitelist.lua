@@ -406,6 +406,25 @@ test("a rename whose collections write was lost before a crash keeps the member 
     worldName = "Test"
 end)
 
+test("a place picked, then renamed and moved, is saved in a collection as it is now", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local Picked = require "KnoxAtlas/Picked"
+    Picked.clear()
+    local home = Places.add("Home", 10, 10, 0)
+    Picked.toggle(assert(Picked.entry({ kind = "saved", title = "Home", place = home, x = 10, y = 10 })))
+    assert(Places.change(home, "name", "Base"))
+    assert(Places.change(home, "y", 30))
+    Places.saveCollection("Mine", Picked.copy(), nil, 1)
+    local m = Places.collections[1].members[1]
+    eq(m.title, "Base") eq(m.x, 10) eq(m.y, 30) eq(m.key, "saved:" .. home.id)
+    Picked.clear()
+    assert(Places.change(home, "name", "Camp"))
+    eq(Picked.bringBack(), 1)
+    eq(Picked.list[1].title, "Camp", "a cleared pick brought back is the place as it is now")
+    Picked.clear()
+    worldName = "Test"
+end)
+
 test("the load brings members up to their places a bounded number a step", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local barn = Places.add("Barn", 10, 10, 0)

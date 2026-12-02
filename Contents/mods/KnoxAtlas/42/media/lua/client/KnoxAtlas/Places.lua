@@ -700,6 +700,8 @@ function Places.change(place, field, value, later)
                 end
             end
         end
+        -- And what is picked now, which a collection is saved from.
+        require("KnoxAtlas/Picked").followPlace(place.id, was or place.name, field, value)
     end
     place[field] = value
     -- A place moved is found again where it is now (the map keeps the places by square of the world).
