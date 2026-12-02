@@ -135,8 +135,10 @@ end)
 
 test("the vehicle's heading is the way it moved over the last two seconds, kept while it stands, and none on foot", function()
     eq(gameEnv.heading, Game.heading, "Game gives Route its heading")
-    local x, y, inCar = 0, 0, true
-    local player = { getX = function() return x end, getY = function() return y end, getVehicle = function() return inCar and {} or nil end }
+    local x, y = 0, 0
+    local car, van = {}, {}
+    local vehicle = car
+    local player = { getX = function() return x end, getY = function() return y end, getVehicle = function() return vehicle end }
     local savedPlayer, savedPaused = Game.player, isGamePaused
     Game.player = function() return player end
     isGamePaused = function() return false end
@@ -154,13 +156,171 @@ test("the vehicle's heading is the way it moved over the last two seconds, kept 
         for _ = 1, 12 do Game.sampleHeading(player) end
         dx, dy = Game.heading()
         eq(dx, 2) eq(dy, -1)
-        -- Out of the vehicle: none, and none again until it has moved once back in.
-        inCar = false Game.sampleHeading(player)
+        -- Into another vehicle standing there (GPT's review): it has not moved any way, so none, not the first one's.
+        vehicle = van Game.sampleHeading(player)
         eq(Game.heading(), nil)
-        inCar = true Game.sampleHeading(player)
+        x, y = 3, 2 Game.sampleHeading(player)
+        dx, dy = Game.heading()
+        eq(dx, 0) eq(dy, 3, "the van's own way: from (3,-1) to (3,2)")
+        -- Out of the vehicle: none, and none again until it has moved once back in.
+        vehicle = nil Game.sampleHeading(player)
+        eq(Game.heading(), nil)
+        vehicle = car Game.sampleHeading(player)
         eq(Game.heading(), nil)
     end)
     Game.player, isGamePaused = savedPlayer, savedPaused
+    assert(ok, err)
+end)
+
+test("the trip is followed with the heading of the same look: reaching a stop starts the next leg with the way just driven", function()
+    -- GPT's case: the trip was updated before the look was taken, so the next leg began with the way of the look before.
+    -- Here the trip sees the heading as it stands when it is updated: from (0,0) to (-3,0) is (-3, 0) at the second look.
+    local x, y = 0, 0
+    local car = {}
+    local player = { getX = function() return x end, getY = function() return y end, getZ = function() return 0 end, getVehicle = function() return car end }
+    local saved = { Game.player, isGamePaused, Trip.update, Game.sampleSpeed, Game.sight, Game.timeLegs }
+    local seen = {}
+    Game.player = function() return player end
+    isGamePaused = function() return false end
+    Trip.update = function() seen[#seen + 1] = { Game.heading() } end
+    Game.sampleSpeed, Game.sight, Game.timeLegs = function() end, function() end, function() end
+    local ok, err = pcall(function()
+        Game.fastTick(player, 0)
+        eq(seen[1][1], nil, "one look: none yet")
+        x = -3 Game.fastTick(player, 250)
+        eq(seen[2][1], -3) eq(seen[2][2], 0)
+    end)
+    Game.player, isGamePaused, Trip.update, Game.sampleSpeed, Game.sight, Game.timeLegs = saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
+    assert(ok, err)
+end)
+
+test("weights that leave every leg the same way are applied at once, one undo, and said; none is asked", function()
+    -- One straight road from the vehicle to the stop: no turn on it, so no weight moves it (GPT's case: a "300 m against
+    -- 300 m" question).
+    Roads.build({ T.street("straight", 6, 0, 0, 300, 0) })
+    fresh(0, 0)
+    Route.goTo({ name = "End", x = 300, y = 0 })
+    local undos = #Route.undo
+    find(rows(), "turns.strong").run({})
+    eq(#asked, 0, "nothing on the road moves")
+    eq(Route.plan.turns.turn, 90) eq(#Route.undo, undos + 1)
+    eq(told[#told], "editNoChange")
+    near(Route.legs[1].length, 300)
+    Route.undoLast() eq(Route.plan.turns, nil)
+end)
+
+test("the words say what the router does: a turn back along the same road at a junction is banned, a sharp turn weighed", function()
+    local json = assert(io.open("Contents/mods/KnoxAtlas/42/media/lua/shared/Translate/EN/UI.json")):read("*a")
+    local function text(key) return assert(json:match('"UI_KnoxAtlas_' .. key .. '": "([^"]*)"'), key) end
+    local function has(key, piece) assert(text(key):find(piece, 1, true), key .. " lacks: " .. piece) end
+    -- noUturn refuses turning back onto the stretch arrived by at a junction, never at a stop; a change of heading over 165
+    -- degrees onto another stretch is weighed as a U-turn (Roads.lua, turnCost).
+    has("turnsUturnBan", "same road at a junction") has("turnsUturnBan", "at a stop it is allowed") has("turnsUturnBan", "weighed, not refused")
+    -- A weight is in the objective's units: a tile of plain road in the shortest, half that on a road the player prefers.
+    has("turnsAbout", "not measured delays") has("turnsAbout", "only while driving") has("turnsAbout", "prefer costs half")
+    has("turnsAbout", "22 tiles a second") has("turnsAbout", "more than 165")
+    assert(not text("turnsAbout"):find("cheapest road", 1, true), "a preferred road is cheaper than the unit")
+    assert(not text("turns_some"):find("tiles", 1, true), "the weights are not tiles in every objective")
+end)
+
+test("a saved route whose turn rules cannot be read is kept, said once, and a Turns choice replaces them at once", function()
+    -- Opus's case: rules that cannot be read (a turn weighed -1) left the route unworked, said only in the log, and a Turns
+    -- choice did nothing (its preview refused the plan as it was).
+    town() fresh(0, 0)
+    Route.goTo({ name = "Corner", x = 200, y = 100 })
+    Route.plan.turns = { turn = -1 }
+    eq(Route.calculate("bad rules"), false)
+    eq(Route.calculate("asked again"), false)
+    local said = 0
+    for _, key in ipairs(told) do if key == "turnsUnreadable" then said = said + 1 end end
+    eq(said, 1, "said once, not every time the trip asks")
+    eq(rows()[1].info, true) eq(rows()[1].label, "turnsUnreadableRow()")
+    local undos = #Route.undo
+    eq(find(rows(), "turns.some").run({}), true)
+    eq(#asked, 0, "nothing to compare with: replaced at once") eq(told[#told], "turnsReplaced")
+    eq(Route.plan.turns.turn, 30) eq(Route.plan.turns.uturn, 120) eq(#Route.undo, undos + 1)
+    -- With a turn at 30 the loop (320) is cheaper than the corner (300 + 30): worked out again.
+    eq(names(Route.legs[1]), "loop")
+    eq(Route.turns.turn, 30, "the choice is what a new plan starts with")
+    Route.undoLast() eq(Route.plan.turns.turn, -1, "undo gives back the rules as they were saved")
+end)
+
+test("a leg that has no way only because turning back at a junction is refused shows a conflict with its ways out", function()
+    -- The dead end chosen for the stop (above): with U-turns at junctions refused there is no way. The dock says so as it
+    -- says a chosen road out of reach (NAV-19), with the ways out: allow it on this route, or let go of the road.
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    ISPanelJoypad = ISPanelJoypad or { derive = function(self) return setmetatable({}, { __index = self }) end, setWidth = function(o, w) o.width = w end }
+    ISPanel = ISPanel or ISPanelJoypad
+    getTexture = getTexture or function() return {} end
+    local Dock = require "KnoxAtlas/ui/Dock"
+    local Menus = require "KnoxAtlas/ui/Menus"
+    Roads.build({ T.street("lead", 6, -100, 0, 0, 0), T.street("dead", 6, 0, 0, 100, 0) })
+    fresh(-100, 0)
+    Route.goTo({ name = "Home", x = -50, y = 0 })
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", "E", nil, Route.plan.stops[1])
+    Route.setTurns({ noUturn = true })
+    eq(Route.legs[1].why, "no route under turn rules")
+    local savedKnown, savedOpen, savedPlayer, savedDay, savedSpeed = Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed
+    Game.known = function() return true end
+    -- No player (no fuel to say) and no dusk here: the trip's rows without them.
+    Game.player, Game.daylight, Game.steadySpeed = function() return nil end, function() return nil, "noDusk" end, function() return nil end
+    local opened
+    Menus.open = function(list) opened = list end
+    local ok, err = pcall(function()
+        local row
+        for _, r in ipairs(Dock.tripView().rows) do if r.title == "turnConflict()" then row = r end end
+        assert(row, "the conflict is a row of its own") eq(row.sub, "conflictTag()")
+        row.menu(nil, 0, 0, nil)
+        local allow, drop
+        for _, a in ipairs(opened) do
+            if a.id == "allowUturn" then allow = a end
+            if a.id and a.id:find("^drop") then drop = a end
+        end
+        assert(allow and drop, "both ways out are offered")
+        eq(drop.label, "conflictDrop(dead)")
+        assert(opened[1].info, "what keeps it so is said first")
+        -- Allowing it moves the road (a way appears): asked, then applied; the leg goes to the dead end and back:
+        -- 100 to (0,0), 100 to the end, back 100 and 50 to the stop.
+        allow.run({})
+        eq(#asked, 1) asked[1].yes()
+        eq(Route.plan.turns, nil) eq(Route.legs[1].direct, nil)
+        near(Route.legs[1].length, 100 + 100 + 100 + 50)
+    end)
+    Game.known, Menus.open, Game.player, Game.daylight, Game.steadySpeed = savedKnown, savedOpen, savedPlayer, savedDay, savedSpeed
+    assert(ok, err)
+end)
+
+test("the first leg starts the way the vehicle faces: one reversed out of a driveway is not heading backwards", function()
+    -- Opus's case: reversed 3 tiles west out of a driveway, facing east. The way it moved says west, which under strong
+    -- weights charged a U-turn of 360 to drive east; it will drive the way it faces.
+    local x, y = 0, 0
+    local facing = { 1, 0 }
+    local van = { getForwardVector = function(_, v) v.fx, v.fz = facing[1], facing[2] return v end }
+    local player = { getX = function() return x end, getY = function() return y end, getVehicle = function() return van end }
+    local saved = { Game.player, isGamePaused, Vector3f }
+    Game.player = function() return player end
+    isGamePaused = function() return false end
+    Vector3f = { new = function() return { x = function(v) return v.fx end, z = function(v) return v.fz end } end }
+    local ok, err = pcall(function()
+        Game.sampleHeading(player) x = -3 Game.sampleHeading(player)
+        local dx, dy = Game.heading()
+        eq(dx, 1) eq(dy, 0)
+        -- Through the route: from (97,0) to (297,0) on one straight road under strong weights: 200, no U-turn.
+        Roads.build({ T.street("line", 6, 0, 0, 400, 0) })
+        fresh(97, 0)
+        Route.env.heading = Game.heading
+        Route.turns = { turn = 90, uturn = 360 }
+        Route.clear() Route.goTo({ name = "East", x = 297, y = 0 })
+        near(Route.legs[1].cost, 200)
+        -- Facing west, the same leg turns round first: 200 + 360.
+        facing = { -1, 0 }
+        Route.calculate("facing west")
+        near(Route.legs[1].cost, 560)
+        eq(Route.legs[1].input.incoming.deg, 180)
+    end)
+    Game.player, isGamePaused, Vector3f = saved[1], saved[2], saved[3]
     assert(ok, err)
 end)
 

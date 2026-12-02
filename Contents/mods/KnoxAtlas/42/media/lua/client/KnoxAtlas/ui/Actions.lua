@@ -471,6 +471,14 @@ function Actions.preview(label, change, adding, start, edit)
             if applied then Game.tell("editNoChange", label) end
             return
         end
+        -- An edit of weights (the Turns menu, `edit.sameRoad`) after which every leg goes the same way as the one on screen
+        -- (Route.preview compared them, `p.sameRoad`): nothing on the road to ask about, so applied, one undo, and said so.
+        if edit and edit.sameRoad and p.sameRoad then
+            local applied = apply(p)
+            Log.step(applied and "edit applied without a preview" or "edit not applied", { label = label, why = "every leg goes the same way", legs = #p.legs, applied = applied and true or false })
+            if applied then Game.tell("editNoChange", label) end
+            return
+        end
         local now, fromElsewhere = Actions.previewNow(p)
         local shorter = p.length < now - 0.5
         local text = shorter and t("previewAsk", label, Game.distance(p.length), Game.distance(now)) or t("previewSame", label, Game.distance(p.length), Game.distance(now))
@@ -620,22 +628,61 @@ local function turnLevel(turns)
     return nil
 end
 local function editTurns(label, change)
-    return Actions.edit(label, function()
-        -- The plan's rules with one choice changed (on the preview's copy); rules that cannot be read are replaced whole.
-        local now, bad = Route.planTurns()
-        if not now then
-            Log.step("turn rules replaced", { why = bad })
-            now = Roads.checkTurns(nil)
-        end
+    local function edit()
+        -- The plan's rules with one choice changed (on the preview's copy).
+        local now = Route.planTurns()
         change(now)
         return Route.setTurns(now)
-    end, function()
+    end
+    local function after()
         Route.turns = Route.planTurns() or Route.turns
         Route.dirty = true
-    end)
+    end
+    -- Rules that cannot be read (a saved route's, kept as they were) leave nothing to compare with: the choice replaces them
+    -- whole, at once, one undo, and that is said (the route was not worked out until now).
+    local readable, bad = Route.planTurns()
+    if not readable then
+        local now = Roads.checkTurns(nil)
+        change(now)
+        local ok = Route.setTurns(now)
+        Log.step(ok and "turn rules replaced" or "turn rules not replaced", { label = label, why = bad })
+        if not ok then return false end
+        after()
+        Game.tell("turnsReplaced", label)
+        return true
+    end
+    -- Asked about only when the road moves: weights that leave every leg the same way are applied at once.
+    return Actions.preview(label, nil, false, function(done) return Route.preview(edit, done, nil, { sameRoad = true }) end, { after = after, sameRoad = true })
+end
+-- A route that is not worked out because its turn rules cannot be read is said once (Route.calculate): the way out is a
+-- choice in its Turns menu, which replaces them.
+Route.onRefuse = function(why) Game.tell("turnsUnreadable") end
+
+-- The ways out of a leg that has no way only because turning back along a road at a junction is refused (NAV-19: nothing
+-- gives way by itself): allow it for this route, or let go of a road chosen for the stop. Each is an edit with its preview.
+function Actions.turnWaysOut(stop)
+    local rows = { { id = "allowUturn", label = t("turnConflictAllow"), when = function()
+            local now = Route.planTurns()
+            return now ~= nil and now.noUturn, "U-turns are allowed"
+        end, run = function() return editTurns(t("turnConflictAllow"), function(turns) turns.noUturn = false end) end } }
+    for _, v in ipairs(Route.plan and Route.plan.vias or {}) do
+        if v.stop == stop.id then
+            rows[#rows + 1] = { id = "drop" .. #rows, label = t("conflictDrop", Actions.roadName(v.key)), run = function()
+                return Actions.edit(t("conflictDrop", Actions.roadName(v.key)), function() return Route.dropRoad(v.key) end)
+            end }
+        end
+    end
+    return rows
 end
 local function turnChildren()
-    local rows = { { id = "turnsAbout", info = true, label = t("turnsAbout") } }
+    -- What the weights are, a sentence broken to fit (a menu row has one line); first, rules saved with the route that cannot
+    -- be read, which any choice below replaces.
+    local rows = {}
+    local readable = Route.planTurns()
+    if not readable then
+        for _, piece in ipairs(Theme.wrap(t("turnsUnreadableRow"), Theme.menuLine(), Theme.menuFont())) do rows[#rows + 1] = { id = "turnsBad" .. tostring(#rows), info = true, label = piece } end
+    end
+    for _, piece in ipairs(Theme.wrap(t("turnsAbout"), Theme.menuLine(), Theme.menuFont())) do rows[#rows + 1] = { id = "turnsAbout" .. tostring(#rows), info = true, label = piece } end
     for _, id in ipairs(TURN_LEVELS) do
         local costs = Route.TURN_COSTS[id]
         local label = t("turnsOff")

@@ -84,13 +84,33 @@ local function oracle(start, goal, turns, incoming, avoid, required, requiredDir
     visit(start, incoming, 0, false)
     return best
 end
+-- Every way between two points as the PRD's rules state them: off the road to a stretch near each (3 a tile; the router's
+-- own list of stretches near a point, Roads.near), along it to a junction, then the exhaustive walk. A point exactly on a
+-- junction begins or ends the walk there with no stretch arrived by (a stop is not a junction: nothing is charged leaving
+-- or reaching it), and two points on one stretch may also go straight along it.
+local function connected(fx, fy, tx, ty, turns, required, requiredDir)
+    local want = math.huge
+    for _, a in ipairs(Roads.near(fx, fy)) do for _, b in ipairs(Roads.near(tx, ty)) do
+        if not required and a.edge == b.edge and math.abs(a.at - b.at) > 0.01 then want = math.min(want, 3 * (a.d + b.d) + math.abs(a.at - b.at)) end
+        for dir = 1, 2 do for exit = 1, 2 do
+            local n = dir == 1 and a.edge.b or a.edge.a
+            local g = exit == 1 and b.edge.a or b.edge.b
+            local first = dir == 1 and a.edge.length - a.at or a.at
+            local last = exit == 1 and b.at or b.edge.length - b.at
+            local c = oracle(n, g, turns, first > 0.01 and { edge = a.edge, dir = dir } or nil, nil, required, requiredDir, last > 0.01 and { edge = b.edge, dir = exit } or nil)
+            want = math.min(want, first + last + 3 * (a.d + b.d) + c)
+        end end
+    end end
+    return want
+end
 test("directed search matches exhaustive walks on 200 small random graphs", function()
     for i = 1, 200 do
         Roads.build(graph(3))
         local f, t = Roads.nodes[1], Roads.nodes[#Roads.nodes]
         local turns = { straight = random(5), slight = random(15), turn = random(90), sharp = random(150), uturn = random(200), noUturn = i % 2 == 0 }
         local r = Roads.route(f.x, f.y, t.x, t.y, { objective = "short", turns = turns })
-        local want = oracle(f, t, turns)
+        -- Both ends are junctions; a road near either end that is not joined to it is reached off the road.
+        local want = connected(f.x, f.y, t.x, t.y, turns)
         if want == math.huge then eq(r, nil) else near(assert(r, "graph " .. i).cost, want, 1e-6) end
     end
     print("turn oracle: 200 random graphs, exhaustive directed-state walks agree")
@@ -103,7 +123,8 @@ test("required-road joins match exhaustive constrained walks", function()
         local turns = { straight = 0, slight = 7, turn = 53, sharp = 89, uturn = 131, noUturn = i % 2 == 0 }
         local step, out = Roads.routeJob(f.x, f.y, t.x, t.y, { objective = "short", turns = turns }, { via }, { dir })
         while not step() do end
-        local want = oracle(f, t, turns, nil, nil, via, dir)
+        -- A required stretch is driven whole, between its junctions (a part of it on the way off or onto the road is not it).
+        local want = connected(f.x, f.y, t.x, t.y, turns, via, dir)
         if want == math.huge then eq(out.route, nil) else near(assert(out.route).cost, want, 1e-6) end
     end
     print("required-road oracle: 60 random graphs, exhaustive constrained walks agree")
@@ -770,12 +791,14 @@ test("turn rules that cannot be read are refused before anything is let go, with
     local said = logged(function() Route.clear() Route.goTo({ name = "one", x = 100, y = 0 }) end)
     eq(Route.plan.turns, nil)
     assert(said:find("turn rules not carried to a new plan", 1, true), said)
-    -- A saved route whose rules cannot be read is not taken (as an objective this version does not know); rules that
-    -- ask nothing are none; good ones are kept, every field there.
+    -- A saved route whose rules cannot be read is kept, with them as they were (Opus review: the player's data is kept and
+    -- flagged, not dropped; Route refuses to work it out and says so); rules that ask nothing are none; good ones are kept,
+    -- every field there.
     local Places = require "KnoxAtlas/Places"
     local function row(turns) return { stops = { { id = 1, name = "a", x = 1, y = 2 } }, turns = turns } end
-    eq(Places.aRoute(row({ turn = -1 })), nil)
-    eq(Places.aRoute(row(false)), nil)
+    local bad = assert(Places.aRoute(row({ turn = -1, noUturn = true })))
+    eq(bad.turns.turn, -1) eq(bad.turns.noUturn, true)
+    eq(assert(Places.aRoute(row(false))).turns, false)
     eq(Places.aRoute(row({ turn = 0, noUturn = false })).turns, nil)
     local kept = Places.aRoute(row({ turn = 30, noUturn = true }))
     eq(kept.turns.turn, 30) eq(kept.turns.uturn, 0) eq(kept.turns.noUturn, true)
@@ -854,6 +877,129 @@ test("with turn rules off, applying a preview keeps the label of a leg made with
     eq(Route.apply(assert(got)), true)
     eq(#Route.legs, 1) eq(Route.legs[1].missing, true, "still made without the chosen road")
     eq(#Route.legs[1].vias, 0)
+end)
+
+-- GPT's review of 067a30e ------------------------------------------------------------------------------------------------
+test("approach only, from the end of a road kept as it was, never turns back along it where the rules forbid it", function()
+    -- The road to use for the stop, (0,0) to (100,0), is driven east; the stop (-100,0) lies back to the west. Turning back
+    -- at (100,0), a junction, is refused, as it is at the dead end of the spur there; the legal way round is the block:
+    -- start (-200,0) to (0,0) 200, the road 100, on to (200,0) 100, up 100, along the top 200, down 100, west to the stop
+    -- 100: 200 + 100 + 100 + 100 + 200 + 100 + 100 = 900. Approach only keeps the leg up to (100,0) (300) and works out the
+    -- rest from there: 600 again, 900 in all. Before, the search from there took (100,0) for a stop and turned round:
+    -- 300 + 200 = 500.
+    Roads.build({ T.street("row", 6, -200, 0, 200, 0), T.street("spur", 6, 100, -50, 100, 0), T.street("west", 6, 0, 0, 0, 100),
+        T.street("east", 6, 200, 0, 200, 100), T.street("top", 6, 0, 100, 200, 100) })
+    Route.env = { position = function() return -200, 0 end, driving = function() return true end }
+    Route.turns = { noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "back west", x = -100, y = 0 })
+    eq(Route.chooseRoad(Roads.at(50, 0, 5), "use", "E", nil, Route.plan.stops[1]), true)
+    near(Route.legs[1].length, 900) near(Route.legs[1].cost, 900)
+    local ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    eq(ok, true) eq(info.whole, false)
+    near(Route.legs[1].length, 900, 1e-6, "the way round, not back along the road")
+    -- Allowed (no ban, U-turns weighed 37): turning back at (100,0) costs 300 + 37 + 200 = 537 < 900.
+    Route.setTurns({ uturn = 37 })
+    near(Route.legs[1].cost, 537)
+    Route.recalculateApproach(Route.plan.stops[1])
+    near(Route.legs[1].length, 500)
+end)
+
+test("the way to a chosen road from the end of the road before it never turns back along that road where the rules forbid it", function()
+    -- Opus's wider case: two roads chosen for the stop, A (0,0) to (100,0) driven east, then D (0,0) to (0,100) driven
+    -- from (0,0). From the start (-50,0): 50 to (0,0), A 100, then the only legal way to enter D at (0,0) is round both
+    -- blocks: B 100, C 100, G 100, F 100, E 100; D 100; G to the stop (-50,100) 50: 800. Working out only the way to D
+    -- keeps the leg up to A's end (100,0) and must find the same 500 from there; before, it took (100,0) for a stop and
+    -- turned back along A (100), 50 + 100 + 100 + 100 + 50 = 400.
+    Roads.build({ T.street("E", 6, -100, 0, 0, 0), T.street("A", 6, 0, 0, 100, 0), T.street("B", 6, 100, 0, 100, 100), T.street("C", 6, 100, 100, 0, 100),
+        T.street("G", 6, 0, 100, -100, 100), T.street("F", 6, -100, 100, -100, 0), T.street("D", 6, 0, 0, 0, 100) })
+    local Util = require "KnoxAtlas/Util"
+    Route.env = { position = function() return -50, 0 end, driving = function() return true end }
+    Route.turns = { turn = 1, noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "beside G", x = -50, y = 102 })
+    local a, d = Roads.at(50, 0, 5), Roads.at(0, 50, 5)
+    eq(Route.chooseRoad(a, "use", Util.compass(0, 0, 100, 0), nil, Route.plan.stops[1]), true)
+    eq(Route.chooseRoad(d, "use", Util.compass(0, 0, 0, 100), nil, Route.plan.stops[1]), true)
+    near(Route.legs[1].length, 800)
+    local ok, info = Route.recalculateRoadApproach(d)
+    eq(ok, true) eq(info.whole, false)
+    near(Route.legs[1].length, 800, 1e-6, "round the blocks, not back along A")
+end)
+
+test("a start at the end of a road keeps the road beside it, so the rules are not blamed for a way that does not turn back", function()
+    -- The start (0,8) is the east end of a road joined to nothing; a road 8 tiles away runs to the end (300,0): 8 off the
+    -- road (x3 = 24) and 300 along it, 324, straight. Before, the start was snapped to the road end alone, nothing was
+    -- found, and the question without the ban (the old router) found this way and blamed the U-turn ban.
+    Roads.build({ T.street("stub", 6, -100, 8, 0, 8), T.street("main", 6, 0, 0, 300, 0) })
+    local step, out = Roads.routeJob(0, 8, 300, 0, { objective = "short", turns = { noUturn = true } })
+    while not step() do end
+    near(assert(out.route, out.why).cost, 324) eq(out.route.uturn, nil)
+    -- A way found says whether it turns back along a stretch at a junction (what the ban refuses).
+    Roads.build({ T.street("dead end", 6, 0, 0, 100, 0) })
+    local back = assert(Roads.route(0, 0, 0, 0, { turns = { uturn = 37 } }, { Roads.edges[1] }))
+    eq(back.uturn, true) near(back.cost, 237)
+    eq(assert(Roads.route(0, 0, 100, 0, { turns = { uturn = 37 } })).uturn, nil)
+end)
+
+test("the question asked again without the ban works in steps whose size does not grow with the way", function()
+    -- A grid with a dead-end spur at its far corner to be driven outward and back to the start: refused under the ban (it
+    -- turns back at the spur's end), found without it. Every step of the whole job, both questions, is counted.
+    local previous
+    for _, size in ipairs({ 6, 12, 24 }) do
+        local raw, far = {}, (size - 1) * 100
+        for i = 0, size - 1 do
+            raw[#raw + 1] = T.street("h" .. i, 6, 0, i * 100, far, i * 100)
+            raw[#raw + 1] = T.street("v" .. i, 6, i * 100, 0, i * 100, far)
+        end
+        raw[#raw + 1] = T.street("spur", 6, far, far, far + 50, far)
+        Roads.build(raw)
+        local spur = edgeNamed("spur")
+        local out_ = toward(spur, far + 50, far)
+        local step, out = Roads.routeJob(0, 0, 0, 0, { objective = "short", turns = { noUturn = true } }, { spur }, { out_ })
+        local most = 0
+        while true do
+            local count, done = instructions(step)
+            most = math.max(most, count)
+            if done then break end
+        end
+        eq(out.route, nil) eq(out.why, "no route under turn rules")
+        if previous then assert(most / previous < 1.7, "busiest step " .. most .. " after " .. previous) end
+        previous = most
+        print(string.format("ban retry: %d stretches, busiest step %d instructions", #Roads.edges, most))
+    end
+end)
+
+test("an edit that moves nothing keeps the label of a leg made without a chosen road that has come back since", function()
+    -- GPT's case: of two roads chosen for stop 1 the first is not on the map when leg 1 is made; it comes back and only stop
+    -- 2 is recalculated, so leg 1 is kept and still goes without it (labelled). A lock, applied through a preview that moves
+    -- nothing, put the copy's label (the road there now) on the kept leg and cleared it.
+    local with = { T.street("row", 6, 0, 0, 500, 0), T.street("sx", 6, 150, -50, 150, 50), T.street("sy", 6, 250, -50, 250, 50) }
+    local without = { T.street("row", 6, 0, 0, 500, 0), T.street("sy", 6, 250, -50, 250, 50) }
+    for _, turns in ipairs({ {}, { slight = 1 } }) do
+        Roads.build(with)
+        Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+        Route.turns = turns
+        Route.objective = "short"
+        Route.clear() Route.resetUndo()
+        Route.goTo({ name = "one", x = 400, y = 0 })
+        Route.addStop({ name = "two", x = 500, y = 0 }, "last")
+        Route.chooseRoad(Roads.at(150, -25, 5), "use", nil, nil, Route.plan.stops[1])
+        Route.chooseRoad(Roads.at(250, -25, 5), "use", nil, nil, Route.plan.stops[1])
+        Roads.build(without) Route.calculate("first road lost")
+        Roads.build(with)
+        Route.recalculate(Route.plan.stops[2], false)
+        local leg = Route.legs[1]
+        eq(leg.missing, true)
+        local got
+        Route.preview(function() return Route.setRule(Route.plan.stops[1], "locked", true) end, function(p) got = p end)
+        eq(assert(got).keep ~= nil, true, "a change that moves nothing keeps the legs on screen")
+        eq(Route.apply(got), true)
+        eq(Route.legs[1], leg) eq(leg.missing, true, "still made without the first road")
+        eq(Route.plan.stops[1].locked, true)
+    end
 end)
 
 T.finish()

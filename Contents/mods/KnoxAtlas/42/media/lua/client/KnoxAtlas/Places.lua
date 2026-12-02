@@ -143,11 +143,12 @@ function Places.aRoute(row)
     if row.objective == nil then row.objective = "fast" end
     if not OBJECTIVES[row.objective] then return nil end
     row.avoidHighways = row.avoidHighways == true
-    -- Turn rules (Route.setTurns) that cannot be read are not guessed at either; rules that ask nothing are none.
+    -- Turn rules (Route.setTurns): rules that ask nothing are none. Rules that cannot be read are not guessed at, and not
+    -- dropped either: the route is kept with them as they are (written back as read), Route refuses to work it out and
+    -- says so, and a choice in its Turns menu replaces them (the player's intent kept and flagged, not lost).
     if row.turns ~= nil then
         local turns, active = require("KnoxAtlas/Roads").checkTurns(row.turns)
-        if not turns then return nil end
-        row.turns = active and turns or nil
+        if turns then row.turns = active and turns or nil end
     end
     local next = 1
     for _, stop in ipairs(row.stops) do if stop.id >= next then next = stop.id + 1 end end

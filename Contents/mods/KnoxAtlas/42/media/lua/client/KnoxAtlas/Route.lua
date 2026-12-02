@@ -199,16 +199,20 @@ local function startHeading()
     if not (Route.env.heading and Route.env.driving()) then return nil end
     local dx, dy = Route.env.heading()
     if type(dx) ~= "number" or type(dy) ~= "number" or not (math.abs(dx) < math.huge and math.abs(dy) < math.huge) or (dx == 0 and dy == 0) then return nil end
-    local deg = math.floor(math.atan2(dy, dx) * 180 / math.pi + 0.5) % 360
+    -- 0 to 359 written out: Kahlua's % keeps the sign of the left side, so -90 % 360 would stay -90 (docs/developing.md).
+    local deg = math.floor(math.atan2(dy, dx) * 180 / math.pi + 0.5)
+    deg = deg - 360 * math.floor(deg / 360)
     local r = deg * math.pi / 180
     return { vx = math.cos(r), vy = math.sin(r), deg = deg }
 end
 
-local function searchOptions(opts, incoming)
+-- `keptEnd`: the search starts at the end of a road kept as it was (approach only, a way to a road from where the road
+-- before it ends), which goes on as a junction does, not as a stop.
+local function searchOptions(opts, incoming, keptEnd)
     if not opts.turnActive then return opts end
     local out = {}
     for k, v in pairs(opts) do out[k] = v end
-    out.incoming = incoming
+    out.incoming, out.keptEnd = incoming, keptEnd or nil
     return out
 end
 
@@ -394,9 +398,16 @@ function Route.calculate(reason, scope)
         local bad
         opts, bad = options()
         if not opts then
-            Log.step("route not calculated", { reason = reason, why = bad })
+            -- Said once for the plan and reason (the trip asks again a few times a second while there is no leg).
+            local again = Route.refused and Route.refused.plan == Route.plan and Route.refused.why == bad
+            Route.refused = { plan = Route.plan, why = bad }
+            if not again then
+                Log.step("route not calculated", { reason = reason, why = bad })
+                if Route.onRefuse then Route.onRefuse(bad) end
+            end
             return false
         end
+        Route.refused = nil
     end
     local before = Route.legs
     Route.legs, Route.length, Route.busy = {}, 0, false
@@ -760,7 +771,10 @@ end
 -- revision } or nil when the change does nothing. Legs that nothing changed for are
 -- reused. Route.apply puts a preview in place only if the route has not changed since.
 Route.previewSerial = 0
-function Route.preview(change, done, serial)
+-- `how.sameRoad`: once the copy's legs are worked out, each is compared with the leg on screen for the same stop, a few
+-- points a step (Route.comparer): `p.sameRoad` when every one is the same way (an edit of weights that moves nothing on the
+-- road, the Turns menu).
+function Route.preview(change, done, serial, how)
     if not Route.exists() then return false, "no route" end
     -- Each preview asked for is numbered; one finishing after a newer one was asked for
     -- is for an older question and is dropped.
@@ -938,7 +952,20 @@ function Route.preview(change, done, serial)
             return false
         end
         local input = list[i]
-        if not input then return true end
+        if not input then
+            -- The road the copy gives against the road on screen, when asked and the legs on screen are for these stops.
+            if not (how and how.sameRoad and aligned and not p.unchanged and #p.legs == #Route.legs) then return true end
+            if Route.version ~= p.revision then return true end
+            local k = p.sameK or 1
+            local leg = Route.legs[k]
+            if not leg then p.sameRoad = true return true end
+            p.sameCompare = p.sameCompare or Route.comparer(leg, p.legs[k])
+            local verdict = p.sameCompare(Route.COMPARE)
+            if verdict == nil then return false end
+            if not verdict then return true end
+            p.sameK, p.sameCompare = k + 1, nil
+            return false
+        end
         if opts.turnActive then arriving(input, i == 1 and start or (p.legs[i - 1] and p.legs[i - 1].arrival) or nil) end
         local reuse = same[input.sig]
         if reuse then
@@ -994,6 +1021,7 @@ function Route.preview(change, done, serial)
         -- A change that moves nothing the router reads (`unchanged`), or an area added that the router, asked again for each leg on
         -- screen with its own inputs, leaves the same (`far`), is put on the legs on screen, which are kept as they are; the copy's
         -- stops and its road choices are put on them (Route.apply). Not when legs are being worked out, or are not for these stops.
+        p.sameCompare, p.sameK = nil, nil
         p.keep = ((p.unchanged or p.far) and aligned) and list or nil
         Route.previewing = p
         if p.far then
@@ -1046,7 +1074,9 @@ function Route.apply(p)
                     end
                 end
             end
-            l.stop, l.vias, l.missing = n.stop, chosen, n.missing
+            -- Its label stays its own as well: a leg made without a chosen road still goes without it (GPT's review: the copy's
+            -- input, with the road back, cleared it).
+            l.stop, l.vias, l.missing = n.stop, chosen, l.madeMissing or n.missing
             if l.input then l.input.stop, l.input.choices = n.stop, chosen end
         end
         Log.step("route preview applied", { length = Util.round(Route.length or 0), revision = Route.version, kept = "the legs on screen" })
@@ -1120,7 +1150,7 @@ rawApproachJob = function(input, opts, old, j, joinLength)
         if hx ~= 0 or hy ~= 0 then heading = { hx, hy } end
     end
     local incoming = old.viaArrivals and old.viaArrivals[#old.viaArrivals]
-    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, searchOptions(opts, incoming), {}, {}, {}, heading)
+    local step, result = Roads.routeJob(jx, jy, input.tx, input.ty, searchOptions(opts, incoming, true), {}, {}, {}, heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then
@@ -1209,7 +1239,7 @@ rawEntryJob = function(input, opts, old, span)
     if span.from then intervals[1] = { span.from, span.to } end
     local incoming = input.incoming
     if span.jA then incoming = old.viaArrivals and old.viaArrivals[span.k - 1] end
-    local step, result = Roads.routeJob(sx, sy, ex, ey, searchOptions(opts, incoming), { span.via }, { span.dir }, intervals, span.heading)
+    local step, result = Roads.routeJob(sx, sy, ex, ey, searchOptions(opts, incoming, span.jA ~= nil), { span.via }, { span.dir }, intervals, span.heading)
     local whole, wholeOut = nil, nil
     return function()
         if whole then

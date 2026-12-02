@@ -134,14 +134,36 @@ function Game.sampleSpeed(player, now)
     speeds[#speeds + 1] = kmh / 3.6
     if #speeds > 16 then table.remove(speeds, 1) end
 end
--- The way the vehicle is travelling, from where it was over the last two seconds (eight looks a quarter of a second
--- apart, paused time left out): the way it moved, not the way it faces, so reversing is travelling backwards. Once it
--- has moved HEADING_MOVE tiles in that time, that way is kept while the player stays in a vehicle, so a vehicle stopped
--- at a stop still has the way it arrived (a stop reached, the next leg starts with it). Nil on foot, and in a vehicle
--- that has not yet moved that far since the player got in: not known.
-local tracks, lastHeading, HEADING_MOVE = {}, nil, 2
+-- The way the vehicle faces, on the map: `BaseVehicle:getForwardVector(Vector3f)` is the third column of its physics
+-- rotation (javap, 42.22.2), and the game's own `isPointLeftOfCenter` and `isInvalidChunkAhead` read its x and z as the
+-- map's x and y, ahead of the vehicle; the vanilla Lua makes a `Vector3f.new()` and reads it with `:x()` and `:z()`
+-- (DebugUIs). Read from the bytecode and the vanilla Lua; not yet run in the game. Nil, said once, if the call fails.
+local forward, facingFailed = nil, false
+function Game.facing(vehicle)
+    local ok, fx, fy = pcall(function()
+        forward = forward or Vector3f.new()
+        local v = vehicle:getForwardVector(forward)
+        return v:x(), v:z()
+    end)
+    if not ok then
+        if not facingFailed then Log.warn("heading", { what = "the vehicle's facing not read", why = tostring(fx), using = "the way it moved" }) end
+        facingFailed = true
+        return nil
+    end
+    if type(fx) ~= "number" or type(fy) ~= "number" or (fx == 0 and fy == 0) then return nil end
+    return fx, fy
+end
+-- The way the vehicle is going to drive, for the first leg (Route.env.heading): the way it faces, so that a vehicle
+-- reversed out of a driveway is not taken to be heading backwards (Opus review). Only if the facing cannot be read, the
+-- way it moved over the last two seconds (eight looks a quarter of a second apart, paused time left out), once that is
+-- HEADING_MOVE tiles or more, kept while the player stays in that vehicle (another vehicle starts again). Nil on foot,
+-- and when neither is known.
+local tracks, lastHeading, tracked, HEADING_MOVE = {}, nil, nil, 2
 function Game.sampleHeading(player)
-    if not player:getVehicle() then tracks, lastHeading = {}, nil return end
+    local vehicle = player:getVehicle()
+    -- Another vehicle (or none) is another heading: a vehicle standing still has not moved any way yet.
+    if vehicle ~= tracked then tracks, lastHeading, tracked = {}, nil, vehicle end
+    if not vehicle then return end
     if isGamePaused() then return end
     tracks[#tracks + 1] = { player:getX(), player:getY() }
     if #tracks > 8 then table.remove(tracks, 1) end
@@ -150,7 +172,12 @@ function Game.sampleHeading(player)
     if dx * dx + dy * dy >= HEADING_MOVE * HEADING_MOVE then lastHeading = { dx, dy } end
 end
 function Game.heading()
-    if not Game.driving() or not lastHeading then return nil end
+    local player = Game.player()
+    local vehicle = player and player:getVehicle()
+    if not vehicle then return nil end
+    local fx, fy = Game.facing(vehicle)
+    if fx then return fx, fy end
+    if not lastHeading or tracked ~= vehicle then return nil end
     return lastHeading[1], lastHeading[2]
 end
 
@@ -2101,6 +2128,16 @@ local function budgets()
 end
 
 local fast, slow, minute, autosave, ruleCheck = 0, 0, 0, 0, 0
+-- What runs four times a second for the player. The vehicle's heading is read before the trip is: reaching a stop starts
+-- the next leg's calculation, which starts with that heading (GPT's review: read after, the next leg began with the look
+-- before, a corner short).
+function Game.fastTick(player, now)
+    Log.guard("heading", Game.sampleHeading, player)
+    Log.guard("trip", Trip.update, player:getX(), player:getY(), player:getZ())
+    Log.guard("speed", Game.sampleSpeed, player, now)
+    Log.guard("sightings", Game.sight, player)
+    Log.guard("legs", Game.timeLegs, player, now)
+end
 function Game.tick()
     local now = getTimestampMs()
     if Game.loadAt and now >= Game.loadAt and Game.player() then
@@ -2114,11 +2151,7 @@ function Game.tick()
     if not player then return end
     if now - fast >= 250 then
         fast = now
-        Log.guard("trip", Trip.update, player:getX(), player:getY(), player:getZ())
-        Log.guard("speed", Game.sampleSpeed, player, now)
-        Log.guard("heading", Game.sampleHeading, player)
-        Log.guard("sightings", Game.sight, player)
-        Log.guard("legs", Game.timeLegs, player, now)
+        Game.fastTick(player, now)
         -- The minimap follows speed even with the world map closed.
         if Game.onFastTick then Log.guard("fast", Game.onFastTick) end
         if not isGamePaused() then

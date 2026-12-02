@@ -582,6 +582,15 @@ local function tripView()
                     Menus.open(choices, { surface = "trip", focus = list }, sx, sy)
                 end }
         end
+        -- A leg with no way only because the route's turn rules refuse turning back at a junction: the same, with its ways
+        -- out (Actions.turnWaysOut).
+        if leg.direct and leg.why == "no route under turn rules" then
+            local stop = leg.stop
+            rows[#rows + 1] = { title = t("turnConflict"), sub = t("conflictTag"), color = Theme.bad, icon = "map_exclamation", run = function() Actions.centerOn(stop.x, stop.y) end,
+                menu = function(_, sx, sy, list)
+                    Menus.open(explained({ t("turnConflictHelp") }, Actions.turnWaysOut(stop)), { surface = "trip", focus = list }, sx, sy)
+                end }
+        end
     end
     local risk = Navigate.riskRow()
     if risk then rows[#rows + 1] = risk end
