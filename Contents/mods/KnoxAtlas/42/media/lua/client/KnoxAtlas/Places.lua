@@ -206,6 +206,7 @@ end
 function Places.loadJob()
     local list, f, step, out = files(), 1, nil, nil
     Places.list, Places.routes, Places.collections, Places.searches, Places.progress, Places.hiddenFolders, Places.nextId = {}, {}, {}, {}, {}, {}, 1
+    Places.membersChanged = nil
     Places.loading = true
     return function()
         local file = list[f]
@@ -370,7 +371,7 @@ local function written(v) return (type(v) == "string" and v ~= "") or (type(v) =
 
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
 -- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
--- of that id by name and position), rememberedMembers (containers and vehicles,
+-- of that id by name), rememberedMembers (containers and vehicles,
 -- each once however many collections hold it, as Places.observedMembers), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
 -- places that go, and the hidden folders), searches (collections that came from one) }.
@@ -414,12 +415,13 @@ function Places.exportRowsCounted(full)
             -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                -- A saved place goes only as the shown place it names: the same id, name and position within a tile. An id
-                -- alone may be another world's place (an imported collection), whose name and position would go out with it.
+                -- A saved place goes only as the shown place it names, by its id and name (as Select.resolve finds it: an id
+                -- alone may be another world's place, from an imported collection), and as this world has it: the place's own
+                -- name, position and key, never what the member was given.
                 local place = m.kind == "saved" and kept[m.id] or nil
-                local same = place and m.title == place.name and type(m.x) == "number" and type(m.y) == "number"
-                    and math.abs(m.x - place.x) <= 1 and math.abs(m.y - place.y) <= 1
-                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or same) then
+                if place and m.title == place.name then
+                    members[#members + 1] = { key = "saved:" .. tostring(place.id), kind = "saved", id = place.id, title = place.name, x = place.x, y = place.y }
+                elseif PLAIN_KINDS[m.kind] and m.kind ~= "saved" then
                     members[#members + 1] = m
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1
@@ -623,6 +625,10 @@ function Places.save()
     if pruned then Places.setFolderShown("", true) end
     write("ids", { { next = Places.nextId } })
     local ok = write("places", Places.list)
+    if Places.membersChanged then
+        Places.membersChanged = false
+        ok = write("collections", Places.collections) and ok
+    end
     return write("routes", Places.routes) and ok
 end
 
@@ -653,6 +659,18 @@ function Places.change(place, field, value, later)
         if value == "" and field ~= "name" then value = nil end
     end
     Log.step("place changed", { id = place.id, field = field, from = place[field], to = value })
+    -- The collections that hold it say its name and position: they follow (a member is found by its id and name).
+    if field == "name" or field == "x" or field == "y" then
+        local was = field == "name" and place.name or nil
+        for _, c in ipairs(Places.collections) do
+            for _, m in ipairs(c.members or {}) do
+                if type(m) == "table" and m.kind == "saved" and m.id == place.id and m.title == (was or place.name) then
+                    m[field == "name" and "title" or field] = value
+                    Places.membersChanged = true
+                end
+            end
+        end
+    end
     place[field] = value
     -- A place moved is found again where it is now (the map keeps the places by square of the world).
     if field == "x" or field == "y" then Places.moved = (Places.moved or 0) + 1 end

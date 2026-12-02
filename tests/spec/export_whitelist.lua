@@ -346,24 +346,48 @@ test("remembered members are counted by kind and id, not by the key a file gave 
     worldName = "Test"
 end)
 
-test("a saved-place member goes in a plain export only as the shown place of its id, name and position", function()
+test("a saved-place member goes in a plain export as the shown place it names, with the place's own name, position and key", function()
     files = {} worldName = "One" Store.open(1) Places.load()
-    local home = Places.add("Home", 100, 200, 0)
-    -- By hand: the first is Home as saved; the second is Home one tile off, the same place; the rest carry Home's id but
-    -- are another world's place (another name, or 2 tiles off in x or in y, or no position), so they are held back.
-    Places.saveCollection("Imported", {
-        { key = "saved:a", kind = "saved", id = home.id, title = "Home", x = 100, y = 200 },
-        { key = "saved:b", kind = "saved", id = home.id, title = "Home", x = 101, y = 199 },
-        { key = "saved:c", kind = "saved", id = home.id, title = "Their bunker", x = 100, y = 200 },
-        { key = "saved:d", kind = "saved", id = home.id, title = "Home", x = 102, y = 200 },
-        { key = "saved:e", kind = "saved", id = home.id, title = "Home", x = 100, y = 198 },
-        { key = "saved:f", kind = "saved", id = home.id, title = "Home" } }, nil, 6)
+    local garage = Places.add("Garage", 50, 60, 0)
+    local hidden = Places.add("Hidden", 70, 80, 0)
+    hidden.hidden = true
+    -- A collection-only file from another world: its member has the id and name of the shown Garage, one tile east, under
+    -- its own key. Imported, nothing maps its id, so it keeps it.
+    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 4, members = {
+        { key = "foreign-snapshot-key", kind = "saved", id = garage.id, title = "Garage", x = 51, y = 60 },
+        { key = "foreign-2", kind = "saved", id = garage.id, title = "Their bunker", x = 51, y = 60 },
+        { key = "foreign-3", kind = "saved", id = hidden.id, title = "Hidden", x = 70, y = 80 },
+        { key = "foreign-4", kind = "saved", id = 999, title = "Nowhere", x = 1, y = 1 } } } })
+    assert(Places.importApply(plan))
     local rows, left = Places.exportRowsCounted(false)
     local plain = collectionOf(rows)
-    eq(#plain.members, 2) eq(plain.members[1].key, "saved:a") eq(plain.members[2].key, "saved:b") eq(plain.total, 2)
-    eq(left.savedMembers, 4)
-    assert(not Json.encode(rows):find("Their bunker", 1, true), "another world's name stays out")
-    eq(#collectionOf(Places.exportRows(true)).members, 6, "a full export carries them as they are")
+    -- By hand: the first is the Garage, written as this world has it; the others are another name for its id, a hidden
+    -- place and an id no place has: held back.
+    eq(#plain.members, 1) eq(plain.total, 1)
+    same(plain.members[1], { key = "saved:" .. garage.id, kind = "saved", id = garage.id, title = "Garage", x = 50, y = 60 }, "the Garage as saved here")
+    eq(left.savedMembers, 3)
+    local text = Json.encode(rows)
+    for _, foreign in ipairs({ "foreign-snapshot-key", "foreign-2", "Their bunker", "Nowhere", "51" }) do
+        eq(text:find(foreign, 1, true), nil, foreign .. " in the plain export")
+    end
+    worldName = "Test"
+end)
+
+test("a saved place renamed or moved stays in its collections, there and in a plain export", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
+    assert(Places.change(shed, "name", "Barn"))
+    assert(Places.change(shed, "x", 20))
+    local m = Places.collections[1].members[1]
+    eq(m.title, "Barn") eq(m.x, 20) eq(m.y, 10)
+    local rows, left = Places.exportRowsCounted(false)
+    same(collectionOf(rows).members[1], { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Barn", x = 20, y = 10 })
+    eq(left.savedMembers, 0)
+    -- Written: read back from the file, the member is the place as it is now.
+    Places.load()
+    m = Places.collections[1].members[1]
+    eq(m.title, "Barn") eq(m.x, 20)
     worldName = "Test"
 end)
 
