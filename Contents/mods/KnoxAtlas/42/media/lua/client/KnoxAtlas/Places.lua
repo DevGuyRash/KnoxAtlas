@@ -240,7 +240,7 @@ function Places.loadJob()
                         place = line.place, why = "the id of a place here with another name or position; held back from a plain export" })
                 else
                     Log.info("places", { what = "collection members brought up to their place", collection = line.collection, id = line.id, members = line.n,
-                        before = line.before, after = line.after, why = "the place was renamed or moved and the collections did not follow" })
+                        before = line.before, after = line.after, why = "the place was renamed or moved and the collections were not written after it" })
                 end
                 qi, units = qi + 1, units - Places.RECONCILE_LINE
             elseif p then
@@ -259,16 +259,14 @@ function Places.loadJob()
                     ci, mi, units = ci + 1, 1, units - 1
                 else
                     -- The places file is written before the collections file, and holds what the collections may still say for a
-                    -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place. So
-                    -- is one whose name or position (within a tile), not both, differs from the place's: a rename or a move of it
-                    -- that the collections did not follow (2.6.1 never made them follow). A member with the id of a place here and
-                    -- another name and another position may be another world's place (a collection imported before imports let go
-                    -- of such ids) or one deleted before the id was given again (ids.txt lost): kept as it is, never rewritten, said.
+                    -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place.
+                    -- Nothing else is evidence: any other member with the id of a place here and another name or position may be
+                    -- another world's place (a collection imported before imports let go of such ids), one deleted before its id
+                    -- was given again (ids.txt lost), or the player's own place renamed or moved under 2.6.1, which never made
+                    -- members follow; which, nothing on disk says. Kept as it is, never rewritten, held back, and said.
                     local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
                     if place and not sameAs(m, place.name, place.x, place.y) then
-                        local named = m.title == place.name
-                        local near = type(m.x) == "number" and type(m.y) == "number" and math.abs(m.x - place.x) <= 1 and math.abs(m.y - place.y) <= 1
-                        local brought = (place.was and sameAs(m, place.was.title, place.was.x, place.was.y)) or named or near
+                        local brought = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
                         local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
                         local g = groups[key]
                         if not g then

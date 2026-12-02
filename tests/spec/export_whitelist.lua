@@ -451,8 +451,11 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     assert(old.saveCollection("Mine", { { key = "saved:1", kind = "saved", id = 1, title = "Local Garage", x = 50, y = 60 } }, nil, 1))
     assert(old.change(g, "name", "Workshop"))
     -- 2.6.1's own importer, over this world's files: a collection-only file whose member is another world's place 1.
-    local plan = old.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 1, members = {
-        { key = "saved:1", kind = "saved", id = 1, title = "Foreign Stash", x = 900, y = 800 } } } })
+    -- And two more like it: another world's place 1 with the local name elsewhere, and one with another name at the same position.
+    local plan = old.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 3, members = {
+        { key = "saved:1", kind = "saved", id = 1, title = "Foreign Stash", x = 900, y = 800 },
+        { key = "saved:1", kind = "saved", id = 1, title = "Workshop", x = 900, y = 800 },
+        { key = "saved:1", kind = "saved", id = 1, title = "Their shed", x = 50, y = 60 } } } })
     assert(old.importApply(plan))
     local Log = require "KnoxAtlas/Log"
     local sink, said = Log.sink, {}
@@ -461,8 +464,9 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     Log.sink = sink
     local function member() for _, c in ipairs(Places.collections) do if c.name == "Theirs" then return c.members[1] end end end
     local function mine() for _, c in ipairs(Places.collections) do if c.name == "Mine" then return c.members[1] end end end
-    -- By hand: Mine's member differs from the Workshop only in its name: a rename it did not follow, brought up.
-    eq(mine().title, "Workshop") eq(mine().x, 50)
+    -- By hand: nothing in the files says which members are this world's Workshop: 2.6.1's own stale member (Local Garage at
+    -- 50,60) and the three foreign ones are all kept as they are, and held back from a plain export.
+    eq(mine().title, "Local Garage") eq(mine().x, 50)
     eq(member().id, 1, "2.6.1 kept the foreign id")
     eq(member().title, "Foreign Stash") eq(member().x, 900) eq(member().y, 800)
     local found = false
@@ -473,11 +477,15 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     local rows, left = Places.exportRowsCounted(false)
     local carried = {}
     for _, r in ipairs(rows) do if r.t == "collection" then carried[r.name] = #r.members end end
-    eq(carried.Theirs, 0) eq(carried.Mine, 1) eq(left.savedMembers, 1) eq(left.unsavedPlaces, 1)
+    eq(carried.Theirs, 0) eq(carried.Mine, 0) eq(left.savedMembers, 4) eq(left.unsavedPlaces, 4)
     -- Saved (the place edited) and read again: the foreign member is as it was.
     assert(Places.change(Places.list[1], "note", "a note"))
     Places.load()
     eq(member().title, "Foreign Stash", "never rewritten") eq(member().x, 900)
+    eq(mine().title, "Local Garage", "never rewritten")
+    local theirs
+    for _, c in ipairs(Places.collections) do if c.name == "Theirs" then theirs = c.members end end
+    eq(theirs[2].title, "Workshop") eq(theirs[2].x, 900) eq(theirs[3].title, "Their shed") eq(theirs[3].x, 50)
     worldName = "Test"
 end)
 
