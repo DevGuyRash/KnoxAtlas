@@ -1359,6 +1359,25 @@ test("a revisit counted in a scope no hypothesis weighs leaves the pairing intac
     end
 end)
 
+test("support weighed while the interval could not be read stays paired after an ordinary revisit once it can", function()
+    disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+    reload(100)
+    -- The interval unreadable: the revisit's generation is "?", and it is weighed into the fallback hypothesis "?/s0/w0".
+    eq(Revisit.observe("?|mp|kitchen|1", "fallback", 100.5, true), "counted")
+    Revisit.weigh(76, 100, true)
+    periodic()
+    -- Then the rules are read (168 hours, 5 items, 0 hours seen): an ordinary revisit, counted in that generation, not weighed.
+    eq(Revisit.noteRules({ interval = 168, maxItems = 5, seenHours = 0 }), "first")
+    eq(Revisit.observe("168/5/0|mp|kitchen|1", "ordinary", 100.6, false), "counted")
+    periodic()
+    reload(101)
+    eq(Revisit.scores["168/5/0|mp"].n, 1, "the ordinary revisit was saved")
+    eq(Revisit.scores["?|mp"].n, 1)
+    eq(#Revisit.Mechanics.entries, 1)
+    eq(Revisit.Mechanics.entries[1].id, "?/s0/w0", "still paired")
+    eq(Revisit.Mechanics.entries[1].h.n, 1)
+end)
+
 test("a weighed scope's count changed without weighing writes the sidecar again, and stays paired", function()
     disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
     reload(100)
