@@ -202,15 +202,54 @@ local function files()
     }
 end
 
--- Everything saved, as a job: one file after another, a line a step.
+-- Everything saved, as a job: one file after another, a line a step; then the collections' saved-place members brought up to
+-- their places, RECONCILE a step.
+Places.RECONCILE = 200
 function Places.loadJob()
     local list, f, step, out = files(), 1, nil, nil
     Places.list, Places.routes, Places.collections, Places.searches, Places.progress, Places.hiddenFolders, Places.nextId = {}, {}, {}, {}, {}, {}, 1
     Places.membersChanged = nil
     Places.loading = true
+    -- The places by id, then where the walk over the members is, and how many it changed.
+    local byId, pi, ci, mi, changed = nil, 1, 1, 1, 0
+    local function reconcile()
+        if not byId then byId = {} end
+        for _ = 1, Places.RECONCILE do
+            local p = Places.list[pi]
+            if p then
+                if p.id ~= nil then byId[p.id] = p end
+                pi = pi + 1
+            else
+                local c = Places.collections[ci]
+                if not c then
+                    if changed > 0 then
+                        -- The places file and the collections file are written one after the other: a member left behind by a
+                        -- rename or move whose collections write was lost is the place of its id as it is now (an import keeps
+                        -- no id of another world's place). Written by the next save.
+                        Places.membersChanged = true
+                        Log.info("places", { what = "collection members brought up to their places", members = changed })
+                    end
+                    return true
+                end
+                local m = (c.members or {})[mi]
+                if m == nil then
+                    ci, mi = ci + 1, 1
+                else
+                    local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
+                    if place and (m.title ~= place.name or m.x ~= place.x or m.y ~= place.y) then
+                        m.title, m.x, m.y = place.name, place.x, place.y
+                        changed = changed + 1
+                    end
+                    mi = mi + 1
+                end
+            end
+        end
+        return false
+    end
     return function()
         local file = list[f]
         if not file then
+            if not reconcile() then return false end
             Places.loading = false
             return true
         end

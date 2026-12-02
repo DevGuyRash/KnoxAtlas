@@ -393,11 +393,37 @@ test("a rename whose collections write was lost before a crash keeps the member 
     Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
     losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), false) end)
     -- The game ends here: the places file says Barn, the collections file Shed.
+    local saved = files["KnoxAtlas/" .. Store.world .. "/collections.txt"]
+    assert(saved and saved:find('"title":"Shed"', 1, true), "the collections file holds the old name")
     Places.load()
-    eq(Places.list[1].name, "Barn") eq(Places.collections[1].members[1].title, "Shed")
+    -- Loaded, the member is the place of its id as it is now, and the next save writes it so.
+    eq(Places.list[1].name, "Barn") eq(Places.collections[1].members[1].title, "Barn")
     local rows, left = Places.exportRowsCounted(false)
     same(collectionOf(rows).members, { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Barn", x = 10, y = 10 } })
     eq(left.savedMembers, 0)
+    eq(Places.save(), true)
+    assert(files["KnoxAtlas/" .. Store.world .. "/collections.txt"]:find('"title":"Barn"', 1, true), "written")
+    worldName = "Test"
+end)
+
+test("the load brings members up to their places a bounded number a step", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local barn = Places.add("Barn", 10, 10, 0)
+    local members = {}
+    for i = 1, 100 do members[i] = { key = "saved:" .. barn.id, kind = "saved", id = barn.id, title = "Shed", x = 10, y = 10 } end
+    Places.saveCollection("Many", members, nil, 100)
+    local was = Places.RECONCILE
+    Places.RECONCILE = 10
+    local step, most, before = Places.loadJob(), 0, 0
+    repeat
+        local done = step()
+        local now = 0
+        for _, m in ipairs((Places.collections[1] or { members = {} }).members) do if m.title == "Barn" then now = now + 1 end end
+        most, before = math.max(most, now - before), now
+    until done
+    Places.RECONCILE = was
+    -- By hand: 100 members, at most 10 a step (fewer in the step that also reads the one place).
+    eq(before, 100) eq(most <= 10, true)
     worldName = "Test"
 end)
 
