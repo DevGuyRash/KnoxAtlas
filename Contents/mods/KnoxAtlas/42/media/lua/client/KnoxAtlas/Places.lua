@@ -303,6 +303,20 @@ end
 -- names and positions only. A route's tags
 -- go too, and so do the ids of its saving and its trip (rid, trip, from), which hold the
 -- real time they were made at and mean nothing in another world.
+-- The kinds of collection member a plain export keeps (Picked.lua lists them all): not remembered containers or vehicles,
+-- which are what this player saw.
+local PLAIN_KINDS = { item = true, place = true, street = true, saved = true, route = true, building = true, room = true, fixture = true, listed = true }
+
+-- How many collection members only a full export carries (remembered containers and vehicles, and kinds a plain export
+-- does not know), for the export's question.
+function Places.observedMembers()
+    local n = 0
+    for _, c in ipairs(Places.collections) do
+        for _, m in ipairs(c.members or {}) do if type(m) == "table" and not PLAIN_KINDS[m.kind] then n = n + 1 end end
+    end
+    return n
+end
+
 function Places.exportRows(full)
     local rows = { { t = "knoxatlas", format = 1 } }
     local kept = {}
@@ -325,12 +339,14 @@ function Places.exportRows(full)
         local r = Places.cleanCollection(c)
         if not full then
             r.query = nil
-            -- Observations and hidden places are not given away by a collection either.
+            -- Observations and hidden places are not given away by a collection either: only the kinds of member that are
+            -- names and positions anyone could look up go (an allow list, so a kind from another file or a later version does
+            -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                if m.kind ~= "container" and m.kind ~= "vehicle" and (m.kind ~= "saved" or kept[m.id]) then members[#members + 1] = m end
+                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or kept[m.id]) then members[#members + 1] = m end
             end
-            r.members = members
+            r.members, r.total = members, #members
         end
         r.t = "collection"
         rows[#rows + 1] = r

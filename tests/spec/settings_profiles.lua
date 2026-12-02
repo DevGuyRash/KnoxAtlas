@@ -741,7 +741,7 @@ test("exporting asks first, and the dates go only when chosen", function()
     Ask.choose = function(_, text, l1, f1, l2, f2) asked, choices = text, { { l1, f1 }, { l2, f2 } } end
     eq(Game.exportProfiles(), true)
     Ask.choose = was
-    eq(asked, "Export 1 settings profiles to a new file? It holds each profile's name and settings, nothing seen or saved in any world. The dates they were saved can go too.")
+    eq(asked, "Export 1 settings profile to a new file? It holds the profile's name and settings, nothing seen or saved in any world. The date it was saved can go too.")
     eq(choices[1][1], "Names and settings") eq(choices[2][1], "With the dates")
     eq(Options.exportRows(false)[2].at, nil, "no date unless chosen")
     eq(Options.exportRows(true)[2].at, p.at)

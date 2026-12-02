@@ -164,7 +164,9 @@ test("a collection goes through a file and back as made, with its search in a fu
     files = {} worldName = "One" Store.open(1) Places.load()
     Places.saveCollection("Tools", collection().members, "kind:item cat:tool", 12)
     local plain = collectionOf(Places.exportRows(false))
-    c.query, c.members, c.t = nil, { c.members[1] }, "collection"
+    -- The count is of what a plain export carries (the Opus review: the search's total of 12 told how many were held back):
+    -- one member goes, so the total is 1.
+    c.query, c.members, c.t, c.total = nil, { c.members[1] }, "collection", 1
     same(plain, c, "the plain collection")
     worldName = "Test"
 end)
@@ -305,6 +307,19 @@ test("a route written by hand with foreign fields at every level is exported as 
             vias = {}, avoid = { { x = 50, y = 60, soft = true } }, prefer = {}, areas = { { x = 70, y = 80, r = 30 } } }, "exported (full = " .. tostring(full) .. ")")
         assert(not string.find(Json.encode(Places.exportRows(full)), "SECRET", 1, true), "a foreign field was exported")
     end
+    worldName = "Test"
+end)
+
+test("a plain export keeps only kinds of member it knows to be names and positions; the question counts what only a full export carries", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    Places.saveCollection("Mixed", {
+        { key = "item:Base.Nails", kind = "item", id = "Base.Nails", title = "Nails", x = 1, y = 1 },
+        { key = "container:k1", kind = "container", id = "k1", title = "Crate", x = 2, y = 2 },
+        { key = "future:z", kind = "future", id = "z", title = "From a later version", x = 3, y = 3 } }, nil, 3)
+    local plain = collectionOf(Places.exportRows(false))
+    eq(#plain.members, 1) eq(plain.members[1].kind, "item") eq(plain.total, 1)
+    eq(#collectionOf(Places.exportRows(true)).members, 3, "a full export keeps them all")
+    eq(Places.observedMembers(), 2, "the remembered crate and the kind a plain export does not know")
     worldName = "Test"
 end)
 
