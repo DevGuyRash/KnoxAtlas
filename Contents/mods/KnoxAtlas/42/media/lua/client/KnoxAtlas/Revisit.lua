@@ -82,8 +82,27 @@ local function shares(list, n)
     return sum
 end
 
-function Mechanics.accept(row)
-    if (row.proof ~= nil and type(row.proof) ~= "string") or (row.weighed ~= nil and type(row.weighed) ~= "string") or type(row.id) ~= "string" or type(row.h) ~= "table" or not Util.whole(row.h.n, 0, 1e12) then return nil end
+-- A proof as written ([[scope, count], ...]): the list, or nil when the text is not one. Every entry the text declares is
+-- there (no null the decoder would drop, read by index, nothing but the list's own keys) and is a scope and a whole count.
+local function proofList(text)
+    if type(text) ~= "string" or Json.hasNull(text) then return nil end
+    local list = Json.decode(text)
+    if type(list) ~= "table" then return nil end
+    local n = #list
+    for k in pairs(list) do if not Util.whole(k, 1, n) then return nil end end
+    for i = 1, n do
+        local p = list[i]
+        if type(p) ~= "table" or type(p[1]) ~= "string" or not Util.whole(p[2], 0, 1e12) then return nil end
+        for k in pairs(p) do if k ~= 1 and k ~= 2 then return nil end end
+    end
+    return list
+end
+
+-- `line`, when Store gives it, is the text the row was read from: a null in it is an entry the decoder dropped, so the row
+-- is not what was written.
+function Mechanics.accept(row, _, line)
+    if type(line) == "string" and Json.hasNull(line) then return nil end
+    if (row.proof ~= nil and not proofList(row.proof)) or (row.weighed ~= nil and not proofList(row.weighed)) or type(row.id) ~= "string" or type(row.h) ~= "table" or not Util.whole(row.h.n, 0, 1e12) then return nil end
     local h = row.h
     if not h.c then
         if row.id ~= "unknown legacy" and string.sub(row.id, 1, 7) ~= "legacy/" then return nil end
@@ -142,12 +161,11 @@ end
 -- and every fallback scope loaded that it does not list has none; and the scopes it lists. A proof
 -- that cannot be read pairs nothing.
 local function provenBy(text)
-    local list = type(text) == "string" and Json.decode(text) or nil
-    if type(list) ~= "table" then return false end
-    for k in pairs(list) do if not Util.whole(k, 1, #list) then return false end end
+    local list = proofList(text)
+    if not list then return false end
     local listed = {}
-    for _, p in ipairs(list) do
-        if type(p) ~= "table" or type(p[1]) ~= "string" or not Util.whole(p[2], 0, 1e12) then return false end
+    for i = 1, #list do
+        local p = list[i]
         local sc = Revisit.scores[p[1]]
         if (sc and sc.n or 0) ~= p[2] then return false end
         listed[p[1]] = true

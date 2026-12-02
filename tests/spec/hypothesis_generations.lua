@@ -198,4 +198,37 @@ test("a row carries the proof older versions compare whole, every scope's count,
     eq(R.Mechanics.entries[1].id, row.id)
 end)
 
+test("a null the decoder would drop, in a list or in a proof, sets the row aside as damaged", function()
+    local Store = require "KnoxAtlas/Store"
+    local files = {}
+    T.installGame({ files = function() return files end })
+    Store.open(100)
+    R.reset()
+    -- By hand: [24,48,null] declares three periods, so 12 phase weights; the eight there fit two, which is all the decoder
+    -- leaves. "[null]" declares one proof entry and decodes to none; [[a,1],null,[b,2]] declares three and has a hole.
+    local whole = { id = "?/s0/w0", proof = "[]", h = { n = 2, c = { 24, 48 }, phase = { 0, 0, 0, 0, 0, 0, 0, 0 }, never = 0.5, other = 0.5 } }
+    local cases = {
+        { from = '"c":[24,48]', to = '"c":[24,48,null]' },
+        { from = '"proof":"[]"', to = '"proof":"[null]"' },
+        { from = '"proof":"[]"', to = '"proof":"[[\\"?|mp\\",0],null,[\\"x|mp\\",0]]"' },
+        { from = '"proof":"[]"', to = '"proof":"["' },
+        { from = '"proof":"[]"', to = '"proof":"[[\\"?|mp\\",0,7]]"' },
+    }
+    local path, aside = Store.root .. Store.world .. "/mechanics.txt", Store.root .. Store.world .. "/mechanics.damaged.txt"
+    for _, case in ipairs(cases) do
+        Store.save("mechanics", { whole })
+        local at = string.find(files[path], case.from, 1, true)
+        assert(at, "the place to plant: " .. case.from)
+        files[path] = string.sub(files[path], 1, at - 1) .. case.to .. string.sub(files[path], at + #case.from)
+        local rows, damaged = Store.load("mechanics", R.Mechanics.accept)
+        eq(damaged, true, case.to) eq(#rows, 0, case.to)
+        assert(files[aside] and string.find(files[aside], case.to, 1, true), "kept aside: " .. case.to)
+        files[aside] = nil
+    end
+    -- The same row whole is read.
+    Store.save("mechanics", { whole })
+    local rows, damaged = Store.load("mechanics", R.Mechanics.accept)
+    eq(damaged, false) eq(#rows, 1)
+end)
+
 T.finish()
