@@ -417,20 +417,27 @@ end
 -- would take far more. (The first two serve only what a frame waits for: prepNow.) The job lives only inside the
 -- drawing that started it: `rest` ends it there, so it never stays in Work's front lane for the frames after, where it
 -- would hold back the jobs behind it and every background job (Work.tick runs those only while the front lane is
--- empty). Its slices are the first slices of Work.now, out of what the frame has left. Until the frame has asked for
--- what it draws (`any` false: after the boxes, after the stretches), only what a frame waits for is served
--- (`Prep.now`), and the job ends when none of it is left: a refresh waiting in the later lane is not begun with the
--- slice before the zoom levels a new zoom needs are asked for, in the same frame, after it.
+-- empty). Its slices are the first slices of Work.now, out of what the frame has left. A drawing serves only what a frame
+-- waits for (`Prep.now`), and the job ends when none of it is left. The later lane (refreshes) is a background job
+-- (LATER_JOB, Work.add), which Work.tick runs at the start of a frame, before any map draws, and only while nothing waits in
+-- `Prep.now` (it ends itself if something does, and a drawing that finds work in the later lane adds it again): so a
+-- refresh never takes a slice before the zoom levels any map asked for, whichever map draws first or last, however many
+-- draw, and a map that stops drawing holds nothing back.
+local LATER_JOB = "mapprep later"
 local function prepNow()
     if not laneHead(Prep.now) then return true end
     prepStep()
     return laneHead(Prep.now) == nil
 end
-local function serve(any)
-    if Work.busy(JOB) then return end
-    if any then
-        if head() then Work.now(JOB, prepStep, nil, prepFailed) end
-    elseif laneHead(Prep.now) then Work.now(JOB, prepNow, nil, prepFailed) end
+local function prepLater()
+    if laneHead(Prep.now) or not laneHead(Prep.later) then return true end
+    prepStep()
+    return laneHead(Prep.later) == nil
+end
+local function serve()
+    if not Work.busy(JOB) and laneHead(Prep.now) then Work.now(JOB, prepNow, nil, prepFailed) end
+    -- Added only with nothing waiting in `Prep.now` (it would end itself at once, a line in the log each frame).
+    if not Work.busy(LATER_JOB) and laneHead(Prep.later) and not laneHead(Prep.now) then Work.add(LATER_JOB, prepLater, nil, prepFailed) end
 end
 local function rest()
     if Work.busy(JOB) then Work.cancel(JOB) end
@@ -520,6 +527,8 @@ local function carried(o)
 end
 local function wasIn(r, o)
     local p, lod = o.pts, o.lod
+    -- A discovered place alone between undiscovered ones (runsJob): no piece, nothing to stand in.
+    if #p < 4 then return 0 end
     local w = carried(o)
     if not w then
         wasEntry(r, o.known and lod or false, p[1], p[2], p[#p - 1], p[#p], o.x1, o.y1, o.x2, o.y2)
@@ -579,7 +588,7 @@ local function runsTask(leg)
                     -- What it passes on taken whole in one step: the next step if it does not fit in this one.
                     local w = carried(o)
                     if w and units > 0 and units + WAS_UNITS * (w.n + 2) > MATCH_STEP then return false end
-                    units = units + WAS_UNITS * wasIn(r, o) - 1
+                    units = units + math.max(1, WAS_UNITS * wasIn(r, o)) - 1
                 end
                 fromOld, j = ends, j + 1
             else
@@ -681,7 +690,7 @@ local function nearest(lod, level, tol)
 end
 
 local function stretchesOf(leg, run, level)
-    if run.lod[level] then return end
+    if run.lod[level] or #run.pts < 4 then return end
     local want = run.lodWant
     if not want then want = {} run.lodWant = want end
     if not asked(want[level], leg.pts) then
@@ -694,17 +703,32 @@ local function stretchesOf(leg, run, level)
     end
 end
 
--- Where a box is, as projected, against the panel widened by 10 pixels: 0 off it, 1 partly on it, 2 wholly on it.
+-- Where a box is, as projected, against the panel: 0 off it, 1 partly on it, 2 wholly on it. Nothing of the route is drawn
+-- outside the panel (line cuts every line to it), so a box off it by however little draws nothing and is left out.
 local function boxPlace(to, x1, y1, x2, y2, w, h)
     local ax, ay = to(x1, y1)
     local bx, by = to(x2, y1)
     local cx, cy = to(x1, y2)
     local dx, dy = to(x2, y2)
     local left, right, top, bottom = math.min(ax, bx, cx, dx), math.max(ax, bx, cx, dx), math.min(ay, by, cy, dy), math.max(ay, by, cy, dy)
-    if right < -10 or left > w + 10 or bottom < -10 or top > h + 10 then return 0 end
-    if left >= -10 and right <= w + 10 and top >= -10 and bottom <= h + 10 then return 2 end
+    if right < 0 or left > w or bottom < 0 or top > h then return 0 end
+    if left >= 0 and right <= w and top >= 0 and bottom <= h then return 2 end
     return 1
 end
+
+-- How far across a box is on the panel (the diagonal of the box around its corners, as projected), in pixels.
+local function boxAcross(to, x1, y1, x2, y2)
+    local ax, ay = to(x1, y1)
+    local bx, by = to(x2, y1)
+    local cx, cy = to(x1, y2)
+    local dx, dy = to(x2, y2)
+    return Util.dist(math.min(ax, bx, cx, dx), math.min(ay, by, cy, dy), math.max(ax, bx, cx, dx), math.max(ay, by, cy, dy))
+end
+
+-- Stretches (or old ones standing in) closer together on the panel than DENSE pixels each, on average over their group, are
+-- not drawn one by one while waiting: the group is one dotted mark, which shows as much at that size and costs a line, not
+-- a stretch's work each (zoomed far out a stretch is a fraction of a pixel).
+local DENSE = 4
 
 -- Whether any of a stretch can be on the panel (the box around it, as projected).
 local function stretchOnPanel(to, stretch, w, h) return boxPlace(to, stretch.x1, stretch.y1, stretch.x2, stretch.y2, w, h) > 0 end
@@ -738,13 +762,13 @@ local function visible(list, to, w, h, out, from)
     return n
 end
 
--- As `visible` for a leg's stretches, but a group wholly on the panel is one entry, -(its number + 1), in place of its
--- stretches (in a frame that waits for some of them, a group can be drawn as one mark: drawRoute); expanded in order,
--- the same as `visible`.
-local function shownRuns(list, to, w, h, out)
+-- The groups of a leg's stretches that can be on the panel (boxIn), each one entry, -(its number + 1), in order, into `out`,
+-- with `part[n]` true for one only partly on the panel (its stretches each looked at: groupRuns). How many. Expanded, the
+-- same stretches in the same order as `visible`.
+local function shownRuns(list, to, w, h, out, part)
     local n, groups, blocks = 0, list.groups, list.blocks
     if not groups then return 0 end
-    local count, ng = #list, #groups / 4
+    local ng = #groups / 4
     for b = 0, #blocks / 4 - 1 do
         local k = b * 4
         local inBlock = boxPlace(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4], w, h)
@@ -752,12 +776,9 @@ local function shownRuns(list, to, w, h, out)
             for g = b * GROUP, math.min(b * GROUP + GROUP, ng) - 1 do
                 k = g * 4
                 local inGroup = inBlock == 2 and 2 or boxPlace(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4], w, h)
-                if inGroup == 2 then n = n + 1 out[n] = -(g + 1)
-                elseif inGroup == 1 then
-                    for i = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
-                        local it = list[i]
-                        if boxPlace(to, it.x1, it.y1, it.x2, it.y2, w, h) > 0 then n = n + 1 out[n] = it end
-                    end
+                if inGroup > 0 then
+                    n = n + 1
+                    out[n], part[n] = -(g + 1), inGroup == 1
                 end
             end
         end
@@ -894,28 +915,33 @@ end
 -- walk ends once zoom work is held back (enough waits). So it looks at no more than the groups, and the stretches of
 -- those that wait or were just asked for, not at every stretch of the leg. Whether it stopped, and whether a group is not
 -- ready (the frame then waits, and draws its groups within EXPAND: drawRoute).
-local function request(leg, runs, shown, n, level)
+local function request(leg, runs, shown, part, ok, n, level, to, w, h)
     local ready = runs.ready
     if not ready then ready = {} runs.ready = ready end
     local done = ready[level]
     if not done then done = {} ready[level] = done end
     local count, waits = #runs, false
     for k = 1, n do
-        local e = shown[k]
-        if type(e) == "number" then
-            local g = -e - 1
-            if not done[g] then
-                local all = true
-                for i = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
-                    local run = runs[i]
-                    if run.known and not run.lod[level] then
-                        all = false
+        local g = -shown[k] - 1
+        if done[g] then ok[k] = true
+        else
+            -- Ready for this frame when those of its stretches on the panel are (`ok`); marked ready for good only when all
+            -- of them are.
+            local all, seen, partly = true, true, part[k]
+            for i = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
+                local run = runs[i]
+                if run.known and not run.lod[level] and #run.pts >= 4 then
+                    all = false
+                    if not partly or boxPlace(to, run.x1, run.y1, run.x2, run.y2, w, h) > 0 then
+                        seen = false
                         stretchesOf(leg, run, level)
                     end
                 end
-                if all then done[g] = true else waits = true end
             end
-        elseif e.known then stretchesOf(leg, e, level) end
+            if all then done[g] = true end
+            ok[k] = seen
+            if not seen then waits = true end
+        end
         if Prep.held > 0 then return true, waits end
     end
     return false, waits
@@ -946,28 +972,34 @@ local LATER = { 0.35, 0.5, 0.75 }
 -- frame those that needed it too (`before`, of which `seen` have drawn), so a map drawn ready (needing none) takes no
 -- share; for one that did not, every map that drew last frame (`Prep.mapsBefore`, of which `Prep.mapsSeen` have drawn;
 -- one that did not draw counts itself on top), so maps that begin to need it in the same frame share it, whichever draws
--- first. A quarter (`reserve`) is kept from the maps that drew last frame for one that did not, so a map that comes in
--- drawn after them has some. What one leaves goes to those after it, and the round's total stays within the budget
--- however many maps draw.
-local FINER = { total = 1000, reserve = 250, spent = 0, need = 0, before = 0, seen = 0, key = "kaFiner" }
-local ROUGH_DASHES = { total = 600, reserve = 150, spent = 0, need = 0, before = 0, seen = 0, key = "kaRough" }
+-- first. What one leaves goes to those after it, and the round's total stays within the budget however many maps draw.
+-- Nothing is kept back from a map drawn alone: a map that comes in drawn after one that needed it the frame before has
+-- what that one left for that one frame (its stand-ins dotted, past the budget), and its share from the next.
+local FINER = { total = 1000, spent = 0, need = 0, before = 0, seen = 0, key = "kaFiner" }
+local ROUGH_DASHES = { total = 600, spent = 0, need = 0, before = 0, seen = 0, key = "kaRough" }
 -- ROUGH_DASHES is for a panel of 800 x 600: a larger one draws as many more as its width and height are larger (`wide`),
 -- a dash counting for 1 / wide of one, so a coarse piece across a large panel can still be drawn rough.
 local ROUGH_PANEL = 1400
 
--- Stretches (or old stretches standing in, wasIn) a map drawn while it waits for some of them draws one by one: groups of
--- them ready first, then the others; past it a group is one dotted mark. So a waiting frame draws no more than EXPAND
--- stretches, the groups on the panel and its budgets above, however long the leg and however near it is.
-local EXPAND = 256
+-- Stretches not ready (or old stretches standing in, wasIn) a map drawn while it waits for some draws one by one; past it
+-- a group of them, wholly or partly on the panel, is one dotted mark. A group found ready is drawn as it is when ready,
+-- whatever is left of EXPAND (what was ready stays the road while the panel moves). So a waiting frame draws what the same
+-- view draws ready of what is ready, no more than EXPAND stretches of the rest, a mark a group and its budgets above,
+-- however long the leg.
+local EXPAND = 32
+
+-- Work a waiting frame may spend on the old stretches standing in for stretches worked out again (wasIn), in units: a box
+-- looked at, a line added, a point of a piece drawn, and STANDIN_EACH more for each old stretch drawn (standIn).
+local STANDIN, STANDIN_EACH = 400, 8
 
 -- A map's share of a budget this round (drawn now; `drew` whether it drew last round), and the map noted as needing it
 -- (`needs`, when it comes to it).
 local function shareOf(b, map, drew)
     local split, left = nil, b.total - b.spent
     if map[b.key] == Prep.round - 1 then
-        split, left = math.max(1, b.before - b.seen), left - b.reserve
+        split = math.max(1, b.before - b.seen)
         b.seen = b.seen + 1
-    elseif drew then split, left = math.max(1, Prep.mapsBefore - Prep.mapsSeen), left - b.reserve
+    elseif drew then split = math.max(1, Prep.mapsBefore - Prep.mapsSeen)
     else split = math.max(0, Prep.mapsBefore - Prep.mapsSeen) + 1 end
     return math.max(0, math.floor(left / split))
 end
@@ -985,17 +1017,15 @@ local function drawRouteNow(map, to, scale, mini, view)
     local drew = map.kaRound == Prep.round - 1
     local wide = math.max(1, (map.width + map.height) / ROUGH_PANEL)
     local finerLeft, roughLeft, expandLeft = shareOf(FINER, map, drew), shareOf(ROUGH_DASHES, map, drew) * wide, EXPAND
+    local standLeft = STANDIN
     map.kaRound, Prep.maps = Prep.round, Prep.maps + 1
     if drew then Prep.mapsSeen = Prep.mapsSeen + 1 end
-    -- The last of the maps that drew last frame to draw in this one (or one after them): only it begins a refresh waiting
-    -- in the later lane, after every map has asked for what it draws this frame (serve).
-    local last = Prep.mapsSeen >= Prep.mapsBefore
     local legs = Route.legs
     -- Set when something drawn is not yet what it will be (a leg's line still being worked out).
     local pending = false
     -- The boxes of the legs first (a short leg's at once, a long one's over frames).
     for _, leg in ipairs(legs) do if not leg.direct then boxOf(leg) end end
-    serve(false)
+    serve()
     -- Where each leg is: "off" the panel (the box around its points, as projected), "on" it, or "box" while its box is
     -- worked out. A leg off the panel is left out before anything is worked out for it, its stretches included; its gaps
     -- are dashed lines, cut on their own.
@@ -1061,7 +1091,7 @@ local function drawRouteNow(map, to, scale, mini, view)
     local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #legs, math.floor(now / 1000),
         MapLayer.runsRev, all and 1 or 0 }, "|")
     if key and map.kaRouteKey == key then
-        serve(last)
+        serve()
         replay(map, map.kaRouteCalls, map.kaRouteN)
         MapLayer.preparing = false
         return
@@ -1074,16 +1104,16 @@ local function drawRouteNow(map, to, scale, mini, view)
     local tol = (mini and 5 or 7) / 2 / scale
     local pieces, shown, summary, stopped = {}, {}, {}, false
     for i, leg in ipairs(legs) do if not leg.direct and placeOf(i, leg) == "on" then readyRuns(leg, all) end end
-    serve(false)
+    serve()
     Prep.held = 0
     for i, leg in ipairs(legs) do
         local runs = not leg.direct and placeOf(i, leg) == "on" and readyRuns(leg, all) or nil
         if runs then
-            local sh = { of = runs, list = {} }
-            sh.n = shownRuns(runs, to, w, h, sh.list)
+            local sh = { of = runs, list = {}, part = {}, ok = {} }
+            sh.n = shownRuns(runs, to, w, h, sh.list, sh.part)
             shown[i] = sh
             if stopped then summary[i] = true
-            else stopped, summary[i] = request(leg, runs, sh.list, sh.n, level) end
+            else stopped, summary[i] = request(leg, runs, sh.list, sh.part, sh.ok, sh.n, level, to, w, h) end
             if stopped then summary[i] = true end
         end
     end
@@ -1094,7 +1124,7 @@ local function drawRouteNow(map, to, scale, mini, view)
         Log.debug("map", { what = Prep.held > 0 and "route drawing: zoom work left for later frames, enough waits" or "route drawing: no zoom work held back",
             waiting = Prep.lods, held = Prep.held, level = level })
     end
-    serve(last)
+    serve()
     -- Kept only once the view (not the route) has stayed the same for a frame: while it
     -- moves (following the player) every frame is new, and keeping its calls would be wasted.
     if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
@@ -1125,9 +1155,10 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- Something still worked out, dotted from one place to another (every stand-in past a budget and every mark goes
     -- through here); where that line is off the panel though what it stands for can be on it (its box: a leg or stretch
     -- that bends away and back), the box's sides are dotted instead, and where those are off it too (the box holds the
-    -- whole panel), or there is no box yet (a leg's box worked out), the panel's own edges, once a frame (`edged`), so
+    -- whole panel), or there is no box yet (a leg's box worked out), the panel's own edges, once a frame in each leg's
+    -- colour (`edged`), so
     -- whatever of the route may be on the panel and is still worked out is shown so.
-    local edged = nil
+    local edged = {}
     local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2)
         if dash(ax, ay, bx, by, c, "pending") then return end
         local a, b, d, e = false, false, false, false
@@ -1137,8 +1168,8 @@ local function drawRouteNow(map, to, scale, mini, view)
             d = dash(x2, y2, x1, y2, c, "pending")
             e = dash(x1, y2, x1, y1, c, "pending")
         end
-        if not (a or b or d or e) and not edged then
-            edged = c
+        if not (a or b or d or e) and not edged[c] then
+            edged[c] = true
             for _, side in ipairs({ { 2, 2, w - 2, 2 }, { w - 2, 2, w - 2, h - 2 }, { w - 2, h - 2, 2, h - 2 }, { 2, h - 2, 2, 2 } }) do
                 total = total + Util.dist(side[1], side[2], side[3], side[4])
                 ops[#ops + 1] = { side[1], side[2], side[3], side[4], c, "pending" }
@@ -1182,11 +1213,12 @@ local function drawRouteNow(map, to, scale, mini, view)
         end
     end
     -- A stretch with no zoom level of its own yet, drawn from the old stretches wholly inside it (wasIn) that can be on the
-    -- panel, group by group (boxIn): each from its own zoom levels as any stretch is (piecesOf, within FINER), or dotted
-    -- end to end when it has none (it was not discovered, or none was made), counted against EXPAND; once that or this
-    -- map's share of FINER is spent, each group left as one dotted mark from where its first begins to where its last ends
-    -- (its box's sides where that line is off the panel), so a frame looks at no more of them than EXPAND and the groups.
-    -- The places of the stretch before the first and after the last are dotted too.
+    -- panel, block by block and group by group (boxIn): each from its own zoom levels as any stretch is (piecesOf, within
+    -- FINER), or dotted end to end when it has none (it was not discovered, or none was made), while this map's STANDIN
+    -- lasts (a unit for each box looked at, each line added, each point of a piece drawn, STANDIN_EACH an old stretch);
+    -- once it or FINER is spent, or where they are closer than DENSE pixels each, a block wholly on the panel is one dotted
+    -- mark from where its first begins to where its last ends, and each group of one partly on it the same (its box's sides
+    -- where that line is off the panel). The places of the stretch before the first and after the last are dotted too.
     local function standIn(run, c)
         local was, rp = run.was, run.pts
         local at, e = was.at, was.n * 4
@@ -1194,27 +1226,48 @@ local function drawRouteNow(map, to, scale, mini, view)
         if at[e - 1] ~= rp[#rp - 1] or at[e] ~= rp[#rp] then waiting(at[e - 1], at[e], rp[#rp - 1], rp[#rp], c, run.x1, run.y1, run.x2, run.y2) end
         local lods, box, groups, blocks, count = was.lod, was.box, was.groups, was.blocks, was.n
         local ng = #groups / 4
+        local function mark(first, final, b1, b2, b3, b4)
+            local q, z = (first - 1) * 4, final * 4
+            waiting(at[q + 1], at[q + 2], at[z - 1], at[z], c, b1, b2, b3, b4)
+        end
         for b = 0, #blocks / 4 - 1 do
             local k = b * 4
             local inBlock = boxPlace(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4], w, h)
+            standLeft = standLeft - 1
             if inBlock > 0 then
-                for g = b * GROUP, math.min(b * GROUP + GROUP, ng) - 1 do
-                    k = g * 4
-                    local inGroup = inBlock == 2 and 2 or boxPlace(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4], w, h)
-                    if inGroup > 0 then
-                        local first, final = g * GROUP + 1, math.min(g * GROUP + GROUP, count)
-                        if expandLeft <= 0 or finerLeft <= 0 then
-                            local q, z = (first - 1) * 4, final * 4
-                            waiting(at[q + 1], at[q + 2], at[z - 1], at[z], c, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4])
-                        else
-                            for i = first, final do
-                                local q = (i - 1) * 4
-                                if inGroup == 2 or boxPlace(to, box[q + 1], box[q + 2], box[q + 3], box[q + 4], w, h) > 0 then
-                                    expandLeft = expandLeft - 1
-                                    local list, near = nil, nil
-                                    if lods[i] then list, near = nearest(lods[i], level, tol) end
-                                    if list then piecesOf(list, near, c, true)
-                                    else waiting(at[q + 1], at[q + 2], at[q + 3], at[q + 4], c, box[q + 1], box[q + 2], box[q + 3], box[q + 4]) end
+                local first, final = b * GROUP * GROUP + 1, math.min((b + 1) * GROUP * GROUP, count)
+                if inBlock == 2 and (standLeft <= 0 or finerLeft <= 0
+                    or boxAcross(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4]) < DENSE * (final - first + 1)) then
+                    mark(first, final, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4])
+                else
+                    for g = b * GROUP, math.min(b * GROUP + GROUP, ng) - 1 do
+                        k = g * 4
+                        local inGroup = inBlock == 2 and 2 or boxPlace(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4], w, h)
+                        if inBlock ~= 2 then standLeft = standLeft - 1 end
+                        if inGroup > 0 then
+                            local first, final = g * GROUP + 1, math.min(g * GROUP + GROUP, count)
+                            if standLeft <= 0 or finerLeft <= 0
+                                or boxAcross(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4]) < DENSE * (final - first + 1) then
+                                mark(first, final, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4])
+                            else
+                                for i = first, final do
+                                    local q = (i - 1) * 4
+                                    local on = inGroup == 2
+                                    if not on then
+                                        on = boxPlace(to, box[q + 1], box[q + 2], box[q + 3], box[q + 4], w, h) > 0
+                                        standLeft = standLeft - 1
+                                    end
+                                    if on then
+                                        local before, list, near = #ops, nil, nil
+                                        if lods[i] then list, near = nearest(lods[i], level, tol) end
+                                        if list then piecesOf(list, near, c, true)
+                                        else waiting(at[q + 1], at[q + 2], at[q + 3], at[q + 4], c, box[q + 1], box[q + 2], box[q + 3], box[q + 4]) end
+                                        standLeft = standLeft - STANDIN_EACH
+                                        for o = before + 1, #ops do
+                                            local op = ops[o]
+                                            standLeft = standLeft - (op.stretch and #op.stretch.pts / 2 or 1)
+                                        end
+                                    end
                                 end
                             end
                         end
@@ -1223,9 +1276,11 @@ local function drawRouteNow(map, to, scale, mini, view)
             end
         end
     end
-    -- A discovered or undiscovered stretch, as it is drawn.
+    -- A discovered or undiscovered stretch, as it is drawn (a discovered place alone between undiscovered ones has no piece
+    -- of road to draw: runsJob).
     local function drawRun(leg, run, c)
         local rp = run.pts
+        if #rp < 4 then return end
         if run.known then
             local list, near = nearest(run.lod, level, tol)
             if not (list and near == nil) then pending = true end
@@ -1250,53 +1305,41 @@ local function drawRouteNow(map, to, scale, mini, view)
             local sh = shown[i]
             if runs and not (sh and sh.of == runs) then
                 -- Worked out again since it was asked for (the job's last slice): found afresh, and waiting.
-                sh = { of = runs, list = {} }
-                sh.n = shownRuns(runs, to, w, h, sh.list)
+                sh = { of = runs, list = {}, part = {}, ok = {} }
+                sh.n = shownRuns(runs, to, w, h, sh.list, sh.part)
                 summary[i] = true
             end
             if runs then
-                local list, count = sh.list, #runs
-                if not summary[i] then
-                    -- Ready: its stretches one by one, as `visible` gives them (all of a group wholly on the panel).
-                    for k = 1, sh.n do
-                        local run = list[k]
-                        if type(run) ~= "number" then drawRun(leg, run, c)
-                        else for r = (-run - 1) * GROUP + 1, math.min(-run * GROUP, count) do drawRun(leg, runs[r], c) end end
+                local list, part, ok, count = sh.list, sh.part, sh.ok, #runs
+                -- A group's stretches on the panel, as drawn ready (those of one partly on it each looked at).
+                local function group(k)
+                    local g = -list[k] - 1
+                    for r = g * GROUP + 1, math.min(g * GROUP + GROUP, count) do
+                        local run = runs[r]
+                        if not part[k] or boxPlace(to, run.x1, run.y1, run.x2, run.y2, w, h) > 0 then drawRun(leg, run, c) end
                     end
+                end
+                if not summary[i] then
+                    for k = 1, sh.n do group(k) end
                 else
-                    -- Waiting: the stretches of groups partly on the panel one by one; of those wholly on it, those found
-                    -- ready first, then the others, while EXPAND lasts; each group left one dotted mark from where its first
+                    -- Waiting: groups found ready as when ready; the others one by one while EXPAND lasts (a group counted
+                    -- whole) and they are DENSE pixels apart or more; each group left one dotted mark from where its first
                     -- stretch begins to where its last ends (its box's sides where that line is off the panel).
                     pending = true
                     local done = runs.ready and runs.ready[level] or {}
-                    local drawn = {}
-                    for k = 1, sh.n do
-                        local run = list[k]
-                        if type(run) ~= "number" then
-                            drawRun(leg, run, c)
-                            expandLeft = expandLeft - 1
-                        else
-                            local g = -run - 1
-                            local first, final = g * GROUP + 1, math.min(g * GROUP + GROUP, count)
-                            if done[g] and final - first + 1 <= expandLeft then
-                                expandLeft, drawn[k] = expandLeft - (final - first + 1), true
-                                for r = first, final do drawRun(leg, runs[r], c) end
-                            end
-                        end
-                    end
                     local groups = runs.groups
                     for k = 1, sh.n do
-                        local run = list[k]
-                        if type(run) == "number" and not drawn[k] then
-                            local g = -run - 1
-                            local first, final = g * GROUP + 1, math.min(g * GROUP + GROUP, count)
-                            if not done[g] and final - first + 1 <= expandLeft then
-                                expandLeft = expandLeft - (final - first + 1)
-                                for r = first, final do drawRun(leg, runs[r], c) end
-                            else
-                                local a, z, q = runs[first].pts, runs[final].pts, g * 4
-                                waiting(a[1], a[2], z[#z - 1], z[#z], c, groups[q + 1], groups[q + 2], groups[q + 3], groups[q + 4])
-                            end
+                        local g = -list[k] - 1
+                        local first, final = g * GROUP + 1, math.min(g * GROUP + GROUP, count)
+                        local q = g * 4
+                        if ok[k] or done[g] then group(k)
+                        elseif final - first + 1 <= expandLeft
+                            and boxAcross(to, groups[q + 1], groups[q + 2], groups[q + 3], groups[q + 4]) >= DENSE * (final - first + 1) then
+                            expandLeft = expandLeft - (final - first + 1)
+                            group(k)
+                        else
+                            local a, z = runs[first].pts, runs[final].pts
+                            waiting(a[1], a[2], z[#z - 1], z[#z], c, groups[q + 1], groups[q + 2], groups[q + 3], groups[q + 4])
                         end
                     end
                 end
