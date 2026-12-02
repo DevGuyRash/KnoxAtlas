@@ -546,8 +546,15 @@ test("an imported member that names another world's place takes no key a pick he
     eq(mine.key, "saved:" .. garage.id)
     eq(m.id, nil)
     eq(m.key ~= mine.key, true, "the imported member's key is not the Garage's")
-    -- By hand: the other world's id and name, under a prefix no pick makes (a pick's key is its kind and id).
-    eq(m.key, "saved:elsewhere:" .. garage.id .. ":Stash")
+    -- By hand: the other world's id, name and position, under a prefix no pick makes (a pick's key is its kind and id).
+    eq(m.key, "saved:elsewhere:" .. garage.id .. ":Stash@1,1")
+    -- Two of that world's places with the same id and name at two positions keep two keys.
+    plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Twins", total = 2, members = {
+        { key = "x", kind = "saved", id = 9, title = "Cache", x = 1, y = 1 }, { key = "y", kind = "saved", id = 9, title = "Cache", x = 2, y = 2 } } } })
+    assert(Places.importApply(plan))
+    local twins
+    for _, c in ipairs(Places.collections) do if c.name == "Twins" then twins = c.members end end
+    eq(twins[1].key, "saved:elsewhere:9:Cache@1,1") eq(twins[2].key, "saved:elsewhere:9:Cache@2,2")
     worldName = "Test"
 end)
 

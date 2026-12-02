@@ -653,8 +653,12 @@ function Places.importApply(plan)
             local p = m.kind == "saved" and plan.byOld[m.id]
             if p then m.id, m.key, m.title, m.x, m.y = p.id, "saved:" .. tostring(p.id), p.name, p.x, p.y
             -- A saved place the file did not bring is another world's: its id names no place here, and is not kept as if it did;
-            -- nor its key, which a pick of the place here with that id has (Picked.entry: kind and id). Its id and name stay in the key.
-            elseif m.kind == "saved" then m.key, m.id = "saved:elsewhere:" .. tostring(m.id) .. ":" .. tostring(m.title or ""), nil end
+            -- nor its key, which a pick of the place here with that id has (Picked.entry: kind and id). Its id, name and position
+            -- stay in the key (a member has no floor), so two of that world's places are two keys.
+            elseif m.kind == "saved" then
+                m.key = "saved:elsewhere:" .. tostring(m.id) .. ":" .. tostring(m.title or "") .. "@" .. tostring(m.x) .. "," .. tostring(m.y)
+                m.id = nil
+            end
         end
         collections[#collections + 1] = c
     end
