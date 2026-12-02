@@ -16,9 +16,37 @@ end
 
 -- The collections file was written whole: it says each place as it is now, so what it said before a rename or move (`was`) is
 -- let go, here and from the places file with its next write (the load lets go of one that no member needs, Places.loadJob).
-local function collectionsWritten()
+-- Members of `collections` that are what a place renamed or moved was before (`was`), by the place: the record is still needed.
+local function stillSaid(collections)
+    local was, any = {}, false
+    for _, p in ipairs(Places.list) do if p.was and p.id ~= nil then was[p.id], any = p, true end end
+    if not any then return {} end
+    local out = {}
+    for _, c in ipairs(collections) do
+        for _, m in ipairs(c.members or {}) do
+            local p = type(m) == "table" and m.kind == "saved" and m.id ~= nil and was[m.id]
+            if p and m.title == p.was.title and m.x == p.was.x and m.y == p.was.y then out[p] = true end
+        end
+    end
+    return out
+end
+-- The collections were written whole (`collections`, as written): a place's record of what they said before is let go, unless a
+-- member written still says it (Places.saveCollection brings a copy up to date first, so none should).
+local function collectionsWritten(collections)
     Places.membersChanged = false
-    for _, p in ipairs(Places.list) do p.was = nil end
+    local needed = stillSaid(collections)
+    for _, p in ipairs(Places.list) do if not needed[p] then p.was = nil end end
+end
+-- A collection's members as the places are now: one that is what a place renamed or moved was before (`was`) is that place, and
+-- is written as it is now (a copy of the picks taken before the change, saved after it).
+local function upToDate(members)
+    local was = {}
+    for _, p in ipairs(Places.list) do if p.was and p.id ~= nil then was[p.id] = p end end
+    for _, m in ipairs(members or {}) do
+        local p = type(m) == "table" and m.kind == "saved" and m.id ~= nil and was[m.id]
+        if p and m.title == p.was.title and m.x == p.was.x and m.y == p.was.y then m.title, m.x, m.y = p.name, p.x, p.y end
+    end
+    return members
 end
 
 
@@ -723,7 +751,7 @@ local function keep(list, file, row, what)
     -- Members that followed a rename or move go only after the places file that records it (Places.save).
     if file == "collections" and Places.membersChanged and not write("places", Places.list) then return nil end
     if not write(file, copy) then return nil end
-    if file == "collections" then collectionsWritten() end
+    if file == "collections" then collectionsWritten(copy) end
     for i = #list, 1, -1 do list[i] = nil end
     for i, r in ipairs(copy) do list[i] = r end
     Log.step(what .. (replaced and " replaced" or " saved"), { name = row.name })
@@ -737,7 +765,7 @@ local function drop(list, file, name, what)
             for k, other in ipairs(list) do if k ~= i then copy[#copy + 1] = other end end
             if file == "collections" and Places.membersChanged and not write("places", Places.list) then return false end
             if not write(file, copy) then return false end
-            if file == "collections" then collectionsWritten() end
+            if file == "collections" then collectionsWritten(copy) end
             table.remove(list, i)
             Log.step(what .. " deleted", { name = name })
             return true
@@ -753,7 +781,7 @@ end
 
 -- members: picked entries (see Picked.lua); query: the search they came from, if any.
 function Places.saveCollection(name, members, query, total)
-    return keep(Places.collections, "collections", { name = name, members = members, query = query, total = total }, "collection")
+    return keep(Places.collections, "collections", { name = name, members = upToDate(members), query = query, total = total }, "collection")
 end
 function Places.removeCollection(name) return drop(Places.collections, "collections", name, "collection") end
 
@@ -781,7 +809,7 @@ function Places.save()
     -- the next edit of a place or route, and meanwhile the next load brings them up to their places (Places.loadJob). Never
     -- over places that could not be written: the places file holds what the collections may still say (`was`), so it goes first.
     if Places.membersChanged then
-        if placesOk and write("collections", Places.collections) then collectionsWritten() else failed[#failed + 1] = "collections" end
+        if placesOk and write("collections", Places.collections) then collectionsWritten(Places.collections) else failed[#failed + 1] = "collections" end
     end
     if not write("routes", Places.routes) then failed[#failed + 1] = "routes" end
     return #failed == 0, failed

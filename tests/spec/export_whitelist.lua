@@ -676,6 +676,28 @@ test("a former name goes nowhere in a plain export, and is kept only on a saved 
     worldName = "Test"
 end)
 
+test("a collection saved from a copy taken before a rename is written as the place is now", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local g = Places.add("Garage", 50, 60, 0)
+    Places.saveCollection("C1", { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }, nil, 1)
+    -- A copy of what is picked, taken before the rename (the save-collection action takes it before asking for a name).
+    local snapshot = { { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 } }
+    losing("/collections.", function() eq(Places.change(g, "name", "Workshop"), false) end)
+    assert(Places.saveCollection("C1", snapshot, nil, 1))
+    assert(Places.saveCollection("C2", {}, nil, 0))
+    losing("/collections.", function()
+        eq(Places.change(g, "x", 100), false)
+        eq(Places.change(g, "name", "New Base"), false)
+    end)
+    Places.load()
+    local c1
+    for _, c in ipairs(Places.collections) do if c.name == "C1" then c1 = c.members[1] end end
+    -- By hand: C1 was written as Workshop at 50,60 (the copy brought up to the place), what the place was before the move.
+    eq(c1.title, "New Base") eq(c1.x, 100) eq(c1.y, 60) eq(c1.formerly, nil)
+    eq(select(2, Places.exportRowsCounted(false)).savedMembers, 0)
+    worldName = "Test"
+end)
+
 test("a change says which files were not written", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)
