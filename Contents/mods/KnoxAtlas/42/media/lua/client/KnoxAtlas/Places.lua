@@ -501,11 +501,11 @@ function Places.exportRowsCounted(full)
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1
                     -- The places they name that are not saved here (no longer, or another world's), each once; a hidden place
-                    -- is counted among the hidden places. A member with no id cannot be told from another: each is one.
+                    -- is counted among the hidden places. A place is told by its id, name and position (with no id, by its name and
+                    -- position).
                     local h = m.id ~= nil and hidden[m.id] or nil
                     local identity = tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
-                    if m.id == nil then left.unsavedPlaces = left.unsavedPlaces + 1
-                    elseif not (h and sameAs(m, h.name, h.x, h.y)) and not unsaved[identity] then
+                    if not (h and sameAs(m, h.name, h.x, h.y)) and not unsaved[identity] then
                         unsaved[identity], left.unsavedPlaces = true, left.unsavedPlaces + 1
                     end
                 elseif m.kind == "container" or m.kind == "vehicle" then

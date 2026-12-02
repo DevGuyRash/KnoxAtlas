@@ -519,6 +519,19 @@ test("an id given again after ids.txt was lost does not make an old member the n
     worldName = "Test"
 end)
 
+test("members with no id are counted once for each name and position", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    -- By hand: two with the same name and position are one place; a third elsewhere is another.
+    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 3, members = {
+        { key = "a", kind = "saved", id = 5, title = "Stash", x = 1, y = 1 },
+        { key = "b", kind = "saved", id = 6, title = "Stash", x = 1, y = 1 },
+        { key = "c", kind = "saved", id = 7, title = "Stash", x = 9, y = 9 } } } })
+    assert(Places.importApply(plan))
+    local _, left = Places.exportRowsCounted(false)
+    eq(left.savedMembers, 3) eq(left.unsavedPlaces, 2)
+    worldName = "Test"
+end)
+
 test("a change says which files were not written", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)
