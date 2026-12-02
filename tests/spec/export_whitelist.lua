@@ -344,30 +344,60 @@ test("remembered members are counted by kind and id, not by the key a file gave 
     worldName = "Test"
 end)
 
-test("a saved-place member goes in a plain export as the shown place it names, with the place's own name, position and key", function()
+-- Every write to a file whose path holds `part` is lost while `fn` runs (the file keeps what it had), as a full disk would.
+local function losing(part, fn)
+    local real = getFileWriter
+    getFileWriter = function(path, ...)
+        if path:find(part, 1, true) then return { write = function() end, close = function() end } end
+        return real(path, ...)
+    end
+    local ok, why = pcall(fn)
+    getFileWriter = real
+    assert(ok, why)
+end
+
+test("an imported saved-place member whose place the file did not bring names no place here, and is held back", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local garage = Places.add("Garage", 50, 60, 0)
-    local hidden = Places.add("Hidden", 70, 80, 0)
-    hidden.hidden = true
-    -- A collection-only file from another world: its member has the id and name of the shown Garage, one tile east, under
-    -- its own key. Imported, nothing maps its id, so it keeps it.
-    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 4, members = {
+    -- A collection-only file from another world: its members' ids are that world's, one of them the shown Garage's id and
+    -- name one tile east. Nothing in the file says which place here they are, so none is any.
+    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 2, members = {
         { key = "foreign-snapshot-key", kind = "saved", id = garage.id, title = "Garage", x = 51, y = 60 },
-        { key = "foreign-2", kind = "saved", id = garage.id, title = "Their bunker", x = 51, y = 60 },
-        { key = "foreign-3", kind = "saved", id = hidden.id, title = "Hidden", x = 70, y = 80 },
-        { key = "foreign-4", kind = "saved", id = 999, title = "Nowhere", x = 1, y = 1 } } } })
+        { key = "foreign-2", kind = "saved", id = 999, title = "Nowhere", x = 1, y = 1 } } } })
     assert(Places.importApply(plan))
+    local theirs = Places.collections[1].members
+    eq(theirs[1].id, nil) eq(theirs[2].id, nil)
     local rows, left = Places.exportRowsCounted(false)
-    local plain = collectionOf(rows)
-    -- By hand: the first is the Garage, written as this world has it; the others are another name for its id, a hidden
-    -- place and an id no place has: held back.
-    eq(#plain.members, 1) eq(plain.total, 1)
-    same(plain.members[1], { key = "saved:" .. garage.id, kind = "saved", id = garage.id, title = "Garage", x = 50, y = 60 }, "the Garage as saved here")
-    eq(left.savedMembers, 3)
+    eq(#collectionOf(rows).members, 0) eq(left.savedMembers, 2)
     local text = Json.encode(rows)
-    for _, foreign in ipairs({ "foreign-snapshot-key", "foreign-2", "Their bunker", "Nowhere", "51" }) do
-        eq(text:find(foreign, 1, true), nil, foreign .. " in the plain export")
-    end
+    for _, foreign in ipairs({ "foreign-snapshot-key", "foreign-2", "Nowhere", "51" }) do eq(text:find(foreign, 1, true), nil, foreign) end
+    eq(#collectionOf(Places.exportRows(true)).members, 2, "a full export carries them as imported")
+    worldName = "Test"
+end)
+
+test("a member whose place the same file brings is that place, and goes in a plain export as this world has it", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    Places.add("Mine", 5, 5, 0)
+    local plan = Places.importPlan({ { t = "knoxatlas", format = 1 }, { t = "place", id = 7, name = "Depot", x = 300, y = 400 },
+        { t = "collection", name = "Theirs", total = 1, members = { { key = "saved:7", kind = "saved", id = 7, title = "Depot", x = 300, y = 400 } } } })
+    assert(Places.importApply(plan))
+    local depot = Places.list[2]
+    eq(depot.name, "Depot") eq(depot.id, 2, "the next id here")
+    same(collectionOf(Places.exportRows(false)).members, { { key = "saved:2", kind = "saved", id = 2, title = "Depot", x = 300, y = 400 } })
+    worldName = "Test"
+end)
+
+test("a rename whose collections write was lost before a crash keeps the member in a plain export, as the place is now", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
+    losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), false) end)
+    -- The game ends here: the places file says Barn, the collections file Shed.
+    Places.load()
+    eq(Places.list[1].name, "Barn") eq(Places.collections[1].members[1].title, "Shed")
+    local rows, left = Places.exportRowsCounted(false)
+    same(collectionOf(rows).members, { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Barn", x = 10, y = 10 } })
+    eq(left.savedMembers, 0)
     worldName = "Test"
 end)
 
@@ -388,18 +418,6 @@ test("a saved place renamed or moved stays in its collections, there and in a pl
     eq(m.title, "Barn") eq(m.x, 20)
     worldName = "Test"
 end)
-
--- Every write to a file whose path holds `part` is lost while `fn` runs (the file keeps what it had), as a full disk would.
-local function losing(part, fn)
-    local real = getFileWriter
-    getFileWriter = function(path, ...)
-        if path:find(part, 1, true) then return { write = function() end, close = function() end } end
-        return real(path, ...)
-    end
-    local ok, why = pcall(fn)
-    getFileWriter = real
-    assert(ok, why)
-end
 
 test("a member update whose collections write failed is written by the next save", function()
     files = {} worldName = "One" Store.open(1) Places.load()

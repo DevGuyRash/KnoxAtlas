@@ -354,7 +354,7 @@ local function written(v) return (type(v) == "string" and v ~= "") or (type(v) =
 
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
 -- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
--- of that id by name), rememberedMembers (containers and vehicles,
+-- of its id), rememberedMembers (containers and vehicles,
 -- each once however many collections hold it: what the export's question counts), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
 -- places that go, and the hidden folders), searches (collections that came from one) }.
@@ -398,11 +398,11 @@ function Places.exportRowsCounted(full)
             -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                -- A saved place goes only as the shown place it names, by its id and name (as Select.resolve finds it: an id
-                -- alone may be another world's place, from an imported collection), and as this world has it: the place's own
-                -- name, position and key, never what the member was given.
+                -- A saved place goes only as the shown place of its id (an import keeps no id of another world's place), and as
+                -- this world has it: the place's own name, position and key, never what the member was given. By the id alone,
+                -- so a rename whose collections write was lost (a crash between the two files) keeps the member.
                 local place = m.kind == "saved" and kept[m.id] or nil
-                if place and m.title == place.name then
+                if place then
                     members[#members + 1] = { key = "saved:" .. tostring(place.id), kind = "saved", id = place.id, title = place.name, x = place.x, y = place.y }
                 elseif PLAIN_KINDS[m.kind] and m.kind ~= "saved" then
                     members[#members + 1] = m
@@ -519,7 +519,9 @@ function Places.importApply(plan)
     for _, c in ipairs(plan.collections) do
         for _, m in ipairs(c.members) do
             local p = m.kind == "saved" and plan.byOld[m.id]
-            if p then m.id, m.key, m.title, m.x, m.y = p.id, "saved:" .. tostring(p.id), p.name, p.x, p.y end
+            if p then m.id, m.key, m.title, m.x, m.y = p.id, "saved:" .. tostring(p.id), p.name, p.x, p.y
+            -- A saved place the file did not bring is another world's: its id names no place here, and is not kept as if it did.
+            elseif m.kind == "saved" then m.id = nil end
         end
         collections[#collections + 1] = c
     end
