@@ -9,6 +9,9 @@ local out, made = {}, {}
 local function check(name, got, want)
     out[#out + 1] = string.format("%s: expected %s; measured %s %s", name, tostring(want), tostring(got), got == want and "OK" or "FAIL")
 end
+-- After a failed save or read-back the synthetic records stay in memory (and possibly on disk), where the
+-- game's own save keeps them; they share tidycheck's days, so the rest of the batch needs a fresh lab world.
+local LEFT = "\nThe lab world now holds synthetic serverbatch records: stop the batch here and continue on a fresh lab world (tidycheck uses the same days)."
 local before, limit = M.total, M.LIMIT
 if before + 120 > limit then return "BLOCKED: need room for 120 synthetic records below normal cap" end
 for i = 1, 120 do
@@ -22,7 +25,7 @@ check("added records", M.total - before, 120)
 local written, whole = M.save()
 check("save whole", whole, true)
 out[#out + 1] = "files written measured " .. tostring(written) .. " (count depends on existing cells)"
-if whole ~= true then return table.concat(out, "\n") .. "\nBLOCKED: incomplete save; memory left loaded" end
+if whole ~= true then return table.concat(out, "\n") .. "\nBLOCKED: incomplete save; memory left loaded" .. LEFT end
 M.load()
 local back, same, eligible = 0, 0, 0
 for _, c in ipairs(made) do
@@ -38,7 +41,7 @@ check("records with one Base.Nails and no other items", same, 120)
 check("records eligible on their original days", eligible, 120)
 check("total read back", M.total, before + 120)
 if back ~= 120 or same ~= 120 or eligible ~= 120 or M.total ~= before + 120 then
-    return table.concat(out, "\n") .. "\nBLOCKED: incomplete fixture read-back; tidy and cleanup save skipped"
+    return table.concat(out, "\n") .. "\nBLOCKED: incomplete fixture read-back; tidy and cleanup save skipped" .. LEFT
 end
 -- Each synthetic record predates the lab world and occupies a distinct day.
 M.LIMIT = M.total - 20
