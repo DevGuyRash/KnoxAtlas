@@ -369,7 +369,8 @@ end
 local function written(v) return (type(v) == "string" and v ~= "") or (type(v) == "table" and #v > 0) end
 
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
--- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, or no longer saved), rememberedMembers (containers and vehicles,
+-- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
+-- of that id by name and position), rememberedMembers (containers and vehicles,
 -- each once however many collections hold it, as Places.observedMembers), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
 -- places that go, and the hidden folders), searches (collections that came from one) }.
@@ -389,7 +390,7 @@ function Places.exportRowsCounted(full)
             end
             r.t = "place"
             rows[#rows + 1] = r
-            kept[p.id] = true
+            kept[p.id] = p
         else
             left.hiddenPlaces = left.hiddenPlaces + 1
         end
@@ -413,7 +414,12 @@ function Places.exportRowsCounted(full)
             -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or kept[m.id]) then
+                -- A saved place goes only as the shown place it names: the same id, name and position within a tile. An id
+                -- alone may be another world's place (an imported collection), whose name and position would go out with it.
+                local place = m.kind == "saved" and kept[m.id] or nil
+                local same = place and m.title == place.name and type(m.x) == "number" and type(m.y) == "number"
+                    and math.abs(m.x - place.x) <= 1 and math.abs(m.y - place.y) <= 1
+                if PLAIN_KINDS[m.kind] and (m.kind ~= "saved" or same) then
                     members[#members + 1] = m
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1

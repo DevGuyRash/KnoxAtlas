@@ -346,6 +346,27 @@ test("remembered members are counted by kind and id, not by the key a file gave 
     worldName = "Test"
 end)
 
+test("a saved-place member goes in a plain export only as the shown place of its id, name and position", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local home = Places.add("Home", 100, 200, 0)
+    -- By hand: the first is Home as saved; the second is Home one tile off, the same place; the rest carry Home's id but
+    -- are another world's place (another name, or 2 tiles off in x or in y, or no position), so they are held back.
+    Places.saveCollection("Imported", {
+        { key = "saved:a", kind = "saved", id = home.id, title = "Home", x = 100, y = 200 },
+        { key = "saved:b", kind = "saved", id = home.id, title = "Home", x = 101, y = 199 },
+        { key = "saved:c", kind = "saved", id = home.id, title = "Their bunker", x = 100, y = 200 },
+        { key = "saved:d", kind = "saved", id = home.id, title = "Home", x = 102, y = 200 },
+        { key = "saved:e", kind = "saved", id = home.id, title = "Home", x = 100, y = 198 },
+        { key = "saved:f", kind = "saved", id = home.id, title = "Home" } }, nil, 6)
+    local rows, left = Places.exportRowsCounted(false)
+    local plain = collectionOf(rows)
+    eq(#plain.members, 2) eq(plain.members[1].key, "saved:a") eq(plain.members[2].key, "saved:b") eq(plain.total, 2)
+    eq(left.savedMembers, 4)
+    assert(not Json.encode(rows):find("Their bunker", 1, true), "another world's name stays out")
+    eq(#collectionOf(Places.exportRows(true)).members, 6, "a full export carries them as they are")
+    worldName = "Test"
+end)
+
 test("plain collections omit remembered container and vehicle members while full exports keep them", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local Picked = require "KnoxAtlas/Picked"
