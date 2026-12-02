@@ -700,6 +700,32 @@ test("a collection saved from a copy taken before a rename is written as the pla
     worldName = "Test"
 end)
 
+test("members kept as they are take keys of their own, so picking them keeps them apart from each other and from the place", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local w = Places.add("Workshop", 50, 60, 0)
+    -- As 2.6.1 kept an import: both with the key of the local place 1.
+    Places.saveCollection("Theirs", {
+        { key = "saved:" .. w.id, kind = "saved", id = w.id, title = "Foreign Stash", x = 900, y = 800 },
+        { key = "saved:" .. w.id, kind = "saved", id = w.id, title = "Workshop", x = 900, y = 800 } }, nil, 2)
+    Places.load()
+    local m = Places.collections[1].members
+    -- By hand: the other world's id, name and position, as an import now keys them.
+    eq(m[1].key, "saved:elsewhere:1:Foreign Stash@900,800") eq(m[2].key, "saved:elsewhere:1:Workshop@900,800")
+    eq(m[1].title, "Foreign Stash") eq(m[1].x, 900)
+    local Picked = require "KnoxAtlas/Picked"
+    Picked.clear()
+    eq(Picked.addAll(Places.collections[1].members), 2, "both picked")
+    local mine = Picked.entry({ kind = "saved", title = "Workshop", place = w, x = 50, y = 60 })
+    eq(Picked.has(mine.key), false, "the Workshop itself is not picked")
+    eq(Picked.toggle(mine), true, "ticking it adds it") eq(#Picked.list, 3)
+    Picked.clear()
+    -- Written by the next save of the places: read back, the keys stay.
+    assert(Places.change(w, "note", "a note"))
+    Places.load()
+    eq(Places.collections[1].members[1].key, "saved:elsewhere:1:Foreign Stash@900,800")
+    worldName = "Test"
+end)
+
 test("a change says which files were not written", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)

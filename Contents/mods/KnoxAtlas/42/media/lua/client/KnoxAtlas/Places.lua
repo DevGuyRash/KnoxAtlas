@@ -88,6 +88,13 @@ Places.aPlace = aPlace
 -- Whether a collection member says this name and position (a saved place's member is its name and whole-tile position).
 local function sameAs(m, name, x, y) return m.title == name and m.x == x and m.y == y end
 
+-- The key of a member that names a saved place of another world (or one not known to be this world's): its id, name and position
+-- (a member has no floor), under a prefix no pick makes (Picked.entry keys a pick by kind and id), so two such are two keys and
+-- none is the key of a place here.
+local function elsewhereKey(m)
+    return "saved:elsewhere:" .. tostring(m.id) .. ":" .. tostring(m.title or "") .. "@" .. tostring(m.x) .. "," .. tostring(m.y)
+end
+
 -- "a, B ,a" -> { "a", "b" }: lower case, trimmed, each once.
 function Places.tagsFrom(text)
     local out, seen = {}, {}
@@ -273,7 +280,7 @@ function Places.loadJob()
     local byId, pi, ci, mi, changed, kept = nil, 1, 1, 1, 0, 0
     -- The places whose record (`was`) brought a member up, and where the last walk, over the places again, is; how many kept
     -- members were named in the log.
-    local needed, wi, named = {}, 1, 0
+    local needed, wi, named, rekeyed = {}, 1, 0, 0
     -- `current`: the lines of the collection being read; `queue`: those of the one read last, being written.
     local groups, current, queue, qi = {}, {}, {}, 1
     local function reconcile()
@@ -313,11 +320,11 @@ function Places.loadJob()
                         if q.was and not needed[q] then q.was = nil end
                         wi, units = wi + 1, units - 1
                     else
-                        if changed > 0 then Places.membersChanged = true end
+                        if changed > 0 or rekeyed > 0 then Places.membersChanged = true end
                         if changed > 0 or kept > 0 then
                             -- One line of counts a load, in a step of its own.
                             if units < Places.RECONCILE then return false end
-                            Log.info("places", { what = "collection members read", broughtUp = changed, keptAsTheyAre = kept,
+                            Log.info("places", { what = "collection members read", broughtUp = changed, keptAsTheyAre = kept, keyedApart = rekeyed,
                                 named = kept > 0 and named or nil,
                                 why = kept > 0 and "kept: the id of a place here with another name or position; held back from a plain export" or nil })
                         end
@@ -365,6 +372,11 @@ function Places.loadJob()
                                 if fromWas then needed[place] = true end
                             else
                                 kept = kept + 1
+                                -- Kept with the key of the place here (as 2.6.1 kept an import): picking it would be picking the
+                                -- place, and two such one pick. A key of its own (written by the next save); the rest stays.
+                                if m.key == "saved:" .. tostring(m.id) then
+                                    m.key, rekeyed = elsewhereKey(m), rekeyed + 1
+                                end
                             end
                         end
                         mi, units = mi + 1, units - 1
@@ -706,7 +718,7 @@ function Places.importApply(plan)
             -- nor its key, which a pick of the place here with that id has (Picked.entry: kind and id). Its id, name and position
             -- stay in the key (a member has no floor), so two of that world's places are two keys.
             elseif m.kind == "saved" then
-                m.key = "saved:elsewhere:" .. tostring(m.id) .. ":" .. tostring(m.title or "") .. "@" .. tostring(m.x) .. "," .. tostring(m.y)
+                m.key = elsewhereKey(m)
                 m.id = nil
             end
         end
