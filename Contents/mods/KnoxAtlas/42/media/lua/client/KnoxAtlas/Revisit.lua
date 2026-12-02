@@ -207,7 +207,8 @@ end
 function Mechanics.load(rows)
     Mechanics.entries, Mechanics.scopes = {}, {}
     for _, row in ipairs(rows or {}) do
-        if Mechanics.accept(row) then
+        -- Every argument passed: the game's Lua can hand a parameter not passed a stale value (docs/developing.md).
+        if Mechanics.accept(row, false, false) then
             if row.h.c then
                 -- Legacy shares are derived from validated phase support, not trusted input.
                 row.h.w = {}
