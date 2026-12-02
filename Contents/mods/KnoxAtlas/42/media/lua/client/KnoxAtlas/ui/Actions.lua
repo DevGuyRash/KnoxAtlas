@@ -1715,12 +1715,14 @@ Actions.picked = {
     { id = "route", icon = "map_arrowsoutheast", label = function() return t("routeCreate") end, when = function() if not ready() then return false, "index not ready" end return anyPlace() end, run = function() return Actions.routePicked(true) end },
     { id = "addRoute", icon = "map_target", label = function() return t("routeAddPicked") end, when = function() if not (ready() and Route.exists()) then return false, "no route" end return anyPlace() end, run = function() return Actions.routePicked(false) end },
     { id = "collection", icon = "map_star", label = function() return t("saveCollection") end, when = function() return Game.loaded, "still loading" end, run = function()
+        -- Whether anything was picked when the save was asked for: an empty list saved on purpose stays possible.
+        local hadPicks = #Picked.copy() > 0
         Ask.text("collection.save", t("saveCollectionAsk"), "", function(name)
             -- What is picked when the save is confirmed (the question is not modal: a place may be renamed meanwhile).
             local function save()
                 local members, snapshot = Picked.copy(), Picked.snapshot
-                -- Picks cleared while the question was open: nothing is saved (an empty list never replaces a collection).
-                if #members == 0 then
+                -- Picks cleared while the question was open: nothing is saved (that empty list never replaces a collection).
+                if hadPicks and #members == 0 then
                     Log.step("collection not saved", { name = name, why = "nothing picked when confirmed" })
                     Game.tell("collectionNothingPicked")
                     return

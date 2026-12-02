@@ -992,8 +992,20 @@ test("picks cleared while the name is asked for save no collection and replace n
     eq(kept.members[1].title, "Garage")
     eq(#told, 1, "the player is told once")
     Places.load()
+    kept = nil
     for _, c in ipairs(Places.collections) do if c.name == "Mine" then kept = c end end
+    assert(kept, "the collection is still on disk")
     eq(#kept.members, 1, "and it is still one member on disk")
+    -- Nothing picked when the save is asked for: an empty collection is saved on purpose, as before.
+    named = nil
+    Ask.text = function(_, _, _, fn) named = fn end
+    eq(action.run(), "asked for a name")
+    Ask.text = text
+    named("Empty")
+    local empty
+    for _, c in ipairs(Places.collections) do if c.name == "Empty" then empty = c end end
+    eq(#assert(empty, "an empty collection saved on purpose").members, 0)
+    eq(#told, 1, "and nothing said")
     Game.loaded = loaded
 end)
 
