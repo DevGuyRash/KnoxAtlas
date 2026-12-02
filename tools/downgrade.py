@@ -102,19 +102,84 @@ def _own_waiting(row, new):
                and r.get("trip") != row.get("trip") and covers(_without(row, ("trip",)), r) for r in new)
 
 
+# Hypotheses.lua: six candidate intervals plus never and something else (SIZE), four phases a period, at most 32 periods.
+HYPO_SIZE, HYPO_PHASES, HYPO_MAX_PERIODS = 8, 4, 32
+
+
+def _num(v, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        return False
+    return (lo is None or v >= lo) and (hi is None or v <= hi)
+
+
+def _mechanics_row(r):
+    """Whether r is a whole mechanics row, by the checks Revisit.lua's Mechanics.accept makes: a string id, a string proof or
+    none, a whole count; a legacy row's eight shares in [0, 1] summing above 0; an expanded row's 2 to 32 periods, each
+    positive and larger than the one before, a phase weight in [0, 1] for each of the four phases of each period, never and
+    other in [0, 1], all of them summing to 1 within 1e-4."""
+    if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+        return False
+    if r.get("proof") is not None and not isinstance(r["proof"], str):
+        return False
+    h = r.get("h")
+    if not isinstance(h, dict) or not _num(h.get("n"), 0, 1e12) or h["n"] != int(h["n"]):
+        return False
+    if h.get("c") is None:
+        w = h.get("w")
+        return ((r["id"] == "unknown legacy" or r["id"].startswith("legacy/")) and isinstance(w, list) and len(w) == HYPO_SIZE
+                and all(_num(x, 0, 1) for x in w) and sum(w) > 0)
+    c, phase = h.get("c"), h.get("phase")
+    if not isinstance(c, list) or not 2 <= len(c) <= HYPO_MAX_PERIODS or not all(_num(x, 1e-12, 1e12) for x in c):
+        return False
+    if any(c[i] <= c[i - 1] for i in range(1, len(c))):
+        return False
+    if not isinstance(phase, list) or len(phase) != len(c) * HYPO_PHASES or not all(_num(x, 0, 1) for x in phase):
+        return False
+    if not _num(h.get("never"), 0, 1) or not _num(h.get("other"), 0, 1):
+        return False
+    return abs(sum(phase) + h["never"] + h["other"] - 1) <= 1e-4
+
+
 def _newer_mechanics(row, new):
     """A hypothesis this version wrote, rewritten by the release's own session after it weighed again: the same id with a
-    count at least as large (the count only grows; Revisit's Mechanics rows)."""
+    count at least as large (the count only grows; Revisit's Mechanics rows), and a whole row (_mechanics_row) that keeps a
+    proof where this version's had one: a row stripped of its periods, weights or proof is a row lost, not a newer one."""
     h = row.get("h") if isinstance(row, dict) else None
     if not isinstance(h, dict) or not isinstance(h.get("n"), (int, float)) or row.get("id") is None:
         return False
-    return any(isinstance(r, dict) and r.get("id") == row["id"] and isinstance(r.get("h"), dict)
-               and isinstance(r["h"].get("n"), (int, float)) and r["h"]["n"] >= h["n"] for r in new)
+    return any(isinstance(r, dict) and r.get("id") == row["id"] and _mechanics_row(r) and r["h"]["n"] >= h["n"]
+               and (row.get("proof") is None or isinstance(r.get("proof"), str)) for r in new)
+
+
+def check_newer_mechanics(problems):
+    """The excuse above, on rows planted by hand: an expanded row of two periods (24 and 48 hours, eight phase weights of 1/16,
+    never and other 1/4 each: 8/16 + 1/2 = 1) rewritten with a larger count is excused; the same rewritten without its
+    periods, weights and proof, with weights that sum to 0.9, or with its periods out of order is not."""
+    ours = {"id": "?/s0/w0", "proof": "[]", "h": {"n": 1, "c": [24, 48], "phase": [1 / 16] * 8, "never": 0.25, "other": 0.25, "w": []}}
+    newer = json.loads(json.dumps(ours))
+    newer["h"]["n"] = 2
+    stripped = {"id": "?/s0/w0", "h": {"n": 2}}
+    short = json.loads(json.dumps(newer))
+    short["h"]["never"] = 0.15
+    unordered = json.loads(json.dumps(newer))
+    unordered["h"]["c"] = [48, 24]
+    found = []
+    if not _newer_mechanics(ours, [newer]):
+        found.append("a whole row with a larger count is not excused")
+    for what, r in (("stripped of its periods, weights and proof", stripped), ("whose weights sum to 0.9", short),
+                    ("whose periods are out of order", unordered)):
+        if _newer_mechanics(ours, [r]):
+            found.append(f"a row {what} is excused")
+    for f in found:
+        problems.append("superseded mechanics check: " + f)
+        print("PROBLEM superseded mechanics check: " + f)
+    if not found:
+        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order refused")
 
 
 SUPERSEDED_SAME = [
     (re.compile(r"/mechanics(\.new)?\.txt$"), b"Mechanics.rowsJob", _newer_mechanics,
-     "the release's own session weighed the same hypothesis again: its row of that id, with a count at least as large, is the row"),
+     "the release's own session weighed the same hypothesis again: its whole row of that id, with a count at least as large, is the row"),
     (re.compile(r"/access(\.new)?\.txt$"), b"Access.passed", _newer_passage,
      "the release's own session passed the same building's door later: its newer passage, whole, is the row of that building"),
     (re.compile(r"/roadtravel(\.new)?\.txt$"), b"roadtravel", _own_waiting,
@@ -439,6 +504,7 @@ def round_trip(name, zomboid, mode, problems):
 
 def main():
     problems = []
+    check_newer_mechanics(problems)
     old, was, now = older()
     if not old:
         print("downgrade: no commit before the current Store.FORMAT in the git history (a shallow clone?); not tested")
