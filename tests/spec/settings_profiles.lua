@@ -818,6 +818,26 @@ test("the answer writes the profiles the question counted, not ones saved, chang
     getTimestamp = stamp
 end)
 
+test("the export's log line counts the settings, row fields and dates it left out, each apart", function()
+    fresh()
+    local stamp = getTimestamp
+    getTimestamp = function() return 1700000300 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    -- By hand: values account (a string), observations (a table) and [1] (no name) are 3 settings a file cannot carry; the row's
+    -- account, path, address and observations are 4 fields this version does not read; it has a date.
+    local planted = { t = "profile", name = "Portable", at = 1700000000,
+        account = "AliceAccount", path = "/home/alice/private", address = "198.51.100.7", observations = { x = 123, y = 456 },
+        values = { arrive = 30, voice = false, account = "AliceAccount", observations = { x = 123 }, [1] = 99 } }
+    assert(Options.importApply(assert(Options.importPlan({ { kind = Options.EXPORT_KIND, format = 1 }, planted }))))
+    local _, choices = askExport()
+    local line = exportLine(function() eq(choices[1][2](), true) end)
+    eq(line.dates, false) eq(line.leftOut.settings, 3) eq(line.leftOut.fields, 4) eq(line.leftOut.dates, 1, "the date not chosen")
+    line = exportLine(function() eq(choices[2][2](), true) end)
+    eq(line.dates, true) eq(line.leftOut.settings, 3) eq(line.leftOut.fields, 4) eq(line.leftOut.dates, 0, "the date went")
+    getTimestamp = stamp
+end)
+
 test("an imported profile exports only scalar settings and approved row fields, while local saves keep unknown fields", function()
     fresh()
     local planted = { t = "profile", name = "Portable", at = 1700000000,
