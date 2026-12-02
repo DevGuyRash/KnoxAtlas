@@ -672,7 +672,9 @@ local function dashed(map, ax, ay, bx, by, c, period, style)
     local d = Util.dist(ax, ay, bx, by)
     local n = math.floor(d / period) + 1
     local first, last = 0, n - 1
-    if n > 60 then
+    -- A rough line comes cut to the panel already (polyline), so its dashes keep their length: thinning them would make them
+    -- as long as the plain ones and the two would look alike (Opus review).
+    if n > 60 and style ~= "rough" then
         -- The middle of the panel is nearest to this far along.
         local _, _, _, t = Util.project(w / 2, h / 2, ax, ay, bx, by)
         local reach = (w + h) / d / 2
@@ -713,7 +715,14 @@ local function polyline(map, to, stretch, scale, wide, narrow, dark, c, rough)
     if rough then
         for i = 2, n do
             local ax, ay, bx, by = SX[i - 1], SY[i - 1], SX[i], SY[i]
-            if onScreenPart(w, h, ax, ay, bx, by) then dashed(map, ax, ay, bx, by, c, ROUGH, "rough") end
+            local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
+            local d = t0 and Util.dist(ax, ay, bx, by) or 0
+            if t0 and d > 0 then
+                -- Cut to the part on the panel, the first dash on the grid of ROUGH pixels from the segment's start, so the
+                -- dashes do not crawl as the map moves and their number is bounded by the panel, not the segment.
+                local f0 = math.floor(t0 * d / ROUGH) * ROUGH / d
+                dashed(map, ax + (bx - ax) * f0, ay + (by - ay) * f0, ax + (bx - ax) * t1, ay + (by - ay) * t1, c, ROUGH, "rough")
+            end
         end
         return
     end

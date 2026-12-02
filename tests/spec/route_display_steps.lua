@@ -1402,6 +1402,83 @@ test("a route cleared while no map draws lets the map's work go at once", functi
     Game.known, Game.position = savedKnown, savedPos
 end)
 
+test("a route ended with every stop reached while no map draws lets the map's work go too (Opus review)", function()
+    local savedKnown, savedPos, saved, savedPlan = Game.known, Game.position, getTimestampMs, Route.plan
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(90)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    local pts = road(10000, 0, 0)
+    Route.legs = { leg(pts) }
+    local map = panel(800, 600)
+    getTimestampMs = function() return 5000 end
+    local savedNow = Work.now
+    Work.now = function(key, step, done, failed) return savedNow(key, function() step() return true end, done, failed) end
+    MapLayer.drawRoute(map, view(1, pts[1], pts[2], 0), 1, false, nil)
+    Work.now = savedNow
+    eq(MapLayer.queued() > 0, true, "work waits")
+    -- A plan whose one stop is reached: nothing left to go, so the calculation ends with no legs.
+    local savedEnv, savedLegs = Route.env, Route.legs
+    Route.env = { position = function() return 0, 0, 0 end, driving = function() return false end, later = function(step, done) while not step() do end if done then done() end end }
+    Route.legs = {}
+    Route.goTo({ name = "Done", x = 5, y = 5 })
+    -- The work waiting is for the leg drawn above: it stands for the plan's leg, as a real leg it has a signature and a stop.
+    savedLegs[1].sig, savedLegs[1].stop = "test-leg", Route.plan.stops[1]
+    Route.legs = savedLegs
+    Route.plan.stops[1].done = true
+    Route.calculate("arrived")
+    Route.env = savedEnv
+    eq(#Route.legs, 0, "no leg left")
+    eq(MapLayer.queued(), 0, "let go when the last stop was reached")
+    Route.plan = savedPlan
+    getTimestampMs = saved
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("deep in on a long straight road between points far apart, the rough stand-in keeps its short dashes, cut to the panel", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    -- A road east with a point every 600 tiles: at scale 4 one segment is 2,400 pixels, far wider than the panel.
+    local pts = {}
+    for i = 0, 40 do pts[#pts + 1] = i * 600 pts[#pts + 1] = 0 end
+    local l = leg(pts)
+    Route.legs = { l }
+    local cx = pts[#pts - 1] / 2
+    local far, near = view(0.1, cx, 0, 0), view(4, cx, 0, 0)
+    local map = panel(800, 600)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    repeat frame(map, far, 0.1) until (l.runs and l.runs[1].lod[4] and not MapLayer.preparing)
+    local frames, longest, most = 0, 0, 0
+    repeat
+        frame(map, near, 4)
+        frames = frames + 1
+        if MapLayer.preparing then
+            local thin = 0
+            for _, c in ipairs(map.calls) do
+                if c[1] == 1 and c[6] == 2 then
+                    thin = thin + 1
+                    local len = Util.dist(c[2], c[3], c[4], c[5])
+                    if len > longest then longest = len end
+                end
+            end
+            if thin > most then most = thin end
+        end
+    until not MapLayer.preparing or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    note("deep zoom on a sparse straight road: " .. frames .. " frames until ready, at most " .. most .. " thin dashes a frame, the longest " .. longest .. " px")
+    -- By hand: dashes 0.6 of 6 pixels; the panel's diagonal is 1,000 pixels, so at most about 1,000 / 6 + 2 dashes for the
+    -- one or two segments across it.
+    eq(longest <= 3.6 + 1e-6, true, "the longest dash " .. longest .. " pixels")
+    eq(most <= 2 * (1000 / 6 + 2), true, "dashes a frame " .. most)
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
 test("work for what is on the screen goes before a refresh of stretches already worked out, though asked for after it", function()
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
