@@ -328,7 +328,9 @@ function Places.loadJob()
                         -- (`formerly`: on disk and in a full export, not in a plain one), so nothing is lost if it was not one.
                         -- Any other member with the id of a place here (the name far away, or another name and position) may be
                         -- another world's place (a collection imported before imports let go of such ids) or one deleted before its id
-                        -- was given again (ids.txt lost): kept as it is, never rewritten, held back, and said.
+                        -- was given again (ids.txt lost): kept as it is (its name, position and id never rewritten; only a key that
+                        -- is the place here's, as 2.6.1 kept an import, is given one of its own, so picks keep it apart), held
+                        -- back, and said.
                         local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
                         if place and not sameAs(m, place.name, place.x, place.y) then
                             local fromWas = place.was and sameAs(m, place.was.title, place.was.x, place.was.y)
