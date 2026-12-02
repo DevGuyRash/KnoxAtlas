@@ -123,6 +123,81 @@ test("previous arrival changes invalidate the next leg; unchanged arrivals reuse
     near(assert(preview).legs[2].cost, 100 * 22 / 12 + 6 + 40, 1e-6)
     Route.cancelPreview()
 end)
+test("scoped recalculation recomputes the selected leg even with identical inputs", function()
+    for _, turns in ipairs({ {}, { turn = 40, noUturn = true } }) do
+        Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0) })
+        Route.env = { position = function() return 0, 0 end, driving = function() return true end }
+        Route.turns = turns
+        Route.goTo({ name = "join", x = 100, y = 0 })
+        Route.addStop({ name = "end", x = 200, y = 0 }, "last")
+        Route.plan.objective = "short" Route.calculate("short")
+        local first, second = Route.legs[1], Route.legs[2]
+        eq(Route.recalculate(Route.plan.stops[1], false), true)
+        assert(Route.legs[1] ~= first, "the selected leg must be searched again")
+        near(Route.legs[1].cost, 100)
+        eq(Route.legs[2], second, "unchanged incoming heading keeps the downstream leg")
+    end
+end)
+test("scoped changed arrival refuses a downstream U-turn just as full recalculation does", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0) })
+    local x = 0
+    Route.env = { position = function() return x, 0 end, driving = function() return true end }
+    Route.turns = { noUturn = true }
+    Route.goTo({ name = "join", x = 100, y = 0 })
+    Route.addStop({ name = "end", x = 200, y = 0 }, "last")
+    Route.plan.objective = "short" Route.calculate("short")
+    near(Route.legs[1].cost, 100) near(Route.legs[2].cost, 100)
+    local second = Route.legs[2]
+    x = 200
+    Route.recalculate(Route.plan.stops[1], false)
+    near(Route.legs[1].cost, 100)
+    assert(Route.legs[2] ~= second)
+    -- Arrive westbound at 100: the only exit toward 200 reverses the same stretch.
+    eq(Route.legs[2].direct, true) eq(Route.legs[2].why, "no connected road")
+    Route.calculate("full")
+    eq(Route.legs[2].direct, true) eq(Route.legs[2].why, "no connected road")
+end)
+test("scoped side arrival charges the downstream turn and stops propagating at unchanged headings", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0, 300, 0), T.street("side", 6, 100, -100, 100, 100) })
+    local x, y = 0, 0
+    Route.env = { position = function() return x, y end, driving = function() return true end }
+    Route.turns = { turn = 40, noUturn = true }
+    Route.goTo({ name = "join", x = 100, y = 0 })
+    Route.addStop({ name = "end", x = 200, y = 0 }, "last")
+    Route.addStop({ name = "beyond", x = 300, y = 0 }, "last")
+    Route.plan.objective = "short" Route.calculate("short")
+    local second, third = Route.legs[2], Route.legs[3]
+    near(second.cost, 100)
+    local advance, finish
+    Route.env.later = function(step, done) advance, finish = step, done end
+    x, y = 100, -100
+    Route.recalculate(Route.plan.stops[1], false)
+    eq(Route.busy, true) eq(Route.legs[2].waiting, true)
+    while not advance() do end
+    finish()
+    eq(Route.busy, false)
+    assert(Route.legs[2] ~= second)
+    -- 100 tiles east plus one right-angle turn at 40 cost units.
+    near(Route.legs[2].cost, 140) near(Route.legs[2].length, 100)
+    eq(Route.legs[3], third) near(third.cost, 100)
+    eq(third.waiting, nil)
+    Route.env.later = nil
+    Route.calculate("full")
+    near(Route.legs[2].cost, 140)
+end)
+test("scoped recalculation with turn rules off keeps downstream legs after a heading change", function()
+    Roads.build({ T.street("row", 6, 0, 0, 100, 0, 200, 0) })
+    local x = 0
+    Route.env = { position = function() return x, 0 end, driving = function() return true end }
+    Route.turns = {}
+    Route.goTo({ name = "join", x = 100, y = 0 })
+    Route.addStop({ name = "end", x = 200, y = 0 }, "last")
+    Route.plan.objective = "short" Route.calculate("short")
+    local second = Route.legs[2]
+    x = 200
+    Route.recalculate(Route.plan.stops[1], false)
+    eq(Route.legs[2], second) near(second.cost, 100)
+end)
 test("angle classes use endpoint tangents and explicit cost units", function()
     for _, case in ipairs({ { 0, 2 }, { 30, 3 }, { 90, 5 }, { 150, 7 }, { 175, 11 } }) do
         local angle = case[1] * math.pi / 180
@@ -134,6 +209,27 @@ test("angle classes use endpoint tangents and explicit cost units", function()
             turns = { straight = 2, slight = 3, turn = 5, sharp = 7, uturn = 11 } })
         near(assert(r).cost, 100 + case[2], 1e-6)
     end
+end)
+test("curved stretch costs use the arriving tangent rather than its chord", function()
+    Roads.build({ T.street("bend", 6, -100, -100, -100, 0, 0, 0), T.street("exit", 6, 0, 0, 100, 0) })
+    local incoming
+    for _, e in ipairs(Roads.edges) do if e.street.name == "bend" then incoming = { edge = e, dir = 1 } end end
+    local r = Roads.route(0, 0, 100, 0, { objective = "short", incoming = incoming, turns = { straight = 7, slight = 71, turn = 113 } })
+    near(assert(r).cost, 107, 1e-6)
+end)
+test("partial required stretches continue without a junction charge and reverse only at a junction", function()
+    Roads.build({ T.street("line", 6, 0, 0, 100, 0) })
+    local e = Roads.edges[1]
+    local function run(target, turns)
+        local step, out = Roads.routeJob(0, 0, target, 0, { objective = "short", turns = turns }, { e }, { 1 }, { { 20, 60 } })
+        while not step() do end
+        return out.route
+    end
+    local forward = assert(run(80, { straight = 7, noUturn = true }))
+    near(forward.cost, 80) near(forward.length, 80)
+    eq(run(20, { noUturn = true }), nil)
+    local reverse = assert(run(20, { uturn = 37 }))
+    near(reverse.cost, 217) near(reverse.length, 180)
 end)
 local function instructions(fn)
     local n = 0
@@ -168,6 +264,7 @@ test("directed search work steps stay bounded as the grid grows", function()
     end
 end)
 test("invalid turn costs fail at the boundary", function()
-    for _, n in ipairs({ -1, math.huge, 0 / 0, "4" }) do eq(pcall(Roads.turnOptions, { turn = n }), false) end
+    eq(pcall(Roads.turnOptions, false), false)
+    for _, n in ipairs({ -1, math.huge, 0 / 0, "4", false }) do eq(pcall(Roads.turnOptions, { turn = n }), false) end
 end)
 T.finish()

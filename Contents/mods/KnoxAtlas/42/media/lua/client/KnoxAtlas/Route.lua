@@ -320,7 +320,8 @@ entryJob = function(...) return weighed(rawEntryJob(...)) end
 -- for are kept; the others keep showing what they had until the new one is ready.
 -- `scope.only`, a set of stop ids, works out just those legs again and keeps every other
 -- leg exactly as it was, even one that would now come out differently: the player asked
--- for no more. Without a scope, a leg is kept only when nothing it depends on changed.
+-- for no more, except when active turn rules require a new incoming heading. Without
+-- a scope, a leg is kept only when nothing it depends on changed.
 function Route.calculate(reason, scope)
     -- `scope.approach`, { [stop id] = { j, length } }, works out only the way in to those
     -- stops (Route.recalculateApproach): from point j of their leg, which is `length` along it.
@@ -353,14 +354,16 @@ function Route.calculate(reason, scope)
             local input = inputs(x, y, stop, opts)
             local n = #Route.legs + 1
             local l = not opts.turnActive and same[input.sig]
+            local keep
             if only then
                 l = nil
                 if not only[stop.id] and not (approach and approach[stop.id]) and old[stop.id] and not old[stop.id].waiting then
-                    l = old[stop.id]
+                    if opts.turnActive then keep = old[stop.id]
+                    else l = old[stop.id] end
                     -- Kept as it was; the next stop's leg starts from this stop (where it leaves
                     -- the vehicle, if it has a place for that), as it would when all are worked
                     -- out: not from where this leg's road ends, which would drop the walk between.
-                    input.sig = l.sig
+                    if l then input.sig = l.sig end
                     input.tx, input.ty = Route.target(stop)
                 end
             end
@@ -368,7 +371,7 @@ function Route.calculate(reason, scope)
                 same[input.sig] = nil -- going the same way twice takes two legs
                 l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
             else
-                todo[#todo + 1] = { n = n, input = input, approach = approach and approach[stop.id], old = approach and old[stop.id],
+                todo[#todo + 1] = { n = n, input = input, keep = keep, approach = approach and approach[stop.id], old = approach and old[stop.id],
                     link = scope and scope.link, replaced = scope and scope.link and old[stop.id] or nil }
                 l = old[stop.id]
                 -- Shown meanwhile, but not something to steer by.
@@ -406,9 +409,18 @@ function Route.calculate(reason, scope)
             item.headingSet = true
             local previous = Route.legs[item.n - 1]
             local incoming = previous and previous.arrival
+            local prior = item.keep and item.keep.input and item.keep.input.incoming
+            if item.keep and item.keep.input and (incoming == prior or incoming and prior and incoming.edge == prior.edge and incoming.dir == prior.dir) then
+                item.keep.stop, item.keep.waiting = item.input.stop, nil
+                Route.legs[item.n] = item.keep
+                if not item.keep.boxes then prepare[#prepare + 1] = item.keep end
+                kept = kept + 1
+                i = i + 1
+                return false
+            end
             arriving(item.input, incoming)
             local reuse = same[item.input.sig]
-            if reuse and not item.approach then
+            if reuse and not scope then
                 reuse.stop, reuse.waiting = item.input.stop, nil
                 Route.legs[item.n] = reuse
                 same[item.input.sig] = nil

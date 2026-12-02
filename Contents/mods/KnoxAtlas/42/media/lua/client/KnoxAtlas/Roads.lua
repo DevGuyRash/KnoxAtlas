@@ -756,10 +756,11 @@ end
 local turnNames = { "straight", "slight", "turn", "sharp", "uturn" }
 function Roads.turnOptions(value)
     local t, active, key = {}, false, {}
-    value = value or {}
+    if value == nil then value = {} end
     assert(type(value) == "table", "invalid turn options")
     for _, name in ipairs(turnNames) do
-        local n = value[name] or 0
+        local n = value[name]
+        if n == nil then n = 0 end
         assert(type(n) == "number" and n >= 0 and n < math.huge, "invalid turn cost: " .. name)
         t[name], key[#key + 1] = n, string.format("%.17g", n)
         active = active or n > 0
