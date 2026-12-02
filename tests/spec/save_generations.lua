@@ -1340,22 +1340,28 @@ end)
 -- The hypothesis these worlds weigh into: no loot rules noted ("?"), no rules change (s0), no world change (w0).
 local HYPO = "?/s0/w0"
 
-test("a revisit counted in a scope no hypothesis weighs leaves the pairing intact on reload", function()
+test("a revisit counted in a scope no hypothesis weighs leaves the pairing intact on reload, even when the sidecar was not written", function()
     -- Another mode, and rules that can be read (another generation): neither is weighed.
     for _, other in ipairs({ KIND .. "|sp|kitchen|1", "720/5/0|mp|kitchen|1" }) do
-        disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
-        reload(100)
-        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "weighed", 100.5, true), "counted")
-        Revisit.weigh(76, 100, true)
-        periodic()
-        eq(Revisit.observe(other, "unweighed", 100.6, false), "counted")
-        eq(Revisit.Mechanics.dirty, false, other .. ": nothing the hypotheses learn from changed")
-        periodic()
-        reload(101)
-        eq(Revisit.scores[Revisit.scopeOf(other)].n, 1, other .. ": the second revisit.txt was written")
-        eq(#Revisit.Mechanics.entries, 1)
-        eq(Revisit.Mechanics.entries[1].id, HYPO, other .. ": still paired")
-        eq(Revisit.hypothesis().n, 1, other .. ": the support is the active hypothesis")
+        for _, lost in ipairs({ false, true }) do
+            local what = other .. (lost and ", the sidecar's write failed" or "")
+            disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+            reload(100)
+            eq(Revisit.observe(KIND .. "|mp|kitchen|1", "weighed", 100.5, true), "counted")
+            Revisit.weigh(76, 100, true)
+            periodic()
+            eq(Revisit.observe(other, "unweighed", 100.6, false), "counted")
+            -- Written again for the proof an older version compares whole (every scope's count).
+            eq(Revisit.Mechanics.dirty, true, what)
+            if lost then failing = { ["/mechanics."] = true } end
+            periodic()
+            failing = {}
+            reload(101)
+            eq(Revisit.scores[Revisit.scopeOf(other)].n, 1, what .. ": the second revisit.txt was written")
+            eq(#Revisit.Mechanics.entries, 1)
+            eq(Revisit.Mechanics.entries[1].id, HYPO, what .. ": still paired")
+            eq(Revisit.hypothesis().n, 1, what .. ": the support is the active hypothesis")
+        end
     end
 end)
 

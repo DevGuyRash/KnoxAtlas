@@ -183,4 +183,19 @@ test("a saved row with a hole in a list is set aside as damaged, and loading goe
     eq(R.accept(assert(Json.decode((string.gsub(hypo, "%[0%.5,0,", "[0.5,null,"))))), nil, "the accumulator with a hole")
 end)
 
+test("a row carries the proof older versions compare whole, every scope's count, and apart the weighed one", function()
+    R.reset()
+    -- One weighed scope (?|mp, 1 revisit) and one not (168/5/0|mp, 3). By byte order "1" comes before "?".
+    R.scores["?|mp"] = { n = 1, brier = 0, base = 0, buildings = {}, windows = {}, nb = 0, nw = 0 }
+    R.scores["168/5/0|mp"] = { n = 3, brier = 0, base = 0, buildings = {}, windows = {}, nb = 0, nw = 0 }
+    eq(R.observe("?|mp|kitchen|1", "b", 10, true), "counted")
+    R.weigh(0, 48, true)
+    local row = R.Mechanics.rows()[1]
+    eq(row.proof, '[["168/5/0|mp",3],["?|mp",2]]', "what 2.6.x computes from revisit.txt and compares")
+    eq(row.weighed, '[["?|mp",2]]')
+    -- An older version's row, with no `weighed`, is checked by its proof as before: it pairs on the same counts.
+    R.Mechanics.load({ { id = row.id, h = row.h, proof = row.proof } })
+    eq(R.Mechanics.entries[1].id, row.id)
+end)
+
 T.finish()

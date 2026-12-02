@@ -143,9 +143,12 @@ def _mechanics_row(r):
 def _newer_mechanics(row, new):
     """A hypothesis this version wrote, rewritten by the release's own session after it weighed again: the same id with a
     count at least as large (the count only grows; Revisit's Mechanics rows), and a whole row (_mechanics_row) that keeps a
-    proof where this version's had one: a row stripped of its periods, weights or proof is a row lost, not a newer one."""
+    proof where this version's had one: a row stripped of its periods, weights or proof is a row lost, not a newer one. Nor
+    when the release set this row aside (an `unpaired/` row of its id): its row of the id is then one it started afresh."""
     h = row.get("h") if isinstance(row, dict) else None
     if not isinstance(h, dict) or not isinstance(h.get("n"), (int, float)) or row.get("id") is None:
+        return False
+    if any(isinstance(r, dict) and r.get("id") == "unpaired/" + str(row["id"]) for r in new):
         return False
     return any(isinstance(r, dict) and r.get("id") == row["id"] and _mechanics_row(r) and r["h"]["n"] >= h["n"]
                and (row.get("proof") is None or isinstance(r.get("proof"), str)) for r in new)
@@ -163,7 +166,11 @@ def check_newer_mechanics(problems):
     short["h"]["never"] = 0.15
     unordered = json.loads(json.dumps(newer))
     unordered["h"]["c"] = [48, 24]
+    aside = json.loads(json.dumps(ours))
+    aside["id"] = "unpaired/" + ours["id"]
     found = []
+    if _newer_mechanics(ours, [newer, aside]):
+        found.append("a row the release set aside (unpaired/) and started afresh is excused")
     if not _newer_mechanics(ours, [newer]):
         found.append("a whole row with a larger count is not excused")
     for what, r in (("stripped of its periods, weights and proof", stripped), ("whose weights sum to 0.9", short),
@@ -174,7 +181,7 @@ def check_newer_mechanics(problems):
         problems.append("superseded mechanics check: " + f)
         print("PROBLEM superseded mechanics check: " + f)
     if not found:
-        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order refused")
+        print("downgrade: superseded mechanics rows: a whole newer row excused; one stripped, one not summing to 1, one out of order, one set aside and started afresh refused")
 
 
 SUPERSEDED_SAME = [
