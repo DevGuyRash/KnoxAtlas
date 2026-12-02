@@ -721,10 +721,40 @@ test("members kept as they are take keys of their own, so picking them keeps the
     eq(Picked.has(mine.key), false, "the Workshop itself is not picked")
     eq(Picked.toggle(mine), true, "ticking it adds it") eq(#Picked.list, 3)
     Picked.clear()
-    -- Written by the next save of the places: read back, the keys stay.
+    -- Marked to be written, and written by the next save of the places: the file holds the new keys.
+    eq(Places.membersChanged, true)
     assert(Places.change(w, "note", "a note"))
-    Places.load()
-    eq(Places.collections[1].members[1].key, "saved:elsewhere:1:Foreign Stash@900,800")
+    local text = files["KnoxAtlas/" .. Store.world .. "/collections.txt"]
+    assert(text:find("saved:elsewhere:1:Foreign Stash@900,800", 1, true) and text:find("saved:elsewhere:1:Workshop@900,800", 1, true), text)
+    eq(text:find('"key":"saved:1"', 1, true), nil, "the old key is gone from the file")
+    worldName = "Test"
+end)
+
+test("a re-key is charged a unit of the step", function()
+    -- 100 members kept as they are, all alike: keyed as the place here (each re-keyed), or each with a key of its own (none is).
+    -- By hand: a re-keyed member costs two units, one that is not one, so the first takes more steps of 50 than the second.
+    local function memberSteps(keyed)
+        files = {} worldName = "One" Store.open(1) Places.load()
+        local w = Places.add("Workshop", 50, 60, 0)
+        local members = {}
+        for i = 1, 100 do members[i] = { key = keyed and ("saved:" .. w.id) or ("own" .. i), kind = "saved", id = w.id, title = "Far", x = 900, y = 800 } end
+        Places.saveCollection("Theirs", members, nil, 100)
+        local loadJob, reading = Store.loadJob, false
+        Store.loadJob = function(...)
+            local inner, out = loadJob(...)
+            return function() reading = true return inner() end, out
+        end
+        local step, steps, done = Places.loadJob(), 0, false
+        repeat
+            reading = false
+            done = step()
+            if not reading then steps = steps + 1 end
+        until done
+        Store.loadJob = loadJob
+        return steps
+    end
+    local rekeyed, plain = memberSteps(true), memberSteps(false)
+    eq(rekeyed > plain, true, rekeyed .. " steps re-keying, " .. plain .. " not")
     worldName = "Test"
 end)
 
