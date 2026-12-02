@@ -608,9 +608,9 @@ function Places.save()
     if pruned then Places.setFolderShown("", true) end
     write("ids", { { next = Places.nextId } })
     local ok = write("places", Places.list)
+    -- Members changed by a rename or move wait until the collections are written: a failed write is tried again by the next save.
     if Places.membersChanged then
-        Places.membersChanged = false
-        ok = write("collections", Places.collections) and ok
+        if write("collections", Places.collections) then Places.membersChanged = false else ok = false end
     end
     return write("routes", Places.routes) and ok
 end

@@ -389,6 +389,31 @@ test("a saved place renamed or moved stays in its collections, there and in a pl
     worldName = "Test"
 end)
 
+-- Every write to a file whose path holds `part` is lost while `fn` runs (the file keeps what it had), as a full disk would.
+local function losing(part, fn)
+    local real = getFileWriter
+    getFileWriter = function(path, ...)
+        if path:find(part, 1, true) then return { write = function() end, close = function() end } end
+        return real(path, ...)
+    end
+    local ok, why = pcall(fn)
+    getFileWriter = real
+    assert(ok, why)
+end
+
+test("a member update whose collections write failed is written by the next save", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
+    losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), false, "said not saved") end)
+    eq(Places.save(), true)
+    Places.load()
+    eq(Places.list[1].name, "Barn")
+    eq(Places.collections[1].members[1].title, "Barn", "the member written by the retry")
+    eq(select(2, Places.exportRowsCounted(false)).savedMembers, 0)
+    worldName = "Test"
+end)
+
 test("plain collections omit remembered container and vehicle members while full exports keep them", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local Picked = require "KnoxAtlas/Picked"
