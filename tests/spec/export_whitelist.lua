@@ -425,24 +425,150 @@ test("a place picked, then renamed and moved, is saved in a collection as it is 
     worldName = "Test"
 end)
 
-test("the load brings members up to their places a bounded number a step", function()
+-- Places.lua as the commit `rev` has it, a module of its own over the same Store and files, or nil when git cannot give it.
+local function placesAt(rev)
+    local pipe = io.popen("git show " .. rev .. ":Contents/mods/KnoxAtlas/42/media/lua/client/KnoxAtlas/Places.lua 2>/dev/null")
+    local text = pipe and pipe:read("*a") or ""
+    if pipe then pipe:close() end
+    if text == "" then return nil end
+    local Route = require "KnoxAtlas/Route"
+    local onLeave = Route.onLeave
+    local module = assert(loadstring(text, "@Places.lua@" .. rev))()
+    -- It hooks the live route on load: the hook stays this version's.
+    Route.onLeave = onLeave
+    return module
+end
+
+test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with another world's id is kept as it was, held back and said", function()
+    local old = placesAt("47b92c8")
+    if not old then T.skip("git cannot show 47b92c8 (a shallow clone?)") end
     files = {} worldName = "One" Store.open(1) Places.load()
-    local barn = Places.add("Barn", 10, 10, 0)
-    local members = {}
-    for i = 1, 100 do members[i] = { key = "saved:" .. barn.id, kind = "saved", id = barn.id, title = "Shed", x = 10, y = 10 } end
-    Places.saveCollection("Many", members, nil, 100)
-    local was = Places.RECONCILE
-    Places.RECONCILE = 10
-    local step, most, before = Places.loadJob(), 0, 0
+    local garage = Places.add("Local Garage", 50, 60, 0)
+    eq(garage.id, 1)
+    -- 2.6.1 itself: the Garage picked into a collection, then renamed (2.6.1 never made members follow).
+    old.load()
+    local g = old.list[1]
+    assert(old.saveCollection("Mine", { { key = "saved:1", kind = "saved", id = 1, title = "Local Garage", x = 50, y = 60 } }, nil, 1))
+    assert(old.change(g, "name", "Workshop"))
+    -- 2.6.1's own importer, over this world's files: a collection-only file whose member is another world's place 1.
+    local plan = old.importPlan({ { t = "knoxatlas", format = 1 }, { t = "collection", name = "Theirs", total = 1, members = {
+        { key = "saved:1", kind = "saved", id = 1, title = "Foreign Stash", x = 900, y = 800 } } } })
+    assert(old.importApply(plan))
+    local Log = require "KnoxAtlas/Log"
+    local sink, said = Log.sink, {}
+    Log.sink = function(text) said[#said + 1] = text end
+    Places.load()
+    Log.sink = sink
+    local function member() for _, c in ipairs(Places.collections) do if c.name == "Theirs" then return c.members[1] end end end
+    local function mine() for _, c in ipairs(Places.collections) do if c.name == "Mine" then return c.members[1] end end end
+    -- By hand: Mine's member differs from the Workshop only in its name: a rename it did not follow, brought up.
+    eq(mine().title, "Workshop") eq(mine().x, 50)
+    eq(member().id, 1, "2.6.1 kept the foreign id")
+    eq(member().title, "Foreign Stash") eq(member().x, 900) eq(member().y, 800)
+    local found = false
+    for _, text in ipairs(said) do
+        if text:find("kept as it is", 1, true) and text:find('"collection":"Theirs"', 1, true) and text:find("Foreign Stash", 1, true) then found = true end
+    end
+    eq(found, true, "the log names the collection and the member kept")
+    local rows, left = Places.exportRowsCounted(false)
+    local carried = {}
+    for _, r in ipairs(rows) do if r.t == "collection" then carried[r.name] = #r.members end end
+    eq(carried.Theirs, 0) eq(carried.Mine, 1) eq(left.savedMembers, 1) eq(left.unsavedPlaces, 1)
+    -- Saved (the place edited) and read again: the foreign member is as it was.
+    assert(Places.change(Places.list[1], "note", "a note"))
+    Places.load()
+    eq(member().title, "Foreign Stash", "never rewritten") eq(member().x, 900)
+    worldName = "Test"
+end)
+
+test("a move whose collections write was lost before a crash is brought up from the recorded position, and nothing else is", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", {
+        { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 },
+        -- The same id, another name and another position: not what this version wrote for Shed.
+        { key = "other", kind = "saved", id = shed.id, title = "Their shed", x = 70, y = 70 } }, nil, 2)
+    losing("/collections.", function() eq(Places.change(shed, "x", 40), false) end)
+    Places.load()
+    local m = Places.collections[1].members
+    eq(m[1].x, 40, "brought up from the position recorded with the place")
+    eq(m[2].x, 70, "kept as it is")
+    eq(select(2, Places.exportRowsCounted(false)).savedMembers, 1)
+    -- Written, the record goes with the next save of the places.
+    eq(Places.save(), true) eq(Places.save(), true)
+    assert(not files["KnoxAtlas/" .. Store.world .. "/places.txt"]:find('"was"', 1, true), "the record is let go")
+    worldName = "Test"
+end)
+
+test("an id given again after ids.txt was lost does not make an old member the new place", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local old = Places.add("Old cabin", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. old.id, kind = "saved", id = old.id, title = "Old cabin", x = 10, y = 10 } }, nil, 1)
+    assert(Places.remove(old))
+    -- Both copies of ids.txt lost.
+    files["KnoxAtlas/" .. Store.world .. "/ids.txt"], files["KnoxAtlas/" .. Store.world .. "/ids.new.txt"] = nil, nil
+    Places.load()
+    local new = Places.add("New farm", 500, 500, 0)
+    eq(new.id, old.id, "the id is given again")
+    Places.load()
+    -- By hand: another name and another position: kept, held back.
+    local m = Places.collections[1].members[1]
+    eq(m.title, "Old cabin") eq(m.x, 10)
+    local rows, left = Places.exportRowsCounted(false)
+    eq(#collectionOf(rows).members, 0) eq(left.savedMembers, 1)
+    worldName = "Test"
+end)
+
+test("collections are not written over places that could not be", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local shed = Places.add("Shed", 10, 10, 0)
+    Places.saveCollection("Mine", { { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = 10, y = 10 } }, nil, 1)
+    losing("/places.", function() eq(Places.change(shed, "name", "Barn"), false) end)
+    -- Both files still say Shed: read back, the pair agrees.
+    Places.load()
+    eq(Places.list[1].name, "Shed") eq(Places.collections[1].members[1].title, "Shed")
+    worldName = "Test"
+end)
+
+-- Loads the places as the game does, a step at a time, and returns the instructions of the busiest step that read members against
+-- the places (standard Lua 5.1), and of the busiest that read a file (a line a step, as the load did before).
+local function busiestLoad()
+    local loadJob, reading = Store.loadJob, false
+    Store.loadJob = function(...)
+        local inner, out = loadJob(...)
+        return function() reading = true return inner() end, out
+    end
+    local step, most, files, count, done = Places.loadJob(), 0, 0, 0, false
+    debug.sethook(function() count = count + 1 end, "", 1)
     repeat
-        local done = step()
-        local now = 0
-        for _, m in ipairs((Places.collections[1] or { members = {} }).members) do if m.title == "Barn" then now = now + 1 end end
-        most, before = math.max(most, now - before), now
+        count, reading = 0, false
+        done = step()
+        if reading then files = math.max(files, count) else most = math.max(most, count) end
     until done
-    Places.RECONCILE = was
-    -- By hand: 100 members, at most 10 a step (fewer in the step that also reads the one place).
-    eq(before, 100) eq(most <= 10, true)
+    debug.sethook()
+    Store.loadJob = loadJob
+    return most, files
+end
+
+test("the load brings members up to their places in steps under 8,000 instructions, at the shipped batch", function()
+    -- A rename whose collections write was lost, of a place in ten collections of 100 members each, and in one of 1,000; and 200
+    -- members with its id at 200 other positions, each kept as it is with a line of its own.
+    for _, shape in ipairs({ { 10, 100 }, { 1, 1000 }, { 1, 200, true } }) do
+        files = {} worldName = "One" Store.open(1) Places.load()
+        local shed = Places.add("Shed", 10, 10, 0)
+        for c = 1, shape[1] do
+            local members = {}
+            for i = 1, shape[2] do members[i] = { key = "saved:" .. shed.id, kind = "saved", id = shed.id, title = "Shed", x = shape[3] and 100 + i or 10, y = 10 } end
+            Places.saveCollection("C" .. c, members, nil, shape[2])
+        end
+        -- Kept members do not follow the rename, so the save has no collections to fail; the others do.
+        losing("/collections.", function() eq(Places.change(shed, "name", "Barn"), shape[3] == true) end)
+        local most = busiestLoad()
+        local brought = 0
+        for _, c in ipairs(Places.collections) do for _, m in ipairs(c.members) do if m.title == "Barn" then brought = brought + 1 end end end
+        eq(brought, shape[3] and 0 or shape[1] * shape[2], "every member brought up, or none kept as it is")
+        eq(most <= 8000, true, shape[1] .. " x " .. shape[2] .. ": busiest step " .. most)
+    end
     worldName = "Test"
 end)
 

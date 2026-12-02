@@ -50,6 +50,9 @@ local function aPlace(row)
 end
 Places.aPlace = aPlace
 
+-- Whether a collection member says this name and position (a saved place's member is its name and whole-tile position).
+local function sameAs(m, name, x, y) return m.title == name and m.x == x and m.y == y end
+
 -- "a, B ,a" -> { "a", "b" }: lower case, trimmed, each once.
 function Places.tagsFrom(text)
     local out, seen = {}, {}
@@ -162,7 +165,15 @@ end
 -- with the rows once read.
 local function files()
     return {
-        { "places", aPlace, function(rows)
+        { "places", function(row)
+            local p = aPlace(row)
+            -- The name and position the collections file may still hold for it (Places.change): this world's own file only.
+            local was = p and row.was
+            if type(was) == "table" and type(was.title) == "string" and coordinate(was.x) and coordinate(was.y) then
+                p.was = { title = was.title, x = math.floor(was.x), y = math.floor(was.y) }
+            end
+            return p
+        end, function(rows)
             Places.list, Places.nextId = {}, 1
             for _, row in ipairs(rows) do
                 Places.list[#Places.list + 1] = row
@@ -202,45 +213,83 @@ local function files()
     }
 end
 
--- Everything saved, as a job: one file after another, a line a step; then the collections' saved-place members brought up to
--- their places, RECONCILE a step.
-Places.RECONCILE = 200
+-- Everything saved, as a job: one file after another, a line a step; then the collections' saved-place members read against the
+-- places, in units of RECONCILE a step: a member or a place looked at is one, a log line RECONCILE_LINE, a whole step (encoding it
+-- is the dear part). Measured in standard Lua 5.1: a line about 5,400 instructions, 50 members brought up about 5,500; the busiest
+-- step 6,374, under the 8,000 a step may cost (tests/spec/export_whitelist.lua).
+Places.RECONCILE, Places.RECONCILE_LINE = 50, 50
 function Places.loadJob()
     local list, f, step, out = files(), 1, nil, nil
     Places.list, Places.routes, Places.collections, Places.searches, Places.progress, Places.hiddenFolders, Places.nextId = {}, {}, {}, {}, {}, {}, 1
     Places.membersChanged = nil
     Places.loading = true
-    -- The places by id, then where the walk over the members is, and how many it changed.
-    local byId, pi, ci, mi, changed = nil, 1, 1, 1, 0
+    -- The places by id, then where the walk over the members is, how many it changed and kept, and the lines of the collection
+    -- being read: one for each place whose members it brought up and each member it kept as it is, with how many.
+    local byId, pi, ci, mi, changed, kept = nil, 1, 1, 1, 0, 0
+    -- `current`: the lines of the collection being read; `queue`: those of the one read last, being written.
+    local groups, current, queue, qi = {}, {}, {}, 1
     local function reconcile()
         if not byId then byId = {} end
-        for _ = 1, Places.RECONCILE do
+        local units = Places.RECONCILE
+        while units > 0 do
+            local line = queue[qi]
             local p = Places.list[pi]
-            if p then
+            if line then
+                if line.kept then
+                    Log.warn("places", { what = "collection member kept as it is", collection = line.collection, id = line.id, member = line.member, members = line.n,
+                        place = line.place, why = "the id of a place here with another name or position; held back from a plain export" })
+                else
+                    Log.info("places", { what = "collection members brought up to their place", collection = line.collection, id = line.id, members = line.n,
+                        before = line.before, after = line.after, why = "the place was renamed or moved and the collections did not follow" })
+                end
+                qi, units = qi + 1, units - Places.RECONCILE_LINE
+            elseif p then
                 if p.id ~= nil then byId[p.id] = p end
-                pi = pi + 1
+                pi, units = pi + 1, units - 1
             else
                 local c = Places.collections[ci]
                 if not c then
-                    if changed > 0 then
-                        -- The places file and the collections file are written one after the other: a member left behind by a
-                        -- rename or move whose collections write was lost is the place of its id as it is now (an import keeps
-                        -- no id of another world's place). Written by the next save.
-                        Places.membersChanged = true
-                        Log.info("places", { what = "collection members brought up to their places", members = changed })
-                    end
+                    if changed > 0 then Places.membersChanged = true end
                     return true
                 end
                 local m = (c.members or {})[mi]
                 if m == nil then
-                    ci, mi = ci + 1, 1
+                    -- The collection read: its lines are written, then the next one is.
+                    queue, qi, current, groups = current, 1, {}, {}
+                    ci, mi, units = ci + 1, 1, units - 1
                 else
+                    -- The places file is written before the collections file, and holds what the collections may still say for a
+                    -- place renamed or moved (`was`) until they are written: a member that says that is brought up to the place. So
+                    -- is one whose name or position (within a tile), not both, differs from the place's: a rename or a move of it
+                    -- that the collections did not follow (2.6.1 never made them follow). A member with the id of a place here and
+                    -- another name and another position may be another world's place (a collection imported before imports let go
+                    -- of such ids) or one deleted before the id was given again (ids.txt lost): kept as it is, never rewritten, said.
                     local place = type(m) == "table" and m.kind == "saved" and m.id ~= nil and byId[m.id] or nil
-                    if place and (m.title ~= place.name or m.x ~= place.x or m.y ~= place.y) then
-                        m.title, m.x, m.y = place.name, place.x, place.y
-                        changed = changed + 1
+                    if place and not sameAs(m, place.name, place.x, place.y) then
+                        local named = m.title == place.name
+                        local near = type(m.x) == "number" and type(m.y) == "number" and math.abs(m.x - place.x) <= 1 and math.abs(m.y - place.y) <= 1
+                        local brought = (place.was and sameAs(m, place.was.title, place.was.x, place.was.y)) or named or near
+                        local key = (brought and "b|" or "k|") .. tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
+                        local g = groups[key]
+                        if not g then
+                            g = { collection = c.name, id = m.id, n = 0, kept = not brought }
+                            if brought then
+                                g.before, g.after = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                            else
+                                g.member, g.place = { title = m.title, x = m.x, y = m.y }, { title = place.name, x = place.x, y = place.y }
+                            end
+                            groups[key] = g
+                            current[#current + 1] = g
+                        end
+                        g.n = g.n + 1
+                        if brought then
+                            m.title, m.x, m.y = place.name, place.x, place.y
+                            changed = changed + 1
+                        else
+                            kept = kept + 1
+                        end
                     end
-                    mi = mi + 1
+                    mi, units = mi + 1, units - 1
                 end
             end
         end
@@ -393,7 +442,8 @@ local function written(v) return (type(v) == "string" and v ~= "") or (type(v) =
 
 -- The rows (Places.exportRows) and, for a plain export, what it left out as it made them, for the log:
 -- { hiddenPlaces, savedMembers (members that are a saved place that does not go: hidden, no longer saved, or not the shown place
--- of its id), unsavedPlaces (the places those name that are not saved here, each once, a hidden one not among them),
+-- by its id, name and position), unsavedPlaces (the places those name that are not saved here, each once by id, name and position,
+-- a hidden one not among them),
 -- rememberedMembers (containers and vehicles,
 -- each once however many collections hold it: what the export's question counts), unknownKinds (members of a kind a
 -- plain export does not know: a later version's, another file's), notes, tags (places and routes that had them), folders (folder names: of the
@@ -406,6 +456,7 @@ function Places.exportRowsCounted(full)
     for _, p in ipairs(Places.list) do
         if full or Places.shown(p) then
             local r = copy(p)
+            r.was = nil
             if not full then
                 if written(r.note) then left.notes = left.notes + 1 end
                 if written(r.tags) then left.tags = left.tags + 1 end
@@ -417,7 +468,7 @@ function Places.exportRowsCounted(full)
             kept[p.id] = p
         else
             left.hiddenPlaces = left.hiddenPlaces + 1
-            if p.id ~= nil then hidden[p.id] = true end
+            if p.id ~= nil then hidden[p.id] = p end
         end
     end
     for _, r0 in ipairs(Places.routes) do
@@ -439,11 +490,11 @@ function Places.exportRowsCounted(full)
             -- not slip through), and the count is of what goes.
             local members = {}
             for _, m in ipairs(r.members) do
-                -- A saved place goes only as the shown place of its id (an import keeps no id of another world's place), and as
-                -- this world has it: the place's own name, position and key, never what the member was given. By the id alone,
-                -- so a rename whose collections write was lost (a crash between the two files) keeps the member.
+                -- A saved place goes only as the shown place it is: its id, name and position (the load brings a member left
+                -- behind by a lost collections write up to its place), written with the place's own key; a member with the id of
+                -- a place here and another name or position may be another world's place, and is held back.
                 local place = m.kind == "saved" and kept[m.id] or nil
-                if place then
+                if place and sameAs(m, place.name, place.x, place.y) then
                     members[#members + 1] = { key = "saved:" .. tostring(place.id), kind = "saved", id = place.id, title = place.name, x = place.x, y = place.y }
                 elseif PLAIN_KINDS[m.kind] and m.kind ~= "saved" then
                     members[#members + 1] = m
@@ -451,8 +502,12 @@ function Places.exportRowsCounted(full)
                     left.savedMembers = left.savedMembers + 1
                     -- The places they name that are not saved here (no longer, or another world's), each once; a hidden place
                     -- is counted among the hidden places. A member with no id cannot be told from another: each is one.
+                    local h = m.id ~= nil and hidden[m.id] or nil
+                    local identity = tostring(m.id) .. "|" .. tostring(m.title) .. "|" .. tostring(m.x) .. "|" .. tostring(m.y)
                     if m.id == nil then left.unsavedPlaces = left.unsavedPlaces + 1
-                    elseif not hidden[m.id] and not unsaved[m.id] then unsaved[m.id], left.unsavedPlaces = true, left.unsavedPlaces + 1 end
+                    elseif not (h and sameAs(m, h.name, h.x, h.y)) and not unsaved[identity] then
+                        unsaved[identity], left.unsavedPlaces = true, left.unsavedPlaces + 1
+                    end
                 elseif m.kind == "container" or m.kind == "vehicle" then
                     local key = observedKey(m)
                     if not key or not remembered[key] then
@@ -656,9 +711,13 @@ function Places.save()
     write("ids", { { next = Places.nextId } })
     local ok = write("places", Places.list)
     -- Members changed by a rename or move wait until the collections are written: a failed write is tried again by the next save.
-    if Places.membersChanged then
+    -- Never over places that could not be written: the places file holds what the collections may still say (`was`), so it goes
+    -- first.
+    if Places.membersChanged and ok then
         if write("collections", Places.collections) then Places.membersChanged = false else ok = false end
     end
+    -- Once the collections agree, what they said before is not needed: let go, and gone from the places file with its next write.
+    if not Places.membersChanged then for _, p in ipairs(Places.list) do p.was = nil end end
     return write("routes", Places.routes) and ok
 end
 
@@ -689,19 +748,21 @@ function Places.change(place, field, value, later)
         if value == "" and field ~= "name" then value = nil end
     end
     Log.step("place changed", { id = place.id, field = field, from = place[field], to = value })
-    -- The collections that hold it say its name and position: they follow (a member is found by its id and name).
+    -- The collections that hold it say its name and position: they follow, each member that is this place as it is (its id, name
+    -- and position). Until they are written, the place keeps what they said (`was`, in the places file, which is written first),
+    -- so a crash between the two files is mended when the world loads.
     if field == "name" or field == "x" or field == "y" then
-        local was = field == "name" and place.name or nil
+        if not place.was then place.was = { title = place.name, x = place.x, y = place.y } end
         for _, c in ipairs(Places.collections) do
             for _, m in ipairs(c.members or {}) do
-                if type(m) == "table" and m.kind == "saved" and m.id == place.id and m.title == (was or place.name) then
+                if type(m) == "table" and m.kind == "saved" and m.id == place.id and sameAs(m, place.name, place.x, place.y) then
                     m[field == "name" and "title" or field] = value
                     Places.membersChanged = true
                 end
             end
         end
         -- And what is picked now, which a collection is saved from.
-        require("KnoxAtlas/Picked").followPlace(place.id, was or place.name, field, value)
+        require("KnoxAtlas/Picked").followPlace(place.id, place.name, place.x, place.y, field, value)
     end
     place[field] = value
     -- A place moved is found again where it is now (the map keeps the places by square of the world).

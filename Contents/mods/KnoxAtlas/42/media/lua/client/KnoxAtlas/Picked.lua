@@ -106,13 +106,14 @@ function Picked.hiddenBy(results)
     return n
 end
 
--- A saved place renamed or moved (`field` "name", "x" or "y" set to `value`): the picks of it, by its id and the name they
--- carry (`was`), and those cleared and kept to bring back, say it as it is now. Returns how many changed.
-function Picked.followPlace(id, was, field, value)
+-- A saved place renamed or moved (`field` "name", "x" or "y" set to `value`): the picks of it, by its id and the name and
+-- position they carry (`title`, `x`, `y`, the place's before the change), and those cleared and kept to bring back, say it as
+-- it is now. Returns how many changed.
+function Picked.followPlace(id, title, x, y, field, value)
     local n = 0
     local function follow(list)
         for _, e in ipairs(list or {}) do
-            if e.kind == "saved" and e.id == id and e.title == was then
+            if e.kind == "saved" and e.id == id and e.title == title and e.x == x and e.y == y then
                 e[field == "name" and "title" or field] = value
                 n = n + 1
             end
