@@ -105,14 +105,22 @@ end
 -- The sidecar and revisit.txt are separate atomic writes. A different cut of the
 -- revisit counts cannot certify which baselines the sidecar already learned from.
 -- Retain that support apart on load rather than applying an observation twice.
--- The proof is the count of each scope the hypotheses weigh (Mechanics.scopes), as
--- [[scope, count], ...] by scope: a revisit counted in another scope, or in one whose rules
--- can be read, is not learned from, and changing its count must not unpair the sidecar
--- (it is written only when a hypothesis or a weighed scope's count changes). An older
+-- The proof is the count of each scope the hypotheses may have learned from, as [[scope, count], ...]
+-- by scope: those weighed (Mechanics.scopes), and every scope whose revisits Watch weighs by its
+-- rule, the ones whose interval could not be read (fallbackScope), weighed yet or not, so that one
+-- first weighed in a round whose sidecar was not written still unpairs it. A revisit counted in a
+-- scope whose interval was read is not learned from, and changing its count does not unpair the
+-- sidecar (it is written whenever a hypothesis or a count the proof holds changes). An older
 -- version's proof lists every scope, which reads the same way.
+local function fallbackScope(id)
+    return string.sub(id, 1, 2) == "?|" or string.sub(id, 1, 4) == "nil/"
+end
+local function proofHolds(id) return Mechanics.scopes[id] or fallbackScope(id) end
+
 local function revisitProof()
     local ids, proof = {}, {}
     for id in pairs(Mechanics.scopes) do ids[#ids + 1] = id end
+    for id in pairs(Revisit.scores) do if fallbackScope(id) and not Mechanics.scopes[id] then ids[#ids + 1] = id end end
     table.sort(ids)
     for _, id in ipairs(ids) do
         local sc = Revisit.scores[id]
@@ -122,15 +130,21 @@ local function revisitProof()
 end
 
 -- Whether every count a saved proof lists is the count loaded (a scope with no scores counts 0),
--- and the scopes it lists. A proof that cannot be read pairs nothing.
+-- and every fallback scope loaded that it does not list has none; and the scopes it lists. A proof
+-- that cannot be read pairs nothing.
 local function provenBy(text)
     local list = type(text) == "string" and Json.decode(text) or nil
     if type(list) ~= "table" then return false end
     for k in pairs(list) do if not Util.whole(k, 1, #list) then return false end end
+    local listed = {}
     for _, p in ipairs(list) do
         if type(p) ~= "table" or type(p[1]) ~= "string" or not Util.whole(p[2], 0, 1e12) then return false end
         local sc = Revisit.scores[p[1]]
         if (sc and sc.n or 0) ~= p[2] then return false end
+        listed[p[1]] = true
+    end
+    for id, sc in pairs(Revisit.scores) do
+        if fallbackScope(id) and not listed[id] and sc.n ~= 0 then return false end
     end
     return true, list
 end
@@ -244,7 +258,7 @@ local function link(key, on, keep)
     if n <= 0 and scope ~= keep then
         Revisit.scores[scope] = nil
         -- A weighed scope let go leaves the proof: the sidecar is written again without it.
-        if Mechanics.scopes[scope] then Mechanics.scopes[scope] = nil Mechanics.dirty = #Mechanics.entries > 0 or Mechanics.dirty end
+        if proofHolds(scope) then Mechanics.scopes[scope] = nil Mechanics.dirty = #Mechanics.entries > 0 or Mechanics.dirty end
     end
     local parent = parentOf(key)
     if not parent then return end
@@ -460,7 +474,7 @@ function Revisit.observe(key, building, at, found, container, since)
     if not sc.windows[window] and sc.nw < Revisit.MOST_COVER then sc.windows[window] = true sc.nw = sc.nw + 1 end
     Revisit.lastCounted = Revisit.scopeOf(key)
     -- A count the proof holds changed: the sidecar is written again with it, weighed or not.
-    if Mechanics.scopes[Revisit.lastCounted] and #Mechanics.entries > 0 then Mechanics.dirty = true end
+    if proofHolds(Revisit.lastCounted) and #Mechanics.entries > 0 then Mechanics.dirty = true end
     Revisit.dirty = true
     Revisit.version = Revisit.version + 1
     return "counted"

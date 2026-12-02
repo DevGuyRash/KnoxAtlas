@@ -1378,6 +1378,30 @@ test("support weighed while the interval could not be read stays paired after an
     eq(Revisit.Mechanics.entries[1].h.n, 1)
 end)
 
+test("a weighed revisit in a new fallback scope whose sidecar write failed sets the old support aside", function()
+    disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+    reload(100)
+    -- The interval unreadable under two readings of the other rules (5 items, then none read): two scopes, one hypothesis
+    -- (no rules noted, so "?/s0/w0" both times).
+    eq(Revisit.observe("nil/5/0|mp|kitchen|1", "first", 100.5, true, "crate:a", 76), "counted")
+    Revisit.weigh(76, 100.5, true)
+    periodic()
+    eq(Revisit.observe("nil/nil/0|mp|kitchen|1", "second", 100.6, true, "crate:b", 77), "counted")
+    Revisit.weigh(77, 100.6, true)
+    failing = { ["/mechanics."] = true }
+    periodic()
+    failing = {}
+    reload(101)
+    -- revisit.txt holds both, the sidecar the first only: it cannot be the support of the second, which replaying finds
+    -- counted already ("again") and will never weigh, so the one-observation support is kept apart, not made current.
+    eq(Revisit.scores["nil/nil/0|mp"].n, 1)
+    eq(Revisit.observe("nil/nil/0|mp|kitchen|1", "second", 100.6, true, "crate:b", 77), "again")
+    eq(#Revisit.Mechanics.entries, 1)
+    eq(Revisit.Mechanics.entries[1].id, "unpaired/" .. HYPO)
+    eq(Revisit.Mechanics.entries[1].h.n, 1, "kept, not dropped")
+    eq(Revisit.hypothesis().n, 0)
+end)
+
 test("a weighed scope's count changed without weighing writes the sidecar again, and stays paired", function()
     disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
     reload(100)
