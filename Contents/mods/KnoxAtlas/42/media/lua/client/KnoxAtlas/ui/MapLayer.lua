@@ -16,6 +16,7 @@ local Sightings = require "KnoxAtlas/Sightings"
 local Game = require "KnoxAtlas/Game"
 local Util = require "KnoxAtlas/Util"
 local Log = require "KnoxAtlas/Log"
+local Work = require "KnoxAtlas/Work"
 local MapLayer = { hits = {} }
 
 local SIZE = 22
@@ -107,53 +108,52 @@ local function line(map, x1, y1, x2, y2, width, c, a)
     drawLineKept(map, x1, y1, x2, y2, width, a, c[1], c[2], c[3])
 end
 
--- Points that stray less than `tolerance` from the line are left out. Works along the
--- line once; every dropped point is checked against the piece that replaces it.
-local function simplify(pts, tolerance)
-    local n = #pts / 2
-    if n <= 2 or tolerance < 0.5 then return pts end
-    local out, from = { pts[1], pts[2] }, 1
-    for i = 2, n - 1 do
-        local far = false
-        for k = from + 1, i do
-            if Util.project(pts[k * 2 - 1], pts[k * 2], pts[from * 2 - 1], pts[from * 2], pts[i * 2 + 1], pts[i * 2 + 2]) > tolerance then far = true break end
-        end
-        -- A long gentle run is cut now and then so the check above stays short.
-        if far or i - from >= 24 then
-            out[#out + 1], out[#out + 2] = pts[i * 2 - 1], pts[i * 2]
-            from = i
-        end
-    end
-    out[#out + 1], out[#out + 2] = pts[n * 2 - 1], pts[n * 2]
-    return out
-end
-MapLayer.simplify = simplify
-
--- The stretches of a leg the player may see and those through country they have not
--- discovered, of which only the two ends are shown.
+-- Preparing a leg to be drawn ----------------------------------------------------------------------------------------------
+-- The route's line is drawn from what is worked out from every point of a leg, and a leg of 28 km has thousands: the box
+-- around it, its stretches through discovered and undiscovered country, and those simplified for a zoom. Each is a job in
+-- steps (MapLayer.boxJob, runsJob, lodJob: `step, out = make(...)`, and `step()` is true once `out` holds the answer), a
+-- step bounded by a count of points (and by the clock, Util.slice) whatever the length of the leg. They wait in one queue
+-- (`Prep`) that one Work job ("mapprep") goes through. A frame draws what is ready: until the stretches for its zoom are
+-- made, those of the nearest zoom that has them; with none, or before the box or the stretches through undiscovered country
+-- are known, a straight dashed line from one end to the other, which is how the map draws the route where it does not show
+-- it. Such a frame is not kept to be drawn again (`map.kaRouteKey`).
+local BOX_STEP = 500      -- points of a leg looked at a step for its box
+local RUNS_STEP = 64      -- places along a leg asked whether they are discovered (Game.known: a call to the game each)
+local SIMPLIFY_STEP = 100 -- distances from a point to a piece measured a step, simplifying a stretch for a zoom
+local STRETCH_STEP = 8    -- pieces of up to STRETCH + 1 points made a step
+local MATCH_STEP = 200    -- stretches of a leg compared a step with those it had
+local STRETCH = 24
 local PIECE = 40
-local rebuilt = false
-MapLayer.runsRev = 0
-local function runsOf(leg, order)
-    local all = Options.get("unexplored") == true
-    local now = getTimestampMs()
-    -- Worked out from these points: a leg whose points were replaced (made again from part of an old one) is worked out again.
-    if leg.runsPts ~= leg.pts then leg.runs, leg.runsDone = nil, nil end
-    if leg.runs and leg.runsAll == all and (leg.runsDone or now - leg.runsAt < 4000 + order * 350) then return leg.runs end
-    local pts, n = leg.pts, #leg.pts / 2
-    -- One leg a frame; the others wait their turn.
-    if rebuilt and not all then
-        if leg.runs and leg.runsAll == all then return leg.runs end
-        return { { known = false, pts = { pts[1], pts[2], pts[n * 2 - 1], pts[n * 2] } } }
-    end
-    rebuilt = true
+
+-- The box around a leg's points: { x1, y1, x2, y2 }.
+local function boxJob(p)
+    local out, b, k, last = {}, { p[1], p[2], p[1], p[2] }, 3, #p - 1
+    return function()
+        local stop = math.min(last, k + BOX_STEP * 2 - 2)
+        for j = k, stop, 2 do
+            local px, py = p[j], p[j + 1]
+            if px < b[1] then b[1] = px elseif px > b[3] then b[3] = px end
+            if py < b[2] then b[2] = py elseif py > b[4] then b[4] = py end
+        end
+        k = stop + 2
+        if k <= last then return false end
+        out.box = b
+        return true
+    end, out
+end
+MapLayer.boxJob = boxJob
+
+-- The stretches of a leg the player may see and those through country they have not discovered, of which only the two ends
+-- are shown: the leg is looked at every PIECE tiles (and at each of its points), and neighbours share the point where one
+-- ends and the next begins. `out.runs` is the list, `out.hidden` whether any of it is undiscovered.
+local function runsJob(pts)
+    local out, n = {}, #pts / 2
     local runs, run, hiddenAny = {}, nil, false
     local function add(x, y, known)
         if not run or run.known ~= known then
             local last = run
             run = { known = known, pts = {}, lod = {} }
             runs[#runs + 1] = run
-            -- Neighbours share the point where one ends and the next begins.
             if last then
                 run.pts[1], run.pts[2] = last.pts[#last.pts - 1], last.pts[#last.pts]
             end
@@ -161,67 +161,315 @@ local function runsOf(leg, order)
         run.pts[#run.pts + 1], run.pts[#run.pts + 2] = x, y
         if not known then hiddenAny = true end
     end
-    if all then
-        runs[1] = { known = true, pts = pts, lod = {} }
-    else
-        add(pts[1], pts[2], Game.known(pts[1], pts[2]))
-        for i = 2, n do
-            local ax, ay, bx, by = pts[i * 2 - 3], pts[i * 2 - 2], pts[i * 2 - 1], pts[i * 2]
-            local pieces = math.max(1, math.ceil(Util.dist(ax, ay, bx, by) / PIECE))
-            for p = 1, pieces do
-                local f = p / pieces
-                local x, y = ax + (bx - ax) * f, ay + (by - ay) * f
-                add(x, y, Game.known(x, y))
+    local i, p, pieces, ax, ay, bx, by = 2, 0, 0, nil, nil, nil, nil
+    local begun = false
+    return function()
+        local over, units = Util.slice(8), 0
+        if not begun then
+            begun, units = true, 1
+            add(pts[1], pts[2], Game.known(pts[1], pts[2]))
+        end
+        while i <= n do
+            if p >= pieces then
+                ax, ay, bx, by = pts[i * 2 - 3], pts[i * 2 - 2], pts[i * 2 - 1], pts[i * 2]
+                pieces, p = math.max(1, math.ceil(Util.dist(ax, ay, bx, by) / PIECE)), 0
             end
+            p = p + 1
+            local f = p / pieces
+            local x, y = ax + (bx - ax) * f, ay + (by - ay) * f
+            add(x, y, Game.known(x, y))
+            if p >= pieces then i = i + 1 end
+            units = units + 1
+            if units >= RUNS_STEP or over() then return false end
+        end
+        out.runs, out.hidden = runs, hiddenAny
+        return true
+    end, out
+end
+MapLayer.runsJob = runsJob
+
+-- A stretch for a zoom level: simplified (points that stray less than the level's tolerance from the line are left out,
+-- each dropped point checked against the piece that replaces it, and a long gentle run cut now and then so the check stays
+-- short), then cut into pieces with the box around each, so those off screen are left out at once. `out.list`.
+local function lodJob(src, level)
+    local out, tolerance, n0 = {}, level == 0 and 0 or 2 ^ (level - 1), #src / 2
+    local pts, from, i = src, nil, nil
+    if n0 > 2 and tolerance >= 0.5 then pts, from, i = { src[1], src[2] }, 1, 2 end
+    local list, at, n = nil, 1, nil
+    return function()
+        local over, units = Util.slice(16), 0
+        if from then
+            while i <= n0 - 1 do
+                -- A point is checked against up to 24 before it: begun only if they all fit in the step (or it is the first).
+                if units > 0 and units + i - from > SIMPLIFY_STEP then return false end
+                local far = false
+                local fx, fy, nx, ny = src[from * 2 - 1], src[from * 2], src[i * 2 + 1], src[i * 2 + 2]
+                for k = from + 1, i do
+                    units = units + 1
+                    if Util.project(src[k * 2 - 1], src[k * 2], fx, fy, nx, ny) > tolerance then far = true break end
+                end
+                if far or i - from >= 24 then
+                    pts[#pts + 1], pts[#pts + 2] = src[i * 2 - 1], src[i * 2]
+                    from = i
+                end
+                i = i + 1
+                if over() then return false end
+            end
+            pts[#pts + 1], pts[#pts + 2] = src[n0 * 2 - 1], src[n0 * 2]
+            from = nil
+            return false
+        end
+        if not list then list, n = {}, #pts / 2 end
+        local made = 0
+        while at < n do
+            local last = math.min(at + STRETCH, n)
+            local s = { joined = at > 1, pts = {}, x1 = pts[at * 2 - 1], y1 = pts[at * 2], x2 = pts[at * 2 - 1], y2 = pts[at * 2] }
+            for k = at, last do
+                local x, y = pts[k * 2 - 1], pts[k * 2]
+                s.pts[#s.pts + 1], s.pts[#s.pts + 2] = x, y
+                s.x1, s.x2, s.y1, s.y2 = math.min(s.x1, x), math.max(s.x2, x), math.min(s.y1, y), math.max(s.y2, y)
+            end
+            list[#list + 1] = s
+            at = last
+            made = made + 1
+            if made >= STRETCH_STEP or over() then return false end
+        end
+        out.list = list
+        return true
+    end, out
+end
+MapLayer.lodJob = lodJob
+
+-- The zoom level a scale is drawn at: one per doubling of it.
+local function levelOf(scale)
+    local level, tolerance = 0, (scale < 0.5 and 1.5 or 0.8) / scale
+    while tolerance > 1 and level < 8 do level, tolerance = level + 1, tolerance / 2 end
+    return level
+end
+
+-- The queue. A task is one question: the box of these points, the stretches of these points as discovered now, a stretch
+-- simplified for a level. It is kept on what it is about (leg.kaBoxTask, leg.kaRunsTask, run.lodWant[level]) so it is
+-- asked once, and it is checked before each step and given up, with a line in the log, when the answer would no longer
+-- be the one asked for: the leg has other points or left the route, the setting or what is discovered changed, the
+-- stretches it was simplifying were worked out again, or no frame has drawn it for STALE routes drawn (the player zoomed
+-- or moved on). A task that fails is not asked again for the same question for RETRY_MS (its leg keeps what it has).
+local JOB, STALE = "mapprep", 12
+MapLayer.runsRev = 0
+local Prep = { list = {}, draws = 0, epoch = 0 }
+MapLayer.preparing = false
+
+local function inRoute(leg)
+    local legs = Route.legs
+    for i = 1, #legs do if legs[i] == leg then return true end end
+    return false
+end
+
+-- A task is over (done, given up or failed): it lets go of its steps and their answer, which hold the points it walked and,
+-- for stretches compared with those a leg had, the old ones; what it found is the leg's now.
+local function over(t)
+    if Prep.list[1] == t then table.remove(Prep.list, 1) end
+    t.live, t.step, t.out, t.check, t.runs = false, nil, nil, nil, nil
+    if Prep.current == t then Prep.current = nil end
+end
+
+local function prepStep()
+    local t = Prep.list[1]
+    if not t then return true end
+    Prep.current = t
+    local why
+    if Prep.draws - t.wanted > STALE then why = "not drawn any more"
+    elseif t.leg.pts ~= t.pts then why = "the leg has other points"
+    elseif not inRoute(t.leg) then why = "the leg is no longer on the route"
+    elseif t.check then why = t.check(t) end
+    if why then
+        Log.debug("map", { what = "route drawing: work given up", kind = t.kind, why = why, points = #t.pts / 2, steps = t.steps, level = t.level })
+        over(t)
+    else
+        t.steps = t.steps + 1
+        if t.step() then
+            t.apply(t)
+            Log.debug("map", { what = "route drawing: ready", kind = t.kind, points = #t.pts / 2, steps = t.steps, level = t.level })
+            over(t)
         end
     end
-    -- What is known of a leg changed (or it was never worked out): drawings kept of it,
-    -- on either map, are stale.
-    local old, same = leg.runs, leg.runs ~= nil and #leg.runs == #runs
-    if same then
-        for k, r in ipairs(runs) do
-            if r.known ~= old[k].known or #r.pts ~= #old[k].pts then same = false break end
-        end
+    Prep.current = nil
+    return Prep.list[1] == nil
+end
+
+-- The task that was being worked on when the job failed (its step, its check or applying its answer), if any: its leg keeps
+-- what it has (a dashed line while it has nothing) and the question is asked again after RETRY_MS, not every frame, nor
+-- never. A job that did not run at all (the log's guard resting it) failed no task.
+local RETRY_MS = 30000
+local function prepFailed()
+    local t = Prep.current
+    if not t then return end
+    over(t)
+    t.failedAt = getTimestampMs()
+    Log.warn("map", { what = "route drawing: work failed; the leg keeps what it has, asked again in 30 s", kind = t.kind, points = #t.pts / 2, steps = t.steps, level = t.level })
+end
+
+local function queue(t)
+    t.wanted, t.live, t.steps = Prep.draws, true, 0
+    Prep.list[#Prep.list + 1] = t
+end
+
+-- Starts the job when there is work and it is not running (a job that failed or was cancelled leaves the rest queued). The
+-- functions below only queue what they need; drawRoute calls this once for each kind of work it queued (the boxes, then the
+-- stretches, then the zoom levels, each needing the one before), so a frame starts the job at most three times. Not once a
+-- request: a job that finishes in its first slice begins again at the next call, and a slice shorter than the clock's
+-- millisecond counts as nothing against the frame's budget (Work), so a frame of many short tasks would take far more.
+local function serve()
+    if Prep.list[1] and not Work.busy(JOB) then Work.now(JOB, prepStep, nil, prepFailed) end
+end
+
+-- Whether a task for the same question is queued (drawn again: kept) or failed less than RETRY_MS ago (not asked again yet).
+local function asked(t, pts)
+    if not (t and t.pts == pts) then return false end
+    if t.live then t.wanted = Prep.draws return true end
+    return t.failedAt ~= nil and getTimestampMs() - t.failedAt < RETRY_MS
+end
+
+local function applyBox(t) t.leg.kaBox, t.leg.kaBoxPts = t.out.box, t.pts end
+
+-- The box of a leg's points, or nil while it is worked out (queued).
+local function boxOf(leg)
+    if leg.kaBoxPts == leg.pts and leg.kaBox then return leg.kaBox end
+    if not asked(leg.kaBoxTask, leg.pts) then
+        local step, out = boxJob(leg.pts)
+        local t = { kind = "box", leg = leg, pts = leg.pts, step = step, out = out, apply = applyBox }
+        leg.kaBoxTask = t
+        queue(t)
     end
+    if leg.kaBoxPts == leg.pts then return leg.kaBox end
+    return nil
+end
+
+-- A leg's stretches as worked out: what is known of a leg changed (or it was never worked out), so drawings kept of it, on
+-- either map, are stale, unless they are the same as before (as many, each discovered or not as before and as long, so the
+-- same points), when the old ones are kept with the zoom levels made of them.
+local function setRuns(leg, runs, all, hidden, same)
     if not same then MapLayer.runsRev = MapLayer.runsRev + 1 end
-    leg.runs, leg.runsAll, leg.runsAt, leg.runsDone, leg.runsPts = runs, all, now, not hiddenAny, leg.pts
-    return runs
+    leg.runs, leg.runsAll, leg.runsAt, leg.runsDone, leg.runsPts = runs, all, getTimestampMs(), not hidden, leg.pts
+end
+
+local function runsCheck(t)
+    if Options.get("unexplored") == true then return "every stretch is shown now" end
+    if t.epoch ~= Prep.epoch then return "what is discovered was forgotten" end
+    return nil
+end
+
+local function applyRuns(t) setRuns(t.leg, t.out.runs, false, t.out.hidden, t.out.same) end
+
+-- The stretches of a leg worked out afresh, then compared with those it had (made the same way, from the same points): the
+-- same, the old list is kept; otherwise a new stretch that is one of the old (it begins at the same place along the leg,
+-- is as long and as discovered) takes over the zoom levels made of it, so they are not made again.
+local function runsTask(leg)
+    local pts = leg.pts
+    local sample, sampled = runsJob(pts)
+    local t = { kind = "runs", leg = leg, pts = pts, epoch = Prep.epoch, check = runsCheck, apply = applyRuns }
+    local matching, runs, old, k, j, fromNew, fromOld, same = false
+    local function oldRuns() return leg.runsPts == pts and leg.runsAll == false and leg.runs or nil end
+    -- How many places along the leg a stretch adds: all its points, but the one it shares with the stretch before.
+    local function own(list, m) return #list[m].pts / 2 - (m > 1 and 1 or 0) end
+    local function restart()
+        old, k, j, fromNew, fromOld = oldRuns(), 1, 1, 1, 1
+        same = old ~= nil and #old == #runs
+    end
+    t.step = function()
+        if not matching then
+            if not sample() then return false end
+            matching, runs = true, sampled.runs
+            restart()
+            return false
+        end
+        -- Replaced between two steps (every stretch shown and hidden again): compared again with what it has now.
+        if oldRuns() ~= old then restart() end
+        local units = 0
+        while k <= #runs do
+            local o = old and old[j]
+            if o and fromOld < fromNew then
+                fromOld, j = fromOld + own(old, j), j + 1
+            else
+                local r = runs[k]
+                if same and not (old[k].known == r.known and #old[k].pts == #r.pts) then same = false end
+                if o and fromOld == fromNew and o.known == r.known and #o.pts == #r.pts then r.lod = o.lod end
+                fromNew, k = fromNew + own(runs, k), k + 1
+            end
+            units = units + 1
+            if units >= MATCH_STEP then return false end
+        end
+        t.out = { runs = same and old or runs, hidden = sampled.hidden, same = same }
+        return true
+    end
+    return t
+end
+
+local function wantRuns(leg)
+    local t = leg.kaRunsTask
+    if not (asked(t, leg.pts) and t.epoch == Prep.epoch) then
+        t = runsTask(leg)
+        leg.kaRunsTask = t
+        queue(t)
+    end
+end
+
+-- The stretches of a leg to draw, or nil while they are worked out (queued). With every stretch shown (the setting) they are
+-- the leg's own points, at once. `refresh` asks for them afresh though there are some (they are drawn meanwhile).
+local function readyRuns(leg, all, refresh)
+    -- Worked out from these points: a leg whose points were replaced (made again from part of an old one) is worked out again.
+    if leg.runsPts ~= leg.pts then leg.runs, leg.runsDone = nil, nil end
+    local have = leg.runs ~= nil and leg.runsAll == all
+    if have and not refresh then return leg.runs end
+    if all then
+        if not have then
+            local old = leg.runs
+            setRuns(leg, { { known = true, pts = leg.pts, lod = {} } }, true, false, old ~= nil and #old == 1 and old[1].known == true and #old[1].pts == #leg.pts)
+        end
+        return leg.runs
+    end
+    wantRuns(leg)
+    if leg.runs and leg.runsAll == all then return leg.runs end
+    return nil
 end
 
 -- What is known of the world was let go (the map's Forget, which empties WorldMapVisited): every leg's stretches are
--- worked out again, those found wholly discovered too (they are otherwise never asked about again), and what was drawn
--- from them is not replayed. Only the map's own button is seen (ISWorldMap:onConfirmForget, Install); a reset of the
--- record made any other way is not.
+-- worked out again, those found wholly discovered too (they are otherwise never asked about again), what was drawn
+-- from them is not replayed, and stretches being worked out from before are given up. Only the map's own button is seen
+-- (ISWorldMap:onConfirmForget, Install); a reset of the record made any other way is not.
 function MapLayer.forgetKnown()
     for _, leg in ipairs(Route.legs) do leg.runs, leg.runsAll, leg.runsAt, leg.runsDone = nil, nil, nil, nil end
     MapLayer.runsRev = MapLayer.runsRev + 1
+    Prep.epoch = Prep.epoch + 1
     Log.info("map", { what = "discovery forgotten: the route's stretches worked out again", legs = #Route.legs })
 end
 
--- A run for a zoom, worked out once per doubling of it: simplified, and cut into
--- stretches with the box around each, so those off screen are left out at once.
-local STRETCH = 24
-local function stretchesFor(run, scale)
-    local level, tolerance = 0, (scale < 0.5 and 1.5 or 0.8) / scale
-    while tolerance > 1 and level < 8 do level, tolerance = level + 1, tolerance / 2 end
+local function lodCheck(t)
+    if t.leg.runs ~= t.runs then return "the leg's stretches were worked out again" end
+    return nil
+end
+
+local function applyLod(t) t.run.lod[t.level] = t.out.list end
+
+-- The pieces of a stretch for a zoom level, and whether they are that level's: while they are made (queued), those of the
+-- nearest level that has them (the coarser of two as near), or nil.
+local function stretchesOf(leg, run, level)
     local list = run.lod[level]
-    if list then return list end
-    local pts = simplify(run.pts, level == 0 and 0 or 2 ^ (level - 1))
-    local n, i = #pts / 2, 1
-    list = {}
-    while i < n do
-        local last = math.min(i + STRETCH, n)
-        local s = { joined = i > 1, pts = {}, x1 = pts[i * 2 - 1], y1 = pts[i * 2], x2 = pts[i * 2 - 1], y2 = pts[i * 2] }
-        for k = i, last do
-            local x, y = pts[k * 2 - 1], pts[k * 2]
-            s.pts[#s.pts + 1], s.pts[#s.pts + 2] = x, y
-            s.x1, s.x2, s.y1, s.y2 = math.min(s.x1, x), math.max(s.x2, x), math.min(s.y1, y), math.max(s.y2, y)
-        end
-        list[#list + 1] = s
-        i = last
+    if list then return list, true end
+    local want = run.lodWant
+    if not want then want = {} run.lodWant = want end
+    if not asked(want[level], leg.pts) then
+        local step, out = lodJob(run.pts, level)
+        local t = { kind = "lod", leg = leg, pts = leg.pts, runs = leg.runs, run = run, level = level, step = step, out = out, check = lodCheck, apply = applyLod }
+        want[level] = t
+        queue(t)
     end
-    run.lod[level] = list
-    return list
+    list = run.lod[level]
+    if list then return list, true end
+    for d = 1, 8 do
+        list = run.lod[level + d] or run.lod[level - d]
+        if list then return list, false end
+    end
+    return nil, false
 end
 
 -- Whether any of a stretch can be on the panel (the box around it, as projected).
@@ -317,62 +565,83 @@ local LATER = { 0.35, 0.5, 0.75 }
 local function drawRoute(map, to, scale, mini, view)
     local x, y = Game.position()
     local all, now = Options.get("unexplored") == true, getTimestampMs()
-    -- One leg a frame gets its undiscovered stretches worked out (one never worked out
-    -- first, else one due a refresh), whether or not the route is drawn afresh; between
-    -- refreshes the list is not even looked at.
-    -- A leg wholly off the panel (the box around its points, as projected) is left out
-    -- before anything is worked out for it, its stretches included; its gaps are dashed
-    -- lines, cut on their own.
+    Prep.draws = Prep.draws + 1
+    local legs = Route.legs
+    -- Set when something drawn is not yet what it will be (a leg's line still being worked out).
+    local pending = false
+    -- The boxes of the legs first (a short leg's at once, a long one's over frames).
+    for _, leg in ipairs(legs) do if not leg.direct then boxOf(leg) end end
+    serve()
+    -- Where each leg is: "off" the panel (the box around its points, as projected), "on" it, or "box" while its box is
+    -- worked out. A leg off the panel is left out before anything is worked out for it, its stretches included; its gaps
+    -- are dashed lines, cut on their own.
     local w, h = map.width, map.height
-    local function offPanel(leg)
-        local b = leg.kaBoxPts == leg.pts and leg.kaBox or nil
-        if not b then
-            local p = leg.pts
-            b = { p[1], p[2], p[1], p[2] }
-            for k = 3, #p - 1, 2 do
-                local px, py = p[k], p[k + 1]
-                if px < b[1] then b[1] = px elseif px > b[3] then b[3] = px end
-                if py < b[2] then b[2] = py elseif py > b[4] then b[4] = py end
-            end
-            leg.kaBox, leg.kaBoxPts = b, leg.pts
+    local places = {}
+    local function placeOf(i, leg)
+        local p = places[i]
+        if p then return p end
+        local b = boxOf(leg)
+        if not b then p = "box"
+        else
+            local ax, ay = to(b[1], b[2])
+            local bx, by = to(b[3], b[2])
+            local cx, cy = to(b[1], b[4])
+            local dx, dy = to(b[3], b[4])
+            local off = math.max(ax, bx, cx, dx) < -10 or math.min(ax, bx, cx, dx) > w + 10 or math.max(ay, by, cy, dy) < -10 or math.min(ay, by, cy, dy) > h + 10
+            p = off and "off" or "on"
         end
-        local ax, ay = to(b[1], b[2])
-        local bx, by = to(b[3], b[2])
-        local cx, cy = to(b[1], b[4])
-        local dx, dy = to(b[3], b[4])
-        return math.max(ax, bx, cx, dx) < -10 or math.min(ax, bx, cx, dx) > w + 10 or math.max(ay, by, cy, dy) < -10 or math.min(ay, by, cy, dy) > h + 10
+        places[i] = p
+        return p
     end
-    rebuilt = false
+    -- One leg at a time gets its undiscovered stretches worked out afresh (one never worked out first, else one due a
+    -- refresh), whether or not the route is drawn afresh; between refreshes the list is not even looked at.
     -- The time the next leg is due holds while the legs, the setting and the view (which
     -- legs are on the panel) stay the same.
     local still = view and table.concat({ view, math.floor(x), math.floor(y), map.width, map.height, scale }, "|")
     local dueFor = tostring(still) .. ":" .. tostring(Route.version) .. ":" .. tostring(Route.legSerial) .. ":" .. tostring(all)
     if map.kaDueFor ~= dueFor then map.kaNextDue, map.kaDueFor = nil, dueFor end
     if not (map.kaNextDue and now < map.kaNextDue) then
-        local fresh, due, nextDue = nil, nil, math.huge
-        for i, leg in ipairs(Route.legs) do
-            if not leg.direct and not offPanel(leg) then
-                if not (leg.runs and leg.runsAll == all) then
-                    fresh, nextDue = fresh or i, 0
-                elseif not leg.runsDone then
-                    local at = leg.runsAt + 4000 + i * 350
-                    if at <= now then due = due or i end
-                    if at < nextDue then nextDue = at end
+        local fresh, due, nextDue, unsure = nil, nil, math.huge, false
+        for i, leg in ipairs(legs) do
+            if not leg.direct then
+                local p = placeOf(i, leg)
+                if p == "box" then unsure = true
+                elseif p == "on" then
+                    if not (leg.runs and leg.runsAll == all and leg.runsPts == leg.pts) then
+                        fresh, nextDue = fresh or i, 0
+                    elseif not leg.runsDone then
+                        local at = leg.runsAt + 4000 + i * 350
+                        if at <= now then due = due or i end
+                        if at < nextDue then nextDue = at end
+                    end
                 end
             end
         end
         local pick = fresh or due
-        if pick then runsOf(Route.legs[pick], pick) map.kaNextDue = nil
+        if pick then readyRuns(legs[pick], all, true) map.kaNextDue = nil
+        -- A leg whose box is not known yet may be on the panel: looked at again next frame.
+        elseif unsure then map.kaNextDue = nil
         else map.kaNextDue = nextDue end
     end
     -- The same view, route, position, setting, knowledge of the stretches and second as a
     -- frame before: its calls again. Once a second they are worked out afresh anyway.
-    local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #Route.legs, math.floor(now / 1000),
+    local key = still and table.concat({ still, Route.version, Route.legSerial or 0, #legs, math.floor(now / 1000),
         MapLayer.runsRev, all and 1 or 0 }, "|")
     if key and map.kaRouteKey == key then
+        serve()
         replay(map, map.kaRouteCalls, map.kaRouteN)
+        MapLayer.preparing = false
         return
     end
+    -- The stretches of every leg on the panel, then the pieces of their discovered stretches for this zoom.
+    local level = levelOf(scale)
+    for i, leg in ipairs(legs) do if not leg.direct and placeOf(i, leg) == "on" then readyRuns(leg, all) end end
+    serve()
+    for i, leg in ipairs(legs) do
+        local runs = not leg.direct and placeOf(i, leg) == "on" and readyRuns(leg, all) or nil
+        if runs then for _, run in ipairs(runs) do if run.known then stretchesOf(leg, run, level) end end end
+    end
+    serve()
     -- Kept only once the view (not the route) has stayed the same for a frame: while it
     -- moves (following the player) every frame is new, and keeping its calls would be wasted.
     if still and map.kaLastView == still then REC, RECN = {}, 0 else REC, RECN = nil, 0 end
@@ -390,26 +659,36 @@ local function drawRoute(map, to, scale, mini, view)
         total = total + d * (t1 - t0)
         ops[#ops + 1] = { ax, ay, bx, by, c }
     end
-    for i = #Route.legs, 1, -1 do
-        local leg = Route.legs[i]
+    for i = #legs, 1, -1 do
+        local leg = legs[i]
         local c = i == 1 and Theme.route or LATER
-        local n = #leg.pts
+        local pts = leg.pts
+        local n = #pts
         if leg.direct then
-            dash(leg.pts[1], leg.pts[2], leg.pts[3], leg.pts[4], c)
-        elseif offPanel(leg) then
-            if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, leg.pts[1], leg.pts[2], c) end
-            if leg.endGap > 3 then dash(leg.pts[n - 1], leg.pts[n], leg.stop.x, leg.stop.y, c) end
+            dash(pts[1], pts[2], pts[3], pts[4], c)
         else
-            for _, run in ipairs(runsOf(leg, i)) do
-                local p = run.pts
-                if run.known then
-                    for _, stretch in ipairs(stretchesFor(run, scale)) do
-                        if stretchOnPanel(to, stretch, w, h) then ops[#ops + 1] = { stretch = stretch, c = c } end
-                    end
-                else dash(p[1], p[2], p[#p - 1], p[#p], c) end
+            local p = placeOf(i, leg)
+            local runs = p == "on" and readyRuns(leg, all) or nil
+            if runs then
+                for _, run in ipairs(runs) do
+                    local rp = run.pts
+                    if run.known then
+                        local list, ready = stretchesOf(leg, run, level)
+                        if not ready then pending = true end
+                        if list then
+                            for _, stretch in ipairs(list) do
+                                if stretchOnPanel(to, stretch, w, h) then ops[#ops + 1] = { stretch = stretch, c = c } end
+                            end
+                        else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
+                    else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
+                end
+            elseif p ~= "off" then
+                -- Its box or its stretches are being worked out: the leg as a straight dashed line, end to end.
+                pending = true
+                dash(pts[1], pts[2], pts[n - 1], pts[n], c)
             end
-            if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, leg.pts[1], leg.pts[2], c) end
-            if leg.endGap > 3 then dash(leg.pts[n - 1], leg.pts[n], leg.stop.x, leg.stop.y, c) end
+            if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, pts[1], pts[2], c) end
+            if leg.endGap > 3 then dash(pts[n - 1], pts[n], leg.stop.x, leg.stop.y, c) end
         end
     end
     local period = math.max(14, total / DASHES)
@@ -417,9 +696,10 @@ local function drawRoute(map, to, scale, mini, view)
         if op.stretch then polyline(map, to, op.stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, op.c)
         else dashed(map, op[1], op[2], op[3], op[4], op[5], period) end
     end
-    if REC then map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
+    if REC and not pending then map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
     else map.kaRouteKey = nil end
     REC, RECN = nil, 0
+    MapLayer.preparing = pending
 end
 MapLayer.drawRoute = drawRoute
 
