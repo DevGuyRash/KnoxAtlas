@@ -295,7 +295,7 @@ end
 local JOB, STALE, STALE_LOD, STALE_MS, BLOCK = "mapprep", 12, 3, 5000, 64
 MapLayer.runsRev = 0
 local function lane() local b = { at = 1, n = 0 } return { first = b, last = b } end
-local Prep = { round = 0, epoch = 0, lods = 0, held = 0, now = lane(), later = lane() }
+local Prep = { round = 0, epoch = 0, lods = 0, held = 0, finer = 0, now = lane(), later = lane() }
 MapLayer.preparing = false
 
 local function laneHead(q) local b = q.first return b[b.at] end
@@ -635,33 +635,6 @@ local function visible(list, to, w, h, out, from)
     return n
 end
 
--- A stretch's pieces as the road: a dark edge, then the colour. A rough stand-in (a zoom much coarser than the one drawn,
--- strays from the road by more than the line is wide) is one thin faint line, like the dots of a leg still worked out,
--- so it is not taken for the road itself.
-local SX, SY = {}, {}
-local function polyline(map, to, stretch, scale, wide, narrow, dark, c, rough)
-    local w, h = map.width, map.height
-    if not stretchOnPanel(to, stretch, w, h) then return end
-    local pts = stretch.pts
-    local n = #pts / 2
-    for i = 1, n do SX[i], SY[i] = to(pts[i * 2 - 1], pts[i * 2]) end
-    if rough then
-        for i = 2, n do line(map, SX[i - 1], SY[i - 1], SX[i], SY[i], 2, c, 0.6) end
-        return
-    end
-    for pass = 1, 2 do
-        local width, colour = pass == 1 and wide or narrow, pass == 1 and dark or c
-        for i = stretch.joined and 1 or 2, n do
-            local x, y = SX[i], SY[i]
-            if i > 1 then line(map, SX[i - 1], SY[i - 1], x, y, width, colour, 1) end
-            -- Fills the notch thick lines leave at a bend, where it can be seen.
-            if scale > 1 and i < n and x > 4 and y > 4 and x < w - 4 and y < h - 4 then
-                drawRectKept(map, x - width / 2 + 0.5, y - width / 2 + 0.5, width - 1, width - 1, 1, colour[1], colour[2], colour[3])
-            end
-        end
-    end
-end
-
 -- Dashes are drawn 14 pixels apart while few are on screen. Each is a call to the game,
 -- so with many dashed lines in view (a route of 100 stops through undiscovered country)
 -- they get longer, keeping a frame near DASHES of them.
@@ -687,10 +660,14 @@ local function onScreenPart(w, h, ax, ay, bx, by)
 end
 
 -- One dashed line, in screen coordinates, `period` pixels from one dash to the next. A line standing in for one still being
--- worked out (`pending`) is dotted, thinner and fainter, so it is not taken for country not discovered (whose stretches are
--- dashed) nor for a leg with no road (dashed too).
-local function dashed(map, ax, ay, bx, by, c, period, pending)
-    local part, width, alpha = pending and 0.2 or 0.55, pending and 2 or 3, pending and 0.6 or 0.9
+-- worked out (`style` "pending") is dotted, thinner and fainter, so it is not taken for country not discovered (whose
+-- stretches are dashed) nor for a leg with no road (dashed too); a rough stand-in ("rough") is short thin faint dashes close
+-- together, traced along its road (polyline).
+local STYLES = { pending = { 0.2, 2, 0.6 }, rough = { 0.6, 2, 0.6 } }
+local PLAIN = { 0.55, 3, 0.9 }
+local function dashed(map, ax, ay, bx, by, c, period, style)
+    local st = STYLES[style] or PLAIN
+    local part, width, alpha = st[1], st[2], st[3]
     local w, h = map.width, map.height
     local d = Util.dist(ax, ay, bx, by)
     local n = math.floor(d / period) + 1
@@ -722,17 +699,49 @@ local function dashed(map, ax, ay, bx, by, c, period, pending)
     end
 end
 
+-- A stretch's pieces as the road: a dark edge, then the colour. A rough stand-in (a zoom much coarser than the one drawn,
+-- strays from the road by more than the line is wide) is a thin faint broken line along it instead, short dashes ROUGH
+-- pixels apart (dashed, "rough"), so it is not taken for the road itself, nor for the dots of a leg still worked out.
+local ROUGH = 6
+local SX, SY = {}, {}
+local function polyline(map, to, stretch, scale, wide, narrow, dark, c, rough)
+    local w, h = map.width, map.height
+    if not stretchOnPanel(to, stretch, w, h) then return end
+    local pts = stretch.pts
+    local n = #pts / 2
+    for i = 1, n do SX[i], SY[i] = to(pts[i * 2 - 1], pts[i * 2]) end
+    if rough then
+        for i = 2, n do
+            local ax, ay, bx, by = SX[i - 1], SY[i - 1], SX[i], SY[i]
+            if onScreenPart(w, h, ax, ay, bx, by) then dashed(map, ax, ay, bx, by, c, ROUGH, "rough") end
+        end
+        return
+    end
+    for pass = 1, 2 do
+        local width, colour = pass == 1 and wide or narrow, pass == 1 and dark or c
+        for i = stretch.joined and 1 or 2, n do
+            local x, y = SX[i], SY[i]
+            if i > 1 then line(map, SX[i - 1], SY[i - 1], x, y, width, colour, 1) end
+            -- Fills the notch thick lines leave at a bend, where it can be seen.
+            if scale > 1 and i < n and x > 4 and y > 4 and x < w - 4 and y < h - 4 then
+                drawRectKept(map, x - width / 2 + 0.5, y - width / 2 + 0.5, width - 1, width - 1, 1, colour[1], colour[2], colour[3])
+            end
+        end
+    end
+end
+
 local DARK = { 0.03, 0.05, 0.1 }
 
 local LATER = { 0.35, 0.5, 0.75 }
 
--- Points of a finer zoom's pieces a frame may draw standing in for the zoom it draws (each two lines, edge and colour).
+-- Points of a finer zoom's pieces a round of drawing (every map once: Prep.finer) may draw standing in for the zoom drawn,
+-- each two lines (edge and colour); the pieces beyond are dotted, each from its first point to its last.
 local FINER_POINTS = 1000
 
 local function drawRouteNow(map, to, scale, mini, view)
     local x, y = Game.position()
     local all, now = Options.get("unexplored") == true, getTimestampMs()
-    if map.kaRound == Prep.round then Prep.round = Prep.round + 1 end
+    if map.kaRound == Prep.round then Prep.round, Prep.finer = Prep.round + 1, 0 end
     map.kaRound = Prep.round
     local legs = Route.legs
     -- Set when something drawn is not yet what it will be (a leg's line still being worked out).
@@ -850,7 +859,7 @@ local function drawRouteNow(map, to, scale, mini, view)
     map.kaLastView = still
     -- First what to draw, in order (later legs under the next one); then how far apart the
     -- dashes go for how much dashed line is on screen in this view; then the drawing.
-    local ops, total, finer = {}, 0, 0
+    local ops, total = {}, 0
     local function dash(x1, y1, x2, y2, c, stand)
         local ax, ay = to(x1, y1)
         local bx, by = to(x2, y2)
@@ -880,22 +889,29 @@ local function drawRouteNow(map, to, scale, mini, view)
                         local list, ready, near = stretchesOf(leg, run, level)
                         if not ready then pending = true end
                         local np = list and visible(list, to, w, h, pieces, 1) or 0
-                        -- A finer level stands in only while the frame's FINER_POINTS last: else dotted, as with none.
                         if near == "finer" then
-                            local more = 0
-                            for m = 1, np do more = more + #pieces[m].pts / 2 end
-                            if finer + more > FINER_POINTS then list = nil else finer = finer + more end
-                        end
-                        if list then
+                            -- A finer level's pieces stand in while the round's FINER_POINTS last; each one beyond is dotted.
+                            for m = 1, np do
+                                local pc = pieces[m]
+                                local pp, more = pc.pts, #pc.pts / 2
+                                if Prep.finer + more <= FINER_POINTS then
+                                    Prep.finer = Prep.finer + more
+                                    ops[#ops + 1] = { stretch = pc, c = c }
+                                else
+                                    Prep.finer = FINER_POINTS
+                                    dash(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, "pending")
+                                end
+                            end
+                        elseif list then
                             local rough = near == "rough"
                             for m = 1, np do ops[#ops + 1] = { stretch = pieces[m], c = c, rough = rough } end
-                        else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, true) end
+                        else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, "pending") end
                     else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
                 end
             elseif p ~= "off" then
                 -- Its box or its stretches are being worked out: the leg as a straight dotted line, end to end.
                 pending = true
-                dash(pts[1], pts[2], pts[n - 1], pts[n], c, true)
+                dash(pts[1], pts[2], pts[n - 1], pts[n], c, "pending")
             end
             if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, pts[1], pts[2], c) end
             if leg.endGap > 3 then dash(pts[n - 1], pts[n], leg.stop.x, leg.stop.y, c) end

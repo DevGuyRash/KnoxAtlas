@@ -1203,7 +1203,7 @@ test("two maps drawing the route at once at different zooms each come to draw ex
     Game.known, Game.position = savedKnown, savedPos
 end)
 
-test("zoomed far out while a far zoom is made, a frame draws no more lines than when it is ready, not the finest zoom's", function()
+test("zoomed far out while a far zoom is made, a frame draws no more lines than when it is ready and the finer zoom's 1,000 points", function()
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
     Game.known = function() return true end
@@ -1235,7 +1235,9 @@ test("zoomed far out while a far zoom is made, a frame draws no more lines than 
     for _, c in ipairs(map.calls) do if c[1] == 1 then ready = ready + 1 end end
     note(string.format("far zoom made after the finest: at most %d lines a frame while waiting (%d frames), %d once ready", most, frames, ready))
     eq(frames > 1, true, "it took frames")
-    eq(most <= ready, true, "lines while waiting: " .. most .. " against " .. ready)
+    -- At most the frame drawn ready (dots in its place included) and the 1,000 points of the finest zoom standing in, two
+    -- lines each.
+    eq(most <= ready + 2000, true, "lines while waiting: " .. most .. " against " .. ready)
     eq(blank, 0, "the route on the panel every frame meanwhile")
     sameCalls(map.calls, oldDrawing({ leg(pts) }, far, 0.01, false), "and drawn ready as the old layer draws it")
     Game.known, Game.position = savedKnown, savedPos
@@ -1271,7 +1273,7 @@ test("zoomed in across several levels at once, the route stays on the panel ever
     counting(true, 100)
     repeat frame(map, far, 0.1) until (l.runs and l.runs[1].lod[4] and not MapLayer.preparing)
     -- Scale 0.1 is level 4, scale 1 level 0 (worked out by hand in the test of a zoom left).
-    local frames, blank, road = 0, 0, 0
+    local frames, blank, road, broken, longest = 0, 0, 0, 0, 0
     repeat
         frame(map, near, 1)
         frames = frames + 1
@@ -1279,6 +1281,13 @@ test("zoomed in across several levels at once, the route stays on the panel ever
             local n, widths = onPanel(map)
             if n == 0 then blank = blank + 1 end
             road = road + (widths[7] or 0) + (widths[4] or 0)
+            for _, c in ipairs(map.calls) do
+                if c[1] == 1 and c[6] == 2 then
+                    broken = broken + 1
+                    local len = Util.dist(c[2], c[3], c[4], c[5])
+                    if len > longest then longest = len end
+                end
+            end
         end
     until not MapLayer.preparing or frames > 5000
     counting(false)
@@ -1287,6 +1296,10 @@ test("zoomed in across several levels at once, the route stays on the panel ever
     eq(frames > 1, true, "it took frames")
     eq(blank, 0, "something of the route on the panel every frame")
     eq(road, 0, "a zoom four levels coarser is not drawn as the road (widths 7 and 4)")
+    -- Drawn as a broken line along the road: many thin lines, none longer than a short dash (0.6 of 6 pixels), not one
+    -- solid stroke for each piece of road.
+    eq(broken > 20, true, "thin lines along the road: " .. broken)
+    eq(longest <= 3.6 + 1e-6, true, "the longest " .. longest .. " pixels")
     sameCalls(map.calls, oldDrawing({ leg(pts) }, near, 1, false), "drawn ready as the old layer draws it")
     Game.known, Game.position = savedKnown, savedPos
 end)
@@ -1386,6 +1399,147 @@ test("a route cleared while no map draws lets the map's work go at once", functi
     eq(MapLayer.queued(), 0, "let go when the route was cleared")
     Route.plan = savedPlan
     getTimestampMs = saved
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("work for what is on the screen goes before a refresh of stretches already worked out, though asked for after it", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = knownIn(60)
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 31
+    local pts = road(3000, 0, 0)
+    local l = leg(pts)
+    Route.legs = { l }
+    local near, far = view(1, pts[1], pts[2], 0), view(0.2, pts[1], pts[2], 0)
+    local map = panel(800, 600)
+    local extra = 0
+    getTimestampMs = function() return extra + instructionClock() end
+    counting(true, 100)
+    repeat frame(map, near, 1) until l.runs and not MapLayer.preparing
+    eq(l.runsDone, false, "partly undiscovered")
+    -- Its refresh due (20 s on), and in the same frame zoomed out to scale 0.2, level 3 (1.5 / 0.2 = 7.5, halved 3 times
+    -- to 0.94): the refresh is asked for first (the leg's turn), the zoom's pieces after.
+    extra = extra + 20000
+    local lines = {}
+    Log.detailed, Log.sink = true, function(text) lines[#lines + 1] = text end
+    local was, frames = l.runsAt, 0
+    repeat frame(map, far, 0.2) frames = frames + 1 until (l.runsAt ~= was and not MapLayer.preparing) or frames > 5000
+    Log.detailed, Log.sink = false, function() end
+    counting(false)
+    getTimestampMs = saved
+    local runsAt, lastLod, lods = nil, 0, 0
+    for i, t in ipairs(lines) do
+        if t:find("route drawing: ready", 1, true) then
+            if t:find('"kind":"runs"', 1, true) and not runsAt then runsAt = i end
+            if t:find('"kind":"lod"', 1, true) and t:find('"level":3', 1, true) then lastLod, lods = i, lods + 1 end
+        end
+    end
+    note("a refresh and a zoom asked for at once: " .. lods .. " pieces ready at line " .. lastLod .. " at the latest, the refresh at line " .. tostring(runsAt))
+    eq(runsAt ~= nil, true, "the refresh was done")
+    eq(lods > 0, true, "pieces were made for the zoom")
+    eq(lastLod < runsAt, true, "every one before the refresh")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a finer zoom stands in for one being made only within 1,000 points a round of every map, the rest dotted piece by piece", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    seed = 99
+    -- A dense road: all its 9,000 points within a few hundred tiles, so a finer zoom has many on the panel.
+    local pts, x, y, heading = {}, 0, 0, 0
+    for i = 1, 9000 do
+        heading = heading + (rand() - 0.5) * 0.8
+        x, y = x + math.cos(heading) * 1.5, y + math.sin(heading) * 1.5
+        if x * x + y * y > 300 * 300 then heading = heading + math.pi end
+        pts[i * 2 - 1], pts[i * 2] = x, y
+    end
+    local l = leg(pts)
+    Route.legs = { l }
+    local a, b = panel(800, 600), panel(800, 600)
+    local nearA, nearB = view(1, 0, 0, 0), view(1, 40, 40, 0.5)
+    local farA, farB = view(0.6, 0, 0, 0), view(0.6, 40, 40, 0.5)
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    -- A round: each map drawn once; whether each was still preparing as it drew.
+    local waits = {}
+    local function round(ta, tb, scale)
+        a.calls, b.calls = {}, {}
+        Work.tick(3, 3)
+        MapLayer.drawRoute(a, ta, scale, false, nil)
+        waits[a] = MapLayer.preparing
+        MapLayer.drawRoute(b, tb, scale, false, nil)
+        waits[b] = MapLayer.preparing
+        Work.endFrame()
+        return not waits[a] and not waits[b]
+    end
+    repeat until round(nearA, nearB, 1)
+    -- Scale 1 is level 0, scale 0.6 level 1 (0.8 / 0.6 = 1.33, halved once): level 0 stands in for it. Each point of a
+    -- piece drawn as the road is two lines at most (edge and colour), so a round draws at most 2,000 of the road's widths
+    -- (7 and 4) on both maps together.
+    local frames, most, blank, used, done = 0, 0, 0, 0, false
+    repeat
+        done = round(farA, farB, 0.6)
+        frames = frames + 1
+        if not done then
+            local roadLines = 0
+            -- A map that drew after the zoom was made in the round draws it (not standing in): not counted.
+            for _, m in ipairs({ a, b }) do
+                if waits[m] then
+                    for _, c in ipairs(m.calls) do if c[1] == 1 and (c[6] == 7 or c[6] == 4) then roadLines = roadLines + 1 end end
+                end
+                if onPanel(m) == 0 then blank = blank + 1 end
+            end
+            if roadLines > most then most = roadLines end
+            if roadLines > 0 then used = used + 1 end
+        end
+    until done or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("a finer zoom standing in on two maps: %d rounds; at most %d lines of the road a round; %d rounds used it", frames, most, used))
+    eq(frames > 1, true, "it took rounds")
+    eq(most <= 2000, true, "lines of the road a round: " .. most)
+    eq(used > 0, true, "the finer zoom stood in")
+    eq(blank, 0, "both maps show the route every round")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("holding zoom work back is said when it begins and when it ends, not every frame", function()
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = byTurns
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    -- 1,000 points by turns: 183 discovered stretches, all on the panel zoomed out, more than wait at once.
+    local pts = eastward(1000)
+    local l = leg(pts)
+    Route.legs = { l }
+    local scale = 700 / 7300
+    local function far(px, py) return 50 + (px - pts[1]) * scale, 300 + py * scale end
+    local map = panel(800, 600)
+    local lines = {}
+    Log.detailed, Log.sink = true, function(text) lines[#lines + 1] = text end
+    getTimestampMs = instructionClock
+    counting(true, 100)
+    local frames = 0
+    repeat frame(map, far, scale) frames = frames + 1 until (not MapLayer.preparing) or frames > 5000
+    counting(false)
+    getTimestampMs = saved
+    Log.detailed, Log.sink = false, function() end
+    local began, ended = {}, {}
+    for i, t in ipairs(lines) do
+        if t:find("zoom work left for later frames", 1, true) then began[#began + 1] = i end
+        if t:find("no zoom work held back", 1, true) then ended[#ended + 1] = i end
+    end
+    note("zoom work held back over " .. frames .. " frames: said " .. #began .. " time(s) as it began, " .. #ended .. " as it ended")
+    eq(frames > 10, true)
+    eq(#began, 1, "said once as it began")
+    eq(#ended, 1, "and once as it ended")
+    eq(began[1] < ended[1], true)
     Game.known, Game.position = savedKnown, savedPos
 end)
 
