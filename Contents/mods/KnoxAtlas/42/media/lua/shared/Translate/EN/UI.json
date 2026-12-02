@@ -723,6 +723,7 @@
   "UI_KnoxAtlas_routeAddPicked": "Add them to the route",
   "UI_KnoxAtlas_saveCollection": "Save as collection...",
   "UI_KnoxAtlas_saveCollectionAsk": "Name this collection",
+  "UI_KnoxAtlas_collectionNothingPicked": "Nothing is picked now, so no collection is saved",
   "UI_KnoxAtlas_pickedClear": "Clear",
   "UI_KnoxAtlas_pickedOpen": "%1 picked are not one place: pick a place from their card first",
   "UI_KnoxAtlas_pickedOpenOne": "%1 picked is not one place: pick a place from its card first",

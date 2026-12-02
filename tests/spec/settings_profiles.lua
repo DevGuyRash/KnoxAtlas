@@ -959,4 +959,42 @@ test("a collection is saved from what is picked when its name is given, not when
     Game.loaded = loaded
 end)
 
+test("picks cleared while the name is asked for save no collection and replace none", function()
+    fresh()
+    local Places, Picked = require "KnoxAtlas/Places", require "KnoxAtlas/Picked"
+    Places.load()
+    local loaded = Game.loaded
+    Game.loaded = true
+    local told = {}
+    HaloTextHelper = { addGoodText = none, addBadText = function(_, text) told[#told + 1] = text end }
+    getSpecificPlayer = function() return {} end
+    local g = Places.add("Garage", 50, 60, 0)
+    local member = { key = "saved:" .. g.id, kind = "saved", id = g.id, title = "Garage", x = 50, y = 60 }
+    assert(Places.saveCollection("Mine", { member }, nil, 1))
+    Picked.clear()
+    Picked.toggle(assert(Picked.entry({ kind = "saved", title = "Garage", place = g, x = 50, y = 60 })))
+    local Ask = require "KnoxAtlas/ui/Ask"
+    local text, confirm, named, replace = Ask.text, Ask.confirm, nil, nil
+    Ask.text = function(_, _, _, fn) named = fn end
+    Ask.confirm = function(_, _, fn) replace = fn end
+    local action
+    for _, a in ipairs(Actions.picked) do if a.id == "collection" then action = a end end
+    eq(action.run(), "asked for a name")
+    Picked.clear()
+    named("Mine")
+    Ask.text, Ask.confirm = text, confirm
+    -- "Mine" exists, so the replace question comes first; agreeing to it with nothing picked still saves nothing.
+    assert(replace, "the replace question was asked")
+    replace()
+    local kept
+    for _, c in ipairs(Places.collections) do if c.name == "Mine" then kept = c end end
+    eq(#kept.members, 1, "the collection keeps its one member")
+    eq(kept.members[1].title, "Garage")
+    eq(#told, 1, "the player is told once")
+    Places.load()
+    for _, c in ipairs(Places.collections) do if c.name == "Mine" then kept = c end end
+    eq(#kept.members, 1, "and it is still one member on disk")
+    Game.loaded = loaded
+end)
+
 T.finish()

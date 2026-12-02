@@ -1719,6 +1719,12 @@ Actions.picked = {
             -- What is picked when the save is confirmed (the question is not modal: a place may be renamed meanwhile).
             local function save()
                 local members, snapshot = Picked.copy(), Picked.snapshot
+                -- Picks cleared while the question was open: nothing is saved (an empty list never replaces a collection).
+                if #members == 0 then
+                    Log.step("collection not saved", { name = name, why = "nothing picked when confirmed" })
+                    Game.tell("collectionNothingPicked")
+                    return
+                end
                 if not Places.saveCollection(name, members, snapshot and snapshot.query, snapshot and snapshot.total) then Game.tell("saveFailed") end
             end
             if Places.find(Places.collections, name) then Ask.confirm("collection.replace", t("replaceAsk", name), save) else save() end
