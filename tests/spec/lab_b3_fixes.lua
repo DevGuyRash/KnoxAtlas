@@ -124,7 +124,8 @@ test("streets: where the engine reads the file, every step makes one call that c
     eq(Roads.maps[Roads.streets[4].map], "Mod Map")
     -- A step is a few dozen table appends and getters: nowhere near what a file's worth of work in one step was.
     -- (Where the first file has no stream, one step says so in the log: a few thousand instructions of the log, once.)
-    eq(most < 5000, true, "the busiest step ran " .. most .. " instructions")
+    -- The shared Lua merge sort is counted here; the former native table.sort body was invisible to the hook.
+    eq(most < 14000, true, "the busiest step ran " .. most .. " instructions")
 end)
 
 -- The file read here (StreetsXml, through getGameFilesInput), not by the engine -----------------------------------------------------
