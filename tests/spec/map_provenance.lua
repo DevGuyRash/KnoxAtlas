@@ -109,6 +109,21 @@ test("crossings, end joins and short merges of another map's street are not over
     eq(table.concat(joined, " "), "10,100 100,0 150,0 200,0 250,0 300,0 90,100")
 end)
 
+test("a street that doubles back beside another counts the stretch it covers once", function()
+    -- B runs (20,2) to (50,2), back to (20,2), then away to (20,40): 30 + 30 + 38 = 98 long, half 49. Both passes lie beside
+    -- A's x = 20..50: 30 tiles of A covered, counted once; 30 < 49, so not overlap (counted twice it would be 60).
+    Roads.build({ maps = { "Map A", "Map B" },
+        street("A", 1, { 0, 0, 300, 0 }), street("B", 2, { 20, 2, 50, 2, 20, 2, 20, 40 }) })
+    eq(Roads.streets[1].overlap, nil) eq(Roads.streets[2].overlap, nil)
+    -- Where along the first segment the second runs beside it: x = 20..50 for either direction.
+    local along, lo, hi = Roads.alongside(0, 0, 300, 0, 50, 2, 20, 2, 6)
+    eq(along, 30) eq(lo, 20) eq(hi, 50)
+    -- The same street drawn once over x = 20..50 and then on to 120 covers 100 of its 100: overlap.
+    Roads.build({ maps = { "Map A", "Map B" },
+        street("A", 1, { 0, 0, 300, 0 }), street("B", 2, { 20, 2, 50, 2, 120, 2 }) })
+    eq(Roads.streets[1].overlap, true) eq(Roads.streets[2].overlap, true)
+end)
+
 test("same-map crossings and unknown sources do not claim cross-map overlap", function()
     Roads.build({ maps = { "Map A" }, street("A", 1, { 0, 0, 100, 0 }),
         street("B", 1, { 50, -30, 50, 30 }), street("C", nil, { 0, 0, 100, 0 }) })

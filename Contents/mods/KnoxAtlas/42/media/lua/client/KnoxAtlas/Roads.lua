@@ -51,7 +51,8 @@ local PARALLEL = math.sin(math.rad(15))
 -- How far, measured along the segment (ax, ay)-(bx, by), the segment (cx, cy)-(dx, dy) runs
 -- within `reach` of it to either side: 0 for segments more than 15 degrees apart or of no
 -- length. The side offset of the second segment changes linearly along the first, so the
--- stretch within reach is one interval, clipped to the part of the first both cover.
+-- stretch within reach is one interval, clipped to the part of the first both cover; it is
+-- returned too, as its start and end along the first segment.
 function Roads.alongside(ax, ay, bx, by, cx, cy, dx, dy, reach)
     local ux, uy, vx, vy = bx - ax, by - ay, dx - cx, dy - cy
     local la, lb = math.sqrt(ux * ux + uy * uy), math.sqrt(vx * vx + vy * vy)
@@ -69,7 +70,8 @@ function Roads.alongside(ax, ay, bx, by, cx, cy, dx, dy, reach)
         local e1, e2 = s1 + (-reach - n1) / k, s1 + (reach - n1) / k
         lo, hi = math.max(lo, math.min(e1, e2)), math.min(hi, math.max(e1, e2))
     end
-    return math.max(0, hi - lo)
+    if hi <= lo then return 0 end
+    return hi - lo, lo, hi
 end
 
 -- raw.maps holds shared directory names; each street has a numeric map index (nil when unknown).
@@ -143,7 +145,8 @@ function Roads.builder(raw)
     -- Streets of two known maps that run along each other (street.overlap), not map precedence or a
     -- claim about levels. Both streets remain. For each pair, the length over which their lines lie
     -- within the two half-widths of each other (where the paved widths meet), at most 15 degrees
-    -- apart, is summed over their segments (Roads.alongside, measured along the lower id's street).
+    -- apart, is taken over their segments (Roads.alongside, measured along the lower id's street), each stretch of the
+    -- lower id's street once however many passes of the other lie beside it (a street that doubles back).
     -- The pair overlaps when that length is at least half the shorter street, and longer than the two
     -- ends' join reach together (half a width plus SLACK each, the rule `ends` joins by), so that an
     -- end that runs on a little into the other street is a join. A crossing (more than 15 degrees),
@@ -153,7 +156,19 @@ function Roads.builder(raw)
     -- in segs, so a pair's sum is complete when the scan leaves the lower id's street.
     local oi, ox, oy, ox0, ox1, oy1, ol, oj, seen, shared = 1, nil, nil, nil, nil, nil, nil, 1, {}, {}
     local function settle(s)
-        for o, along in pairs(shared) do
+        for o, stretches in pairs(shared) do
+            -- The stretches as one set: sorted by start, overlapping ones merged.
+            Util.sortBy(stretches, function(r) return r[1] end)
+            local along, from, to = 0, nil, nil
+            for _, r in ipairs(stretches) do
+                if to and r[1] <= to then
+                    if r[2] > to then to = r[2] end
+                else
+                    if to then along = along + (to - from) end
+                    from, to = r[1], r[2]
+                end
+            end
+            if to then along = along + (to - from) end
             local reach = (s.width + o.width) / 2 + 2 * SLACK
             if along >= math.min(s.length, o.length) / 2 and along > reach then s.overlap, o.overlap = true, true end
         end
@@ -177,8 +192,14 @@ function Roads.builder(raw)
                 local o = b.street
                 if o.id > a.street.id and a.street.map and o.map and a.street.map ~= o.map and not seen[b] then
                     seen[b] = true
-                    local along = Roads.alongside(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by, (a.street.width + o.width) / 2)
-                    if along > 0 then shared[o] = (shared[o] or 0) + along end
+                    local along, lo, hi = Roads.alongside(a.ax, a.ay, a.bx, a.by, b.ax, b.ay, b.bx, b.by, (a.street.width + o.width) / 2)
+                    if along > 0 then
+                        -- Where along the lower id's street, from its start.
+                        local at = a.street.cum[a.i]
+                        local list = shared[o]
+                        if not list then list = {} shared[o] = list end
+                        list[#list + 1] = { at + lo, at + hi }
+                    end
                 end
             else
                 ol, ox = nil, ox + 1
