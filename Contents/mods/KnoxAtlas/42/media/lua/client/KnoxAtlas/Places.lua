@@ -290,10 +290,17 @@ function Places.cleanRoute(r)
     for _, a in ipairs(r.areas or {}) do
         if type(a) == "table" then out.areas[#out.areas + 1] = { x = num(a.x), y = num(a.y), r = num(a.r), hard = a.hard == true or nil } end
     end
-    -- The turn rules: the five costs and the U-turn ban, each a number or a flag, or left out.
-    if type(r.turns) == "table" then
-        local t = r.turns
-        out.turns = { straight = num(t.straight), slight = num(t.slight), turn = num(t.turn), sharp = num(t.sharp), uturn = num(t.uturn), noUturn = flag(t.noUturn) }
+    -- The turn rules. Rules that can be read are written as the five costs and the ban, every field there. Rules that cannot
+    -- be read are copied exactly as read, the six fields of them (anything else in them is left out), so that they stay
+    -- unreadable and the route flagged until the player replaces them: cleaning them could turn them into weaker rules that
+    -- can be read (a ban of "yes" dropped; GPT's and Opus's reviews of 10e8323). Turns that are not a table are kept as read.
+    if r.turns ~= nil then
+        local readable = require("KnoxAtlas/Roads").checkTurns(r.turns)
+        if readable then out.turns = readable
+        elseif type(r.turns) == "table" then
+            out.turns = {}
+            for _, k in ipairs({ "straight", "slight", "turn", "sharp", "uturn", "noUturn" }) do out.turns[k] = Util.copy(r.turns[k]) end
+        else out.turns = r.turns end
     end
     return out
 end

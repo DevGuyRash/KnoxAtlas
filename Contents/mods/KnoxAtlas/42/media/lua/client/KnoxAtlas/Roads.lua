@@ -853,21 +853,21 @@ local function turnSearcher(from, to, opts, turns)
     -- (`from.boundary`) turning back along it is what noUturn refuses (nil), and going straight on is charged
     -- as at a junction. The second value says whether it turned back where that is not a stop.
     local function departCost(hit, dir)
-        if not inc or not hit or hit.dir then return 0 end
+        if not inc or not hit or hit.dir then return 0, false end
         if inc.edge == hit.edge then
-            if inc.dir == dir then return 0 end
+            if inc.dir == dir then return 0, false end
             if from.boundary then
-                if turns.noUturn then return nil end
+                if turns.noUturn then return nil, false end
                 return turns.uturn, true
             end
-            return turns.uturn
+            return turns.uturn, false
         end
         local bx, by = tangentAt(hit.edge, hit.at, dir)
         local class = classify(heading.vx, heading.vy, bx, by)
         -- Straight on is free part-way along a road; from a start on a junction it passes the junction, and is charged there.
         local atJunction = hit.d <= 0.01 and (hit.at <= 0.01 or hit.at >= hit.edge.length - 0.01)
-        if class == "straight" and not from.boundary and not atJunction then return 0 end
-        return turns[class]
+        if class == "straight" and not from.boundary and not atJunction then return 0, false end
+        return turns[class], false
     end
     local starts, ends = seedsFor(from, opts, "start"), seedsFor(to, opts, "end")
     local out, heap, best, came, closed, states = {}, {}, {}, {}, {}, {}
@@ -1309,8 +1309,17 @@ local function plainRouteJob(x1, y1, x2, y2, opts, vias, dirs, intervals, headin
             nearFrom = nearFrom or Roads.nearJob(x1, y1)
             if not nearFrom.step() then return false end
             -- The end of a road kept as it was (Route's approach only and way to a road, `opts.keptEnd`, or a start given the
-            -- heading it is travelled with) goes on as a junction does, not as a stop.
-            from = { x = x1, y = y1, hits = nearFrom.hits, incoming = turnsActive and opts.incoming or nil, boundary = (opts.keptEnd or heading ~= nil) or nil }
+            -- heading it is travelled with) goes on as a junction does, not as a stop, and from the road it is on only: as the
+            -- whole leg would from there, never joined off the road to a stretch beside it (GPT's review found approach only
+            -- joining one that way through a no-go area).
+            local boundary = (opts.keptEnd or heading ~= nil) or nil
+            local hits = nearFrom.hits
+            if boundary then
+                local on = {}
+                for _, h in ipairs(hits) do if h.d <= 0.01 then on[#on + 1] = h end end
+                if #on > 0 then hits = on elseif hits[1] then hits = { hits[1] } end
+            end
+            from = { x = x1, y = y1, hits = hits, incoming = turnsActive and opts.incoming or nil, boundary = boundary }
             -- Only inside a stretch: at a junction (a chosen road's end) the way on may take any
             -- stretch meeting there, as the planner does (Claude's review: forcing one made a detour).
             local inside = heading and from.hits[1] and from.hits[1].at > 1 and from.hits[1].at < from.hits[1].edge.length - 1

@@ -391,8 +391,10 @@ function Route.calculate(reason, scope)
     -- ties each leg worked out to the one it replaces, so undo can put that one back.
     local approach = scope and (scope.approach or scope.entry)
     local only = scope and (scope.only or approach and {})
-    -- The plan's rules are read before anything is let go: a plan whose turn rules cannot be read is
-    -- refused, with why, and the legs and the run in progress are left as they are.
+    -- The plan's rules are read first: a plan whose turn rules cannot be read is not worked out, with why. The legs on
+    -- screen and any run in progress were for another question (an older plan, or the one just replaced: GPT's review
+    -- found the last trip's leg guiding the new one), so they are let go, all at once and nothing half done: no leg
+    -- is shown rather than a wrong one.
     local opts = nil
     if Route.exists() then
         local bad
@@ -401,9 +403,16 @@ function Route.calculate(reason, scope)
             -- Said once for the plan and reason (the trip asks again a few times a second while there is no leg).
             local again = Route.refused and Route.refused.plan == Route.plan and Route.refused.why == bad
             Route.refused = { plan = Route.plan, why = bad }
-            if not again then
-                Log.step("route not calculated", { reason = reason, why = bad })
-                if Route.onRefuse then Route.onRefuse(bad) end
+            local had = #Route.legs
+            if had > 0 or Route.busy then
+                Route.legs, Route.length, Route.busy, Route.runningScope = {}, 0, false, nil
+                Route.version = Route.version + 1
+                Route.legSerial = (Route.legSerial or 0) + 1
+                if Route.onCleared then Route.onCleared() end
+            end
+            if not again or had > 0 then
+                Log.step("route not calculated", { reason = reason, why = bad, legsLetGo = had })
+                if not again and Route.onRefuse then Route.onRefuse(bad) end
             end
             return false
         end
@@ -1139,7 +1148,30 @@ end
 
 -- The leg with its way in from the end of the last chosen road worked out again: a job in
 -- steps like legJob, whose result is { leg }.
+-- Whether what a leg keeps of an old one was worked out under turn rules as they are now: with rules in force, a leg made
+-- without them (on foot, or before they were chosen) has no arriving stretch at its kept end and may turn back anywhere in
+-- the part kept, and one that turned back at a junction cannot be kept under a ban (Opus review: such a kept part turned
+-- back and was then reused as if worked out under the rules). Such a leg is worked out whole.
+local function keepable(old, opts)
+    if not opts.turnActive then return true end
+    if not (old.turnAware and old.viaArrivals) then return false end
+    return not (opts.turns.noUturn and old.uturn)
+end
+
+-- Worked out whole, said as such (`out.failed`, Route.onApproach and Route.onEntry).
+Route.WHOLE_FOR_RULES = "the part kept was not worked out under the turn rules"
+local function wholeJob(input, opts, why)
+    local step, wholeOut = legJob(input, opts)
+    local out = {}
+    return function()
+        if not step() then return false end
+        out.leg, out.failed = wholeOut.leg, why
+        return true
+    end, out
+end
+
 rawApproachJob = function(input, opts, old, j, joinLength)
+    if not keepable(old, opts) then return wholeJob(input, opts, Route.WHOLE_FOR_RULES) end
     local out = {}
     local jx, jy = old.pts[j * 2 - 1], old.pts[j * 2]
     -- The way the leg was going at the join: the new way in leaves it in that direction, never
@@ -1195,6 +1227,7 @@ rawApproachJob = function(input, opts, old, j, joinLength)
         for id, first in pairs(old.firstDriven or {}) do if first <= joinLength + 0.01 then edges[id] = true end end
         for id in pairs(found.edges) do edges[id] = true end
         leg.pts, leg.roads, leg.edges, leg.length, leg.endGap = pts, roads, edges, length, found.endGap
+        leg.uturn = (old.uturn or found.uturn) or nil
         if opts.turnActive then leg.arrival = found.arrival end
         -- What was worked out for the whole of it is no longer one cost; the parts kept are
         -- not repriced here.
@@ -1231,6 +1264,7 @@ end
 -- to the road driven in the one direction it was, so it arrives going that way. The road is
 -- driven in the search only to make it arrive so; what is left of that search is dropped.
 rawEntryJob = function(input, opts, old, span)
+    if not keepable(old, opts) then return wholeJob(input, opts, Route.WHOLE_FOR_RULES) end
     local out = {}
     local sx, sy = input.x, input.y
     if span.jA then sx, sy = old.pts[span.jA * 2 - 1], old.pts[span.jA * 2] end
@@ -1309,6 +1343,7 @@ rawEntryJob = function(input, opts, old, span)
         local leg = {}
         for k, v in pairs(old) do leg[k] = v end
         leg.pts, leg.roads, leg.edges, leg.firstDriven, leg.driven, leg.viaSpans, leg.length = pts, roads, edges, first, driven, spans, length
+        leg.uturn = (old.uturn or found.uturn) or nil
         if span.k == 1 then leg.startGap = found.startGap end
         -- Only the parts that are kept are as they were, so what was worked out for the whole of
         -- it is no longer one cost.

@@ -271,7 +271,8 @@ function Trip.update(x, y, z)
     end
     local leg = Route.legs[1]
     if not leg or leg.stop.id ~= stop.id then Route.calculate("leg missing") leg = Route.legs[1] end
-    if not leg then return nil end
+    -- No leg (the route could not be worked out): nothing to guide by, so no view rather than the last one.
+    if not leg or leg.stop.id ~= stop.id then Trip.view = nil return nil end
     if Trip.leg ~= leg then Trip.leg, Trip.turns, Trip.offSince = leg, Trip.maneuvers(leg), nil end
     local off, at, plannedX, plannedY = locate(leg, x, y)
     local total = leg.cum[#leg.cum]

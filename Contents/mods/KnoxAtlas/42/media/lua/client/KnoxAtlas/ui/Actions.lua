@@ -534,7 +534,7 @@ end
 -- then had to be worked out whole (Route.recalculateApproach).
 Route.onApproach = function(stop, failed)
     if failed then
-        Game.tell("approachFailed")
+        if failed == Route.WHOLE_FOR_RULES then Game.tell("keptNotUnderRules") else Game.tell("approachFailed") end
         if Actions.approachWaiting then Actions.approachDone = "failed" end
     elseif Actions.approachStreet then Game.tell("approachKept", Actions.approachStreet)
     elseif Actions.approachWaiting then Actions.approachDone = "kept" end
@@ -543,7 +543,8 @@ end
 
 -- The same for the way to a chosen road (Route.recalculateRoadApproach).
 Route.onEntry = function(_, failed)
-    if failed then Game.tell("entryFailed")
+    if failed == Route.WHOLE_FOR_RULES then Game.tell("keptNotUnderRules")
+    elseif failed then Game.tell("entryFailed")
     elseif Actions.entryStreet then Game.tell("entryKept", Actions.entryStreet) end
     Actions.entryStreet = nil
 end
@@ -627,7 +628,9 @@ local function turnLevel(turns)
     end
     return nil
 end
-local function editTurns(label, change)
+-- `planOnly`: the change is for this route alone (a way out of a conflict, said "on this route"), not also what a new plan
+-- starts with, as a choice in the Turns menu is.
+local function editTurns(label, change, planOnly)
     local function edit()
         -- The plan's rules with one choice changed (on the preview's copy).
         local now = Route.planTurns()
@@ -635,6 +638,7 @@ local function editTurns(label, change)
         return Route.setTurns(now)
     end
     local function after()
+        if planOnly then return end
         Route.turns = Route.planTurns() or Route.turns
         Route.dirty = true
     end
@@ -664,7 +668,7 @@ function Actions.turnWaysOut(stop)
     local rows = { { id = "allowUturn", label = t("turnConflictAllow"), when = function()
             local now = Route.planTurns()
             return now ~= nil and now.noUturn, "U-turns are allowed"
-        end, run = function() return editTurns(t("turnConflictAllow"), function(turns) turns.noUturn = false end) end } }
+        end, run = function() return editTurns(t("turnConflictAllow"), function(turns) turns.noUturn = false end, true) end } }
     for _, v in ipairs(Route.plan and Route.plan.vias or {}) do
         if v.stop == stop.id then
             rows[#rows + 1] = { id = "drop" .. #rows, label = t("conflictDrop", Actions.roadName(v.key)), run = function()

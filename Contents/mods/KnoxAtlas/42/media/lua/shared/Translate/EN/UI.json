@@ -276,6 +276,7 @@
   "UI_KnoxAtlas_approachFailed": "No way in from the road kept, so the whole way was worked out again.",
   "UI_KnoxAtlas_entryKept": "Kept %1 and everything after it; only the way to it was worked out again. Every other leg is as it was.",
   "UI_KnoxAtlas_entryWhole": "This road could not be kept as it was in its leg, so the whole way was worked out again.",
+  "UI_KnoxAtlas_keptNotUnderRules": "The part that would be kept was worked out without the turn rules now in force, so the whole way was worked out again.",
   "UI_KnoxAtlas_entryFailed": "No way to the road from where the part before it ends, so the whole way was worked out again.",
   "UI_KnoxAtlas_editAsk": "%1: the route becomes %2 (it is %3 now). Apply it?",
   "UI_KnoxAtlas_editNoChange": "%1: applied; the route did not change",

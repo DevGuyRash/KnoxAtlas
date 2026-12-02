@@ -434,7 +434,10 @@ test("an approach-only leg keeps its incoming heading without whole-leg inputs",
     Route.recalculate(Route.plan.stops[2], false)
     eq(Route.legs[1], leg)
 end)
-test("a road entry with an unknown kept-boundary heading never borrows the leg start", function()
+test("a road entry whose kept boundary has no heading known is worked out whole from the leg's own start", function()
+    -- Before, the way to the road was searched from the kept boundary with no heading (never the leg start's). A kept part
+    -- with no arriving stretch was not worked out under the rules as they are (Opus's re-review), so now the whole leg is
+    -- worked out again, from its own start with the heading it starts with.
     local raw = { T.street("row", 6, 0, 0, 500, 0) }
     for x = 100, 400, 100 do raw[#raw+1] = T.street("cross" .. x, 6, x, -100, x, 100) end
     Roads.build(raw)
@@ -452,11 +455,11 @@ test("a road entry with an unknown kept-boundary heading never borrows the leg s
         captured, incoming = true, opts.incoming
         return original(x, y, tx, ty, opts, ...)
     end
-    local ok, info = Route.recalculateRoadApproach(b)
+    local ok = Route.recalculateRoadApproach(b)
     Roads.routeJob = original
-    eq(ok, true) eq(info.whole, false)
-    eq(captured, true) eq(incoming, nil)
-    eq(Route.legs[2].input, nil)
+    eq(ok, true)
+    eq(captured, true) eq(incoming, leg.incoming, "the heading the leg starts with, not none from the boundary")
+    assert(Route.legs[2].input, "made whole, from its own inputs")
     local kept = Route.legs[2]
     Route.recalculate(Route.plan.stops[1], false)
     eq(Route.legs[2], kept)
@@ -763,7 +766,7 @@ test("the best leg for a road is the one whose whole route then costs least, eac
     print("best via under turn rules: " .. checked .. " cases agree with whole routes")
 end)
 
-test("turn rules that cannot be read are refused before anything is let go, with why", function()
+test("turn rules that cannot be read are refused before any search, with why, and the legs for another question let go whole", function()
     crossRow()
     Route.env = { position = function() return 0, 0 end, driving = function() return true end }
     Route.turns = {}
@@ -771,11 +774,17 @@ test("turn rules that cannot be read are refused before anything is let go, with
     Route.clear() Route.resetUndo()
     Route.goTo({ name = "one", x = 100, y = 0 })
     for _, bad in ipairs({ false, { turn = false }, { uturn = -1 }, { noUturn = "yes" }, { sharp = 0 / 0 } }) do
-        local legs, version, first = Route.legs, Route.version, Route.legs[1]
+        -- A leg worked out under readable rules first, then the rules made unreadable: nothing is thrown, the leg (for
+        -- other rules) is let go with the run in progress (GPT's re-review: no leg rather than a stale one), and why is said.
+        Route.plan.turns = nil
+        Route.calculate("readable")
+        eq(#Route.legs, 1)
+        local version = Route.version
         Route.plan.turns = bad
         local result
         local said = logged(function() result = Route.calculate("bad rules") end)
-        eq(result, false) eq(Route.legs, legs) eq(Route.legs[1], first) eq(Route.version, version) eq(Route.busy, false)
+        eq(result, false) eq(#Route.legs, 0) eq(Route.busy, false) eq(Route.length, 0)
+        assert(Route.version > version, "a run for the old rules is stopped")
         assert(said:find("route not calculated", 1, true), said)
         local ok, why = Route.preview(function() return Route.setRule(Route.plan.stops[1], "locked", true) end, function() end)
         eq(ok, false) assert(why)
@@ -1000,6 +1009,81 @@ test("an edit that moves nothing keeps the label of a leg made without a chosen 
         eq(Route.legs[1], leg) eq(leg.missing, true, "still made without the first road")
         eq(Route.plan.stops[1].locked, true)
     end
+end)
+
+-- GPT's re-review of 10e8323 -----------------------------------------------------------------------------------------------
+test("approach only starts on the kept road itself, never joined off the road through a no-go area to a road beside it", function()
+    -- The block of the approach-only probe above (whole leg 900), with a road joined to nothing 8 tiles south of the kept
+    -- road's end, (100,-8) west to (-150,-8), and a circle never to be entered, 2 across, halfway over the gap at (100,-4).
+    -- The whole leg cannot reach that road (it is joined to nothing), so it is 900; working out the way in from (100,0)
+    -- must find the same. Before, it joined the road off the road through the circle: 300 + 8 across + 200 along it = 508
+    -- (the last 8 tiles to the stop are the leg's end gap).
+    -- The kept road ends where two streets meet end to end at (100,0), so that two stretches and the south road are the
+    -- three nearest to it.
+    Roads.build({ T.street("row", 6, -200, 0, 100, 0), T.street("row on", 6, 100, 0, 200, 0), T.street("west", 6, 0, 0, 0, 100),
+        T.street("east", 6, 200, 0, 200, 100), T.street("top", 6, 0, 100, 200, 100), T.street("south", 6, 100, -8, -150, -8) })
+    Route.env = { position = function() return -200, 0 end, driving = function() return true end }
+    Route.turns = { noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "back west", x = -100, y = 0 })
+    eq(Route.chooseRoad(Roads.at(50, 0, 5), "use", "E", nil, Route.plan.stops[1]), true)
+    eq(Route.addArea(100, -4, 2, true), true)
+    near(Route.legs[1].length, 900)
+    local ok, info = Route.recalculateApproach(Route.plan.stops[1])
+    eq(ok, true) eq(info.whole, false)
+    near(Route.legs[1].length, 900, 1e-6, "the way round, not through the no-go area")
+    near(Route.legs[1].endGap, 0)
+end)
+
+-- Opus's re-review of 10e8323 -----------------------------------------------------------------------------------------------
+test("a way in worked out again under turn rules never keeps a part planned without them", function()
+    -- Opus's case: the leg was planned on foot (no turn rules): lead E (-100,0)-(0,0), the road A (0,0)-(100,0) chosen
+    -- eastward, then back along A to the stop beside it at (50,-2): 100 + 100 + 50 = 250, turning back at (100,0) freely.
+    -- Then, driving east with U-turns at junctions refused, "way in again" kept the part up to (100,0) with no stretch
+    -- arrived by and turned back there again (250, and reused after). Worked out whole instead: E 100, A 100, round the
+    -- block B 100, C 100, D 100, and A again to (50,0) 50: 550.
+    Roads.build({ T.street("E", 6, -100, 0, 0, 0), T.street("A", 6, 0, 0, 100, 0), T.street("B", 6, 100, 0, 100, 100), T.street("C", 6, 100, 100, 0, 100), T.street("D", 6, 0, 100, 0, 0) })
+    local driving = false
+    Route.env = { position = function() return -100, 0 end, driving = function() return driving end, heading = function() return 1, 0 end }
+    Route.turns = { turn = 1, uturn = 37, noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "beside A", x = 50, y = -2 })
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", require("KnoxAtlas/Util").compass(0, 0, 100, 0), nil, Route.plan.stops[1])
+    near(Route.legs[1].length, 250)
+    driving = true
+    local said = logged(function() eq((Route.recalculateApproach(Route.plan.stops[1])), true) end)
+    near(Route.legs[1].length, 550, 1e-6, "worked out whole under the rules")
+    assert(said:find("the part kept was not worked out under the turn rules", 1, true), said)
+    Route.calculate("moved")
+    near(Route.legs[1].length, 550, 1e-6, "and stays so")
+    Route.env.heading = nil
+end)
+
+test("a way to a chosen road worked out again under turn rules never keeps parts planned without them", function()
+    -- The two-road leg of the road-entry probe above (800 under the rules), planned on foot: A east, back along A to (0,0)
+    -- freely, D north, G to the stop: 50 + 100 + 100 + 100 + 50 = 400. Driving with the ban, "way to this road again" for D
+    -- kept the part up to A's end with no stretch arrived by and turned back again (400). Worked out whole: 800.
+    Roads.build({ T.street("E", 6, -100, 0, 0, 0), T.street("A", 6, 0, 0, 100, 0), T.street("B", 6, 100, 0, 100, 100), T.street("C", 6, 100, 100, 0, 100),
+        T.street("G", 6, 0, 100, -100, 100), T.street("F", 6, -100, 100, -100, 0), T.street("D", 6, 0, 0, 0, 100) })
+    local Util = require "KnoxAtlas/Util"
+    local driving = false
+    Route.env = { position = function() return -50, 0 end, driving = function() return driving end }
+    Route.turns = { turn = 1, noUturn = true }
+    Route.objective = "short"
+    Route.clear() Route.resetUndo()
+    Route.goTo({ name = "beside G", x = -50, y = 102 })
+    local d = Roads.at(0, 50, 5)
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", Util.compass(0, 0, 100, 0), nil, Route.plan.stops[1])
+    Route.chooseRoad(d, "use", Util.compass(0, 0, 0, 100), nil, Route.plan.stops[1])
+    near(Route.legs[1].length, 400)
+    driving = true
+    local ok = Route.recalculateRoadApproach(d)
+    eq(ok, true)
+    near(Route.legs[1].length, 800, 1e-6, "worked out whole under the rules")
+    Route.calculate("moved")
+    near(Route.legs[1].length, 800)
 end)
 
 T.finish()

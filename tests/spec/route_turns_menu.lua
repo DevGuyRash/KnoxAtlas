@@ -321,7 +321,49 @@ test("the first leg starts the way the vehicle faces: one reversed out of a driv
         eq(Route.legs[1].input.incoming.deg, 180)
     end)
     Game.player, isGamePaused, Vector3f = saved[1], saved[2], saved[3]
+    Route.env.heading = nil
     assert(ok, err)
+end)
+
+-- GPT's re-review of 10e8323 -----------------------------------------------------------------------------------------------
+test("loading a route whose turn rules cannot be read lets go of the last trip's guidance: no leg rather than a wrong one", function()
+    -- A 300-tile leg on screen; a saved route is loaded whose first stop has the same number, 100 tiles away, with a turn
+    -- weighed -1. Before, the old leg and the route's revision survived, and the trip guided to the new stop by the old leg.
+    Roads.build({ T.street("line", 6, 0, 0, 400, 0) })
+    fresh(0, 0)
+    Route.goTo({ name = "Far", x = 300, y = 0 })
+    near(Route.legs[1].length, 300)
+    Route.start()
+    Trip.update(0, 0, 0)
+    assert(Trip.view and Trip.view.stop.name == "Far")
+    local version = Route.version
+    Route.load({ name = "Saved", stops = { { id = 1, name = "Near", x = 100, y = 0 } }, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = "short", nextId = 2, turns = { turn = -1 } })
+    eq(#Route.legs, 0, "the old leg is let go") assert(Route.version > version, "work for the old route is stopped")
+    eq(told[#told], "turnsUnreadable")
+    Route.start()
+    eq(Trip.update(0, 0, 0), nil) eq(Trip.view, nil, "nothing to guide by")
+end)
+
+test("allowing turning back on this route from the conflict changes this route only, not what a new plan starts with", function()
+    package.preload["ISUI/ISButton"] = function() return true end
+    package.preload["ISUI/ISPanel"] = function() return true end
+    package.preload["ISUI/ISPanelJoypad"] = function() return true end
+    Roads.build({ T.street("lead", 6, -100, 0, 0, 0), T.street("dead", 6, 0, 0, 100, 0) })
+    fresh(-100, 0)
+    Route.turns = { turn = 30, uturn = 120, noUturn = true }
+    Route.goTo({ name = "Home", x = -50, y = 0 })
+    eq(Route.plan.turns.noUturn, true)
+    Route.chooseRoad(Roads.at(50, 0, 5), "use", "E", nil, Route.plan.stops[1])
+    eq(Route.legs[1].why, "no route under turn rules")
+    local allow
+    local savedKnown = Game.known
+    Game.known = function() return true end -- the road's name in the other way out
+    for _, a in ipairs(Actions.turnWaysOut(Route.plan.stops[1])) do if a.id == "allowUturn" then allow = a end end
+    Game.known = savedKnown
+    allow.run({})
+    eq(#asked, 1) asked[1].yes()
+    eq(Route.plan.turns.noUturn, false, "this route allows it now") eq(Route.plan.turns.turn, 30)
+    eq(Route.turns.noUturn, true, "a new plan still starts without it")
 end)
 
 T.finish()
