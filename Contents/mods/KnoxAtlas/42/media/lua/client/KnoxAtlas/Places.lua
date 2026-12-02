@@ -197,6 +197,10 @@ local function files()
         { "collections", function(row)
             if type(row.name) ~= "string" or type(row.members) ~= "table" then return nil end
             for _, m in ipairs(row.members) do if type(m) ~= "table" or type(m.key) ~= "string" or type(m.kind) ~= "string" then return nil end end
+            -- A former name is kept on a saved place's member only.
+            for _, m in ipairs(row.members) do
+                if m.kind ~= "saved" or type(m.formerly) ~= "string" then m.formerly = nil end
+            end
             return row
         end, function(rows) Places.collections = rows end },
         { "trips", function(row) return type(row.name) == "string" and type(row.done) == "table" and type(row.skipped) == "table" and row or nil end, function(rows)
@@ -461,7 +465,9 @@ function Places.cleanCollection(c)
     for _, m in ipairs(c.members or {}) do
         if type(m) == "table" then
             out.members[#out.members + 1] = { key = whole(m.key), kind = whole(m.kind), title = str(m.title), x = num(m.x), y = num(m.y),
-                id = (type(m.id) == "number" and num(m.id)) or whole(m.id), formerly = str(m.formerly) }
+                id = (type(m.id) == "number" and num(m.id)) or whole(m.id),
+                -- A former name is a saved place's member's only (Places.loadJob brings one up from a rename 2.6.1 did not follow).
+                formerly = m.kind == "saved" and str(m.formerly) or nil }
         end
     end
     return out
@@ -544,7 +550,8 @@ function Places.exportRowsCounted(full)
                 if place and sameAs(m, place.name, place.x, place.y) then
                     members[#members + 1] = { key = "saved:" .. tostring(place.id), kind = "saved", id = place.id, title = place.name, x = place.x, y = place.y }
                 elseif PLAIN_KINDS[m.kind] and m.kind ~= "saved" then
-                    members[#members + 1] = m
+                    -- Its own fields, never a former name (a saved place's alone may have one, and it stays out of a plain export).
+                    members[#members + 1] = { key = m.key, kind = m.kind, title = m.title, x = m.x, y = m.y, id = m.id }
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1
                     -- The places they name that are not saved here (no longer, or another world's), each once; a hidden place
