@@ -1517,6 +1517,18 @@ local function saveDerived()
                 if file.rowsStep() then file.rows, file.rowsStep = file.rowsOut.rows, nil end
                 return false
             end
+            -- The mechanics carry a proof of the revisit counts: in a round whose revisit.txt was not written they would be
+            -- newer than it, so they wait too and the pair stays as it was on disk (the revisits are found again).
+            if file.name == "mechanics" and not kstep then
+                local revisitFailed = false
+                for _, name in ipairs(waits) do if name == "revisit" then revisitFailed = true end end
+                if revisitFailed then
+                    file.module.dirty = true
+                    keptWaits[#keptWaits + 1] = file.name
+                    ki = ki + 1
+                    return false
+                end
+            end
             if not kstep then
                 kstep, kout = Store.saveJob(file.name, file.rows)
                 return false
@@ -1703,7 +1715,9 @@ function Game.save(why)
     end
     savePrefs()
     for _, k in ipairs(Game.KEPT) do
-        if not OWN[k.name] and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
+        -- The mechanics wait for a revisit.txt that could not be written, as in a round.
+        local waitsForRevisit = k.name == "mechanics" and keptModule("revisit").dirty
+        if not OWN[k.name] and not waitsForRevisit and k.module.dirty and Store.save(k.name, k.module.rows()) then k.module.dirty = false end
     end
     -- Drafts now in their own file: prefs can let go of them from the next save on.
     if Route.Drafts.fromPrefs and not Route.Drafts.dirty then Route.Drafts.fromPrefs = nil end

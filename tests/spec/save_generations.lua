@@ -1322,19 +1322,21 @@ test("a periodic round keeps fallback support paired with its revisit snapshot",
     end
 end)
 
-test("a genuinely interrupted pair keeps fallback support apart on reload", function()
-    disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
-    reload(100)
-    eq(Revisit.observe(KIND .. "|mp|kitchen|1", "fallback", 100.5, true), "counted")
-    Revisit.weigh(76, 100, true)
-    failing = { ["/revisit."] = true }
-    periodic()
-    failing = {}
-    reload(101)
-    eq(#Revisit.Mechanics.entries, 1)
-    eq(string.sub(Revisit.Mechanics.entries[1].id, 1, 9), "unpaired/")
-    eq(Revisit.Mechanics.entries[1].h.n, 1, "support is retained rather than discarded")
-    eq(Revisit.hypothesis().n, 0, "unmatched counts cannot certify the old support")
+test("a save whose revisit write failed leaves the sidecar as it was, and the revisit is found and weighed again", function()
+    -- In a round, and in the full save the game asks for.
+    for _, how in ipairs({ "round", "full save" }) do
+        disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+        reload(100)
+        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "fallback", 100.5, true), "counted")
+        Revisit.weigh(76, 100, true)
+        failing = { ["/revisit."] = true }
+        if how == "round" then periodic() else Game.save("test") end
+        failing = {}
+        reload(101)
+        -- Neither file holds the revisit: no support to pair or set aside, and nothing weighed twice when it is found again.
+        eq(#Revisit.Mechanics.entries, 0, how)
+        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "fallback", 100.5, true), "counted", how .. ": found again")
+    end
 end)
 
 -- The hypothesis these worlds weigh into: no loot rules noted ("?"), no rules change (s0), no world change (w0).
@@ -1423,26 +1425,33 @@ test("a weighed scope's count changed without weighing writes the sidecar again,
     eq(Revisit.hypothesis().n, 1, "weighed once")
 end)
 
-test("an interrupted write of a weighed revisit still sets the support aside, whichever file was lost", function()
+test("an interrupted write of a weighed revisit: the sidecar's lost sets the support aside, revisit.txt's keeps both as they were", function()
     for _, lost in ipairs({ "revisit", "mechanics" }) do
         disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
         reload(100)
         eq(Revisit.observe(KIND .. "|mp|kitchen|1", "first", 100.5, true), "counted")
         Revisit.weigh(76, 100, true)
         periodic()
-        -- A second weighed revisit: one of the two files keeps the first round's cut.
+        -- A second weighed revisit, and one of the two files cannot be written.
         eq(Revisit.observe(KIND .. "|mp|kitchen|1", "second", 100.6, true), "counted")
         Revisit.weigh(76, 100.6, true)
         failing = { ["/" .. lost .. "."] = true }
         periodic()
         failing = {}
         reload(101)
-        -- Saved counts 1 against learned 2 (revisit lost), or learned 1 against counts 2 (mechanics lost).
-        eq(Revisit.scores[KIND .. "|mp"].n, lost == "revisit" and 1 or 2, lost)
-        eq(#Revisit.Mechanics.entries, 1)
-        eq(Revisit.Mechanics.entries[1].id, "unpaired/" .. HYPO, lost)
-        eq(Revisit.Mechanics.entries[1].h.n, lost == "revisit" and 2 or 1, lost .. ": kept, not dropped")
-        eq(Revisit.hypothesis().n, 0, lost)
+        if lost == "mechanics" then
+            -- Learned 1 against counts 2: the support is kept apart.
+            eq(Revisit.scores[KIND .. "|mp"].n, 2)
+            eq(Revisit.Mechanics.entries[1].id, "unpaired/" .. HYPO)
+            eq(Revisit.Mechanics.entries[1].h.n, 1, "kept, not dropped")
+            eq(Revisit.hypothesis().n, 0)
+        else
+            -- The sidecar was not written either: both hold the first round, paired, and the second is found again.
+            eq(Revisit.scores[KIND .. "|mp"].n, 1)
+            eq(Revisit.Mechanics.entries[1].id, HYPO)
+            eq(Revisit.hypothesis().n, 1)
+            eq(Revisit.observe(KIND .. "|mp|kitchen|1", "second", 100.6, true), "counted", "found again")
+        end
     end
 end)
 
