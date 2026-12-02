@@ -615,17 +615,21 @@ end
 -- was seen or saved in any world.
 Options.EXPORT_KIND = "KnoxAtlas settings profiles"
 -- `withDates`: the date each was saved goes too (the player chooses; Game.exportProfiles asks).
-function Options.exportRows(withDates)
-    local rows = { { kind = Options.EXPORT_KIND, format = 1 } }
+-- Returns the rows and, for the log, how many things of the profiles as kept they leave out: values that are not a number
+-- or yes/no, and fields of a row this version does not read.
+function Options.exportRowsCounted(withDates)
+    local rows, left = { { kind = Options.EXPORT_KIND, format = 1 } }, 0
     for _, p in ipairs(Options.profiles) do
         local values = {}
         for k, v in pairs(p.values) do
-            if type(k) == "string" and (type(v) == "number" or type(v) == "boolean") then values[k] = v end
+            if type(k) == "string" and (type(v) == "number" or type(v) == "boolean") then values[k] = v else left = left + 1 end
         end
+        for k in pairs(p.row or {}) do if k ~= "t" and k ~= "name" and k ~= "values" and k ~= "at" then left = left + 1 end end
         rows[#rows + 1] = { t = "profile", name = p.name, values = values, at = withDates == true and p.at or nil }
     end
-    return rows
+    return rows, left
 end
+function Options.exportRows(withDates) return (Options.exportRowsCounted(withDates)) end
 
 -- What importing rows would do: { add = { profile }, renamed = n, bad = n, over = n } or nil and why
 -- ("not ours", "newer"). A profile whose name is taken comes in under the name with " (2)", " (3)"...

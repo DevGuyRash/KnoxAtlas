@@ -1768,14 +1768,21 @@ function Game.exportProfiles()
     local Ask = require "KnoxAtlas/ui/Ask"
     if #Options.profiles == 0 then Ask.tell("profiles.export", getText("UI_KnoxAtlas_profilesNone")) return false end
     -- Asked first, as an export of places is (PRD section 13: exports reviewable): what goes, and whether the dates go too.
-    Ask.choose("profiles.export", counted(#Options.profiles, "profilesExportAskOne", "profilesExportAsk"),
-        getText("UI_KnoxAtlas_profilesExportPlain"), function() return Game.writeProfiles(false) end,
-        getText("UI_KnoxAtlas_profilesExportDates"), function() return Game.writeProfiles(true) end)
+    -- The rows are made now, from the profiles the question counts: a profile saved, imported, changed or deleted while it is
+    -- open is not what the player said yes to, and the answer writes these.
+    local version = Options.profilesVersion
+    local plain, plainLeft = Options.exportRowsCounted(false)
+    local dated, datedLeft = Options.exportRowsCounted(true)
+    Ask.choose("profiles.export", counted(#plain - 1, "profilesExportAskOne", "profilesExportAsk"),
+        getText("UI_KnoxAtlas_profilesExportPlain"), function() return Game.writeProfiles(false, plain, plainLeft, version) end,
+        getText("UI_KnoxAtlas_profilesExportDates"), function() return Game.writeProfiles(true, dated, datedLeft, version) end)
     return true
 end
 
--- Writes the profiles to a new file, with or without the dates they were saved.
-function Game.writeProfiles(withDates)
+-- Writes profiles to a new file, with or without the dates they were saved: `rows` and `left` as Options.exportRowsCounted made
+-- them when the question was asked (`version`, Options.profilesVersion then), or the profiles as they are now.
+function Game.writeProfiles(withDates, rows, left, version)
+    if not rows then rows, left = Options.exportRowsCounted(withDates) end
     -- A new file, never over one there: a second export in the same second takes the next free name.
     local stamp, name, ok = getTimestamp(), nil, false
     for n = 1, 20 do
@@ -1784,18 +1791,13 @@ function Game.writeProfiles(withDates)
         -- failing disk is not left holding a broken file for every name tried.
         local _, why = Store.readFile(name, 1000)
         if why == "missing" then
-            ok = Store.writeFile(name, Options.exportRows(withDates))
+            ok = Store.writeFile(name, rows)
             break
         end
     end
-    -- What the export left out of the profiles as they are kept: values that are not a number or yes/no, and fields of a row
-    -- this version does not read.
-    local dropped = 0
-    for _, p in ipairs(Options.profiles) do
-        for k, v in pairs(p.values) do if type(k) ~= "string" or (type(v) ~= "number" and type(v) ~= "boolean") then dropped = dropped + 1 end end
-        for k in pairs(p.row or {}) do if k ~= "t" and k ~= "name" and k ~= "values" and k ~= "at" then dropped = dropped + 1 end end
-    end
-    Log.info("store", { what = "profiles exported", ok = ok, profiles = #Options.profiles, dates = withDates, file = name, leftOut = dropped })
+    -- What was written is what was asked about; whether the profiles changed while the question was open is said.
+    Log.info("store", { what = "profiles exported", ok = ok, profiles = #rows - 1, dates = withDates, file = name, leftOut = left,
+        changedSinceAsked = version ~= nil and version ~= Options.profilesVersion or nil })
     if ok then Game.told("exported", "Zomboid/Lua/KnoxAtlas/" .. name) else Game.tell("exportFailed") end
     return ok
 end

@@ -780,6 +780,44 @@ test("exporting asks first, writes nothing until answered, and the dates go only
     getTimestamp = stamp
 end)
 
+-- The export's log line, as the log writes it, from what `fn` does.
+local function exportLine(fn)
+    local Log = require "KnoxAtlas/Log"
+    local sink, line = Log.sink, nil
+    Log.sink = function(text) if text:find('"what":"profiles exported"', 1, true) then line = assert(Json.decode(text)) end end
+    fn()
+    Log.sink = sink
+    return assert(line, "the export's log line")
+end
+
+test("the answer writes the profiles the question counted, not ones saved, changed or deleted while it was open", function()
+    fresh()
+    local stamp = getTimestamp
+    getTimestamp = function() return 1690000000 end
+    local keep = assert(Options.saveProfile("Asked about"))
+    local gone = assert(Options.saveProfile("Deleted since"))
+    getTimestamp = function() return 1700000200 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    local asked, choices = askExport()
+    eq(asked:find("Export 2 settings profiles", 1, true) ~= nil, true, asked)
+    -- While the question is open: one saved, one imported, one deleted, one renamed.
+    assert(Options.saveProfile("Saved since"))
+    assert(Options.importApply(assert(Options.importPlan({ { kind = Options.EXPORT_KIND, format = 1 }, { t = "profile", name = "Imported since", values = { arrive = 30 }, at = 1650000000 } }))))
+    assert(Options.deleteProfile(gone))
+    assert(Options.renameProfile(keep, "Renamed since"))
+    local line = exportLine(function() eq(choices[2][2](), true) end)
+    local rows = profileRows(files["KnoxAtlas/profiles-1700000200.txt"])
+    eq(#rows, 2) eq(rows[1].name, "Asked about") eq(rows[2].name, "Deleted since")
+    eq(rows[1].at, 1690000000) eq(rows[2].at, 1690000000)
+    eq(line.profiles, 2) eq(line.dates, true) eq(line.changedSinceAsked, true)
+    -- Asked and answered with nothing changed in between: not said.
+    asked, choices = askExport()
+    line = exportLine(function() eq(choices[1][2](), true) end)
+    eq(line.profiles, 3) eq(line.changedSinceAsked, nil)
+    getTimestamp = stamp
+end)
+
 test("an imported profile exports only scalar settings and approved row fields, while local saves keep unknown fields", function()
     fresh()
     local planted = { t = "profile", name = "Portable", at = 1700000000,
