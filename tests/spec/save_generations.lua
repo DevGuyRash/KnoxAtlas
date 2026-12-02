@@ -1337,6 +1337,66 @@ test("a genuinely interrupted pair keeps fallback support apart on reload", func
     eq(Revisit.hypothesis().n, 0, "unmatched counts cannot certify the old support")
 end)
 
+-- The hypothesis these worlds weigh into: no loot rules noted ("?"), no rules change (s0), no world change (w0).
+local HYPO = "?/s0/w0"
+
+test("a revisit counted in a scope no hypothesis weighs leaves the pairing intact on reload", function()
+    -- Another mode, and rules that can be read (another generation): neither is weighed.
+    for _, other in ipairs({ KIND .. "|sp|kitchen|1", "720/5/0|mp|kitchen|1" }) do
+        disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+        reload(100)
+        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "weighed", 100.5, true), "counted")
+        Revisit.weigh(76, 100, true)
+        periodic()
+        eq(Revisit.observe(other, "unweighed", 100.6, false), "counted")
+        eq(Revisit.Mechanics.dirty, false, other .. ": nothing the hypotheses learn from changed")
+        periodic()
+        reload(101)
+        eq(Revisit.scores[Revisit.scopeOf(other)].n, 1, other .. ": the second revisit.txt was written")
+        eq(#Revisit.Mechanics.entries, 1)
+        eq(Revisit.Mechanics.entries[1].id, HYPO, other .. ": still paired")
+        eq(Revisit.hypothesis().n, 1, other .. ": the support is the active hypothesis")
+    end
+end)
+
+test("a weighed scope's count changed without weighing writes the sidecar again, and stays paired", function()
+    disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+    reload(100)
+    eq(Revisit.observe(KIND .. "|mp|kitchen|1", "first", 100.5, true), "counted")
+    Revisit.weigh(76, 100, true)
+    periodic()
+    eq(Revisit.observe(KIND .. "|mp|kitchen|1", "second", 100.6, true), "counted")
+    eq(Revisit.Mechanics.dirty, true, "the count the proof holds changed")
+    periodic()
+    reload(101)
+    eq(Revisit.scores[KIND .. "|mp"].n, 2)
+    eq(Revisit.Mechanics.entries[1].id, HYPO)
+    eq(Revisit.hypothesis().n, 1, "weighed once")
+end)
+
+test("an interrupted write of a weighed revisit still sets the support aside, whichever file was lost", function()
+    for _, lost in ipairs({ "revisit", "mechanics" }) do
+        disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
+        reload(100)
+        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "first", 100.5, true), "counted")
+        Revisit.weigh(76, 100, true)
+        periodic()
+        -- A second weighed revisit: one of the two files keeps the first round's cut.
+        eq(Revisit.observe(KIND .. "|mp|kitchen|1", "second", 100.6, true), "counted")
+        Revisit.weigh(76, 100.6, true)
+        failing = { ["/" .. lost .. "."] = true }
+        periodic()
+        failing = {}
+        reload(101)
+        -- Saved counts 1 against learned 2 (revisit lost), or learned 1 against counts 2 (mechanics lost).
+        eq(Revisit.scores[KIND .. "|mp"].n, lost == "revisit" and 1 or 2, lost)
+        eq(#Revisit.Mechanics.entries, 1)
+        eq(Revisit.Mechanics.entries[1].id, "unpaired/" .. HYPO, lost)
+        eq(Revisit.Mechanics.entries[1].h.n, lost == "revisit" and 2 or 1, lost .. ": kept, not dropped")
+        eq(Revisit.hypothesis().n, 0, lost)
+    end
+end)
+
 test("a full save cancelling a round still writes its early mechanics snapshot", function()
     disk, failing, crashAt, crashed, during = copy(S0), {}, nil, false, nil
     reload(100)
