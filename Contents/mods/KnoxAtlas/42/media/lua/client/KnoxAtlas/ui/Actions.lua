@@ -490,6 +490,7 @@ function Actions.preview(label, change, adding, start, edit)
             elseif b.why == "avoided roads" then reason = t("brokeAvoided")
             elseif b.why == "inside a no-go area" then reason = t("brokeArea")
             elseif b.why == "roads not ready" then reason = t("brokeNotReady")
+            elseif b.why == "no route under turn rules" then reason = t("brokeTurns")
             else reason = t("brokeNoRoad") end
             broke = #p.broke == 1 and t("brokeAsk", b.stop or "?", reason) or t("brokeAskMany", b.stop or "?", reason, tostring(#p.broke))
             Log.step("preview leaves a leg without a road", { label = label, legs = #p.broke, why = b.why, stop = b.stop })
@@ -604,6 +605,53 @@ local stopMenu = { id = "stopMenu", icon = "map_target", label = function(ctx) r
 
 local function objective(id)
     return { id = id, label = t("obj_" .. id), checked = function() return (Route.plan and Route.plan.objective or Route.objective) == id end, run = function() Route.setObjective(id) return id end }
+end
+
+-- The route's turn rules (NAV-23): how much the turns a way takes weigh, from the choices in Route.TURN_COSTS, and whether
+-- it may turn round at a junction. Weights the player picks, not measured delays (the first row says so). Each is an edit
+-- of the plan, shown first when it moves the road (Actions.edit); once made, it is also what a new plan starts with.
+local TURN_LEVELS = { "off", "some", "strong" }
+local function turnLevel(turns)
+    for _, id in ipairs(TURN_LEVELS) do
+        local same = true
+        for k, v in pairs(Route.TURN_COSTS[id]) do if turns[k] ~= v then same = false end end
+        if same then return id end
+    end
+    return nil
+end
+local function editTurns(label, change)
+    return Actions.edit(label, function()
+        -- The plan's rules with one choice changed (on the preview's copy); rules that cannot be read are replaced whole.
+        local now, bad = Route.planTurns()
+        if not now then
+            Log.step("turn rules replaced", { why = bad })
+            now = Roads.checkTurns(nil)
+        end
+        change(now)
+        return Route.setTurns(now)
+    end, function()
+        Route.turns = Route.planTurns() or Route.turns
+        Route.dirty = true
+    end)
+end
+local function turnChildren()
+    local rows = { { id = "turnsAbout", info = true, label = t("turnsAbout") } }
+    for _, id in ipairs(TURN_LEVELS) do
+        local costs = Route.TURN_COSTS[id]
+        local label = t("turnsOff")
+        if id == "some" then label = t("turns_some", tostring(costs.turn), tostring(costs.uturn))
+        elseif id == "strong" then label = t("turns_strong", tostring(costs.turn), tostring(costs.uturn)) end
+        rows[#rows + 1] = { id = "turns." .. id, label = label,
+            checked = function() local now = Route.planTurns() return now ~= nil and turnLevel(now) == id end,
+            run = function() return editTurns(label, function(turns) for k, v in pairs(costs) do turns[k] = v end end) end }
+    end
+    for _, ban in ipairs({ false, true }) do
+        local label = ban and t("turnsUturnBan") or t("turnsUturnAllow")
+        rows[#rows + 1] = { id = ban and "uturn.ban" or "uturn.allow", label = label,
+            checked = function() local now = Route.planTurns() return now ~= nil and now.noUturn == ban end,
+            run = function() return editTurns(label, function(turns) turns.noUturn = ban end) end }
+    end
+    return rows
 end
 local function savedRoutes()
     local rows = {}
@@ -777,6 +825,7 @@ Actions.routeChildren = function()
                 { id = "surfaces", info = true, label = t("surfacesUnknown") },
                 { id = "highways", label = t("avoidHighways"), checked = function() return Route.plan and Route.plan.avoidHighways == true end, run = function() Route.setHighways(not (Route.plan and Route.plan.avoidHighways)) end } }
         end },
+        { id = "turns", label = t("routeTurns"), when = function() return Route.exists(), "no route" end, children = turnChildren },
         gasStations,
         fuelAbout,
         { id = "order", label = t("routeOrder"), when = function() return pendingCount() >= 3, "fewer than three stops" end, run = function()

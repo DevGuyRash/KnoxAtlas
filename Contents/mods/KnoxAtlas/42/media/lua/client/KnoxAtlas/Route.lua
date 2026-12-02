@@ -13,10 +13,20 @@ local Route = { plan = nil, legs = {}, undo = {}, redo = {}, pace = { drive = 11
 -- seen) and a mark of the evidence it is made from, or nothing when they are not used.
 -- `later(step, done)` runs a job over the next frames; without it everything is worked
 -- out at once.
-Route.env = { position = function() return 0, 0 end, driving = function() return false end, risk = nil, priorOn = nil, later = nil, sightings = nil }
+-- `heading()`, if given, is the way the vehicle is travelling, dx, dy (nil when not known: on foot, standing).
+Route.env = { position = function() return 0, 0 end, driving = function() return false end, risk = nil, priorOn = nil, later = nil, sightings = nil, heading = nil }
 
--- Explicit angle policy in objective cost units; no measured turn delay is implied.
+-- Turn rules (NAV-23): explicit angle policy in the objective's cost units, the player's choice; no measured
+-- turn delay is implied. Each plan carries its own (`plan.turns`, nil is none); this is what a new plan
+-- starts with, the player's last choice, saved with the preferences (Game).
 Route.turns = { straight = 0, slight = 0, turn = 0, sharp = 0, uturn = 0, noUturn = false }
+-- The choices the route's menu offers, in cost units of the objective (a tile of road for the shortest).
+-- They are weights the player picks, not measured delays; straight on through a junction is free in all.
+Route.TURN_COSTS = {
+    off = { straight = 0, slight = 0, turn = 0, sharp = 0, uturn = 0 },
+    some = { straight = 0, slight = 10, turn = 30, sharp = 60, uturn = 120 },
+    strong = { straight = 0, slight = 30, turn = 90, sharp = 180, uturn = 360 },
+}
 
 Route.DIRECT = 140 -- on foot, closer than this is a straight line
 Route.FOOT_WAY = 2.2 -- on foot, a way by road longer than this many times the straight line is a straight line
@@ -44,7 +54,7 @@ function Route.summary()
     local names = {}
     for i, s in ipairs(Route.plan.stops) do names[i] = (s.done and (s.skipped and "[skipped] " or "[done] ") or "") .. s.name .. " @" .. tostring(math.floor(s.x)) .. "," .. tostring(math.floor(s.y)) end
     return { stops = names, active = Route.plan.active or false, objective = Route.plan.objective, avoidHighways = Route.plan.avoidHighways or false,
-        roads = #Route.plan.vias, avoid = #Route.plan.avoid, length = Route.length and Util.round(Route.length), legs = #Route.legs, name = Route.plan.name }
+        roads = #Route.plan.vias, avoid = #Route.plan.avoid, length = Route.length and Util.round(Route.length), legs = #Route.legs, name = Route.plan.name, turns = Route.plan.turns }
 end
 
 -- Road choices that no longer match a road on this map. They are kept and shown for
@@ -61,9 +71,13 @@ end
 
 -- Roads the player said something about, by edge: never (a hard rule), avoid if
 -- possible and prefer (costs). A choice that matches no road is kept and marked lost.
+-- nil and why when the plan's turn rules cannot be read: nothing is worked out under rules not known.
+-- The turn rules apply only while driving.
 local function options()
     local plan = Route.plan
-    local turns, turnActive, turnKey = Roads.turnOptions(Route.env.driving() and Route.turns or nil)
+    local turns, turnActive, turnKey = Roads.checkTurns(plan.turns)
+    if not turns then return nil, turnActive end
+    if not Route.env.driving() then turns, turnActive, turnKey = Roads.checkTurns(nil) end
     local avoid, soft, prefer, list = {}, {}, {}, {}
     local function bind(k, into, mark)
         local edge = Roads.fromKey(k)
@@ -145,10 +159,49 @@ local function inputs(x, y, stop, opts)
     return { x = x, y = y, tx = tx, ty = ty, stop = stop, vias = vias, dirs = dirs, intervals = intervals, choices = choices, missing = missing, sig = sig }
 end
 
+-- How a leg's start is travelled, as a key: a stretch and direction, the vehicle's heading in whole degrees, or none.
+local function incomingKey(incoming)
+    if not incoming then return "none" end
+    if incoming.vx then return "v" .. tostring(incoming.deg) end
+    return incoming.edge.id .. "/" .. incoming.dir
+end
+
+-- With turn rules, the heading a leg starts with is one of the things it depends on.
 local function arriving(input, incoming)
     input.incoming = incoming
     input.baseSig = input.baseSig or input.sig
-    input.sig = input.baseSig .. "|arrival:" .. (incoming and (incoming.edge.id .. "/" .. incoming.dir) or "none")
+    input.sig = input.baseSig .. "|arrival:" .. incomingKey(incoming)
+end
+
+-- What a leg was asked, leaving out the heading it started with.
+local function baseOf(leg) return leg.baseSig or leg.sig end
+
+-- The chosen roads a leg kept as it is was made with, in the order it was made with them (its spans are indexes into
+-- them), each as the plan has it now: never the plan's list for the stop now, which may hold a road the leg was made
+-- without (lost then, back since), so that driving one road would tick off another (GPT's review). A road no longer in
+-- the plan stays the leg's own.
+local function rebind(vias)
+    if not vias then return nil end
+    local out = {}
+    for i, v in ipairs(vias) do
+        out[i] = v
+        for _, w in ipairs(Route.plan and Route.plan.vias or {}) do
+            if w.stop == v.stop and w.key and v.key and w.key.street == v.key.street and w.key.x == v.key.x and w.key.y == v.key.y then out[i] = w break end
+        end
+    end
+    return out
+end
+
+-- The way the vehicle is travelling now, for the first leg under turn rules, to the whole degree (the
+-- search is given the rounded one, so a leg and its signature say the same); nil on foot, standing or
+-- when the game glue gives none: not known, so no turn is charged at the start.
+local function startHeading()
+    if not (Route.env.heading and Route.env.driving()) then return nil end
+    local dx, dy = Route.env.heading()
+    if type(dx) ~= "number" or type(dy) ~= "number" or not (math.abs(dx) < math.huge and math.abs(dy) < math.huge) or (dx == 0 and dy == 0) then return nil end
+    local deg = math.floor(math.atan2(dy, dx) * 180 / math.pi + 0.5) % 360
+    local r = deg * math.pi / 180
+    return { vx = math.cos(r), vy = math.sin(r), deg = deg }
 end
 
 local function searchOptions(opts, incoming)
@@ -167,7 +220,7 @@ end
 
 local function direct(input, why)
     return { pts = { input.x, input.y, input.tx, input.ty }, roads = {}, edges = {}, length = Util.dist(input.x, input.y, input.tx, input.ty),
-        startGap = 0, endGap = 0, direct = true, why = why, stop = input.stop, sig = input.sig, input = input, incoming = input.incoming }
+        startGap = 0, endGap = 0, direct = true, why = why, stop = input.stop, sig = input.sig, baseSig = input.baseSig, input = input, incoming = input.incoming, madeMissing = input.missing }
 end
 
 local function rawLegJob(input, opts)
@@ -197,7 +250,9 @@ local function rawLegJob(input, opts)
         -- Walking two sides of a field to use a road nobody needs.
         elseif onFoot and found.length + found.startGap + found.endGap > straight * Route.FOOT_WAY then out.leg = direct(input, "shorter on foot")
         else
-            found.stop, found.vias, found.sig = input.stop, input.choices, input.sig
+            found.stop, found.vias, found.sig, found.baseSig = input.stop, input.choices, input.sig, input.baseSig
+            -- Whether it was made without a road chosen for it (one not on the map then): its own, whatever is chosen later.
+            found.madeMissing = input.missing
             -- What it was made from (its own start and target, road choices): Route.rework asks the router again with it.
             found.input, found.incoming = input, input.incoming
             out.leg = found
@@ -300,7 +355,9 @@ local function legJob(input, opts) return weighed(rawLegJob(input, opts)) end
 -- they are not known (a leg made from an older one with a part kept). For the tests, which compare it with the leg shown.
 function Route.rework(leg)
     if not leg.input then return nil end
-    local step, out = legJob(leg.input, options())
+    local opts = options()
+    if not opts then return nil end
+    local step, out = legJob(leg.input, opts)
     while not step() do end
     if out.leg then out.leg.missing = leg.input.missing end
     return out.leg
@@ -330,6 +387,17 @@ function Route.calculate(reason, scope)
     -- ties each leg worked out to the one it replaces, so undo can put that one back.
     local approach = scope and (scope.approach or scope.entry)
     local only = scope and (scope.only or approach and {})
+    -- The plan's rules are read before anything is let go: a plan whose turn rules cannot be read is
+    -- refused, with why, and the legs and the run in progress are left as they are.
+    local opts = nil
+    if Route.exists() then
+        local bad
+        opts, bad = options()
+        if not opts then
+            Log.step("route not calculated", { reason = reason, why = bad })
+            return false
+        end
+    end
     local before = Route.legs
     Route.legs, Route.length, Route.busy = {}, 0, false
     Route.version = Route.version + 1
@@ -344,12 +412,14 @@ function Route.calculate(reason, scope)
     local began = getTimestampMs and getTimestampMs() or 0
     local x, y = Route.env.position()
     Route.originX, Route.originY = x, y
-    local opts = options()
-    local same, old, todo = {}, {}, {}
+    -- With turn rules the first leg starts with the way the vehicle is going (not known on foot or standing).
+    local start = opts.turnActive and startHeading() or nil
+    -- `baseSame`: the same legs by what they were asked leaving out the heading they start with (turn rules).
+    local same, old, todo, baseSame = {}, {}, {}, {}
     for _, l in ipairs(before) do
         if not l.pending then
             -- One that was itself waiting to be replaced answers an older question.
-            if not l.waiting and l.why ~= "failed" then same[l.sig] = l end
+            if not l.waiting and l.why ~= "failed" then same[l.sig] = l baseSame[baseOf(l)] = l end
             old[l.stop.id] = l
         end
     end
@@ -375,18 +445,23 @@ function Route.calculate(reason, scope)
                 same[input.sig] = nil -- going the same way twice takes two legs
                 -- Its `missing` stays its own (Opus review): it was not routed again, so a chosen road found since does not
                 -- make it go via that road; the line below adds a road missing now.
-                l.stop, l.vias, l.waiting = stop, l.vias and input.choices, nil
+                l.stop, l.vias, l.waiting = stop, rebind(l.vias), nil
             else
-                todo[#todo + 1] = { n = n, input = input, keep = keep, approach = approach and approach[stop.id], old = approach and old[stop.id],
+                -- With turn rules, a leg kept for this stop (scope) or one asked the same leaving out the heading it starts with:
+                -- kept or reused once that heading is known (and kept as it was should a later step fail).
+                local candidate = keep or (opts.turnActive and not scope and baseSame[input.sig]) or nil
+                if candidate and candidate ~= keep then baseSame[input.sig] = nil end
+                todo[#todo + 1] = { n = n, input = input, keep = keep, candidate = candidate, approach = approach and approach[stop.id], old = approach and old[stop.id],
                     link = scope and scope.link, replaced = scope and scope.link and old[stop.id] or nil }
                 l = old[stop.id]
-                -- Shown meanwhile, but not something to steer by.
                 if l and Util.dist(l.stop.x, l.stop.y, stop.x, stop.y) < 1 then l.stop = stop
                 else
                     l = direct(input, "calculating")
                     l.pending = true
                 end
-                l.waiting = not opts.turnActive or nil
+                -- Shown meanwhile, but not something to steer by: unless it is the leg kept for this stop with its own inputs as
+                -- they were, which only the heading it arrives with can still change. Cleared when it is kept or replaced.
+                l.waiting = not (keep and l == keep and baseOf(keep) == input.sig) or nil
             end
             l.missing = l.missing or input.missing
             Route.legs[n] = l
@@ -403,7 +478,7 @@ function Route.calculate(reason, scope)
     local prepare = {}
     for _, l in ipairs(Route.legs) do if not l.waiting and not l.boxes then prepare[#prepare + 1] = l end end
     local function retained(leg, input, n)
-        leg.stop, leg.vias, leg.missing, leg.waiting = input.stop, leg.vias and input.choices, input.missing, nil
+        leg.stop, leg.vias, leg.missing, leg.waiting = input.stop, rebind(leg.vias), leg.madeMissing or input.missing, nil
         Route.legs[n] = leg
         Route.legSerial = (Route.legSerial or 0) + 1
         measure()
@@ -420,16 +495,17 @@ function Route.calculate(reason, scope)
         if not item then return true end
         if not step and opts.turnActive and not item.headingSet then
             item.headingSet = true
+            -- The first leg starts with the vehicle's heading; every other with the way the leg before arrives.
             local previous = Route.legs[item.n - 1]
-            local incoming = previous and previous.arrival
+            local incoming = item.n == 1 and start or (previous and previous.arrival) or nil
             local prior = item.keep and item.keep.incoming
-            if item.keep and (incoming == prior or incoming and prior and incoming.edge == prior.edge and incoming.dir == prior.dir) then
+            if item.keep and incomingKey(incoming) == incomingKey(prior) then
                 retained(item.keep, item.input, item.n)
                 kept = kept + 1
                 i = i + 1
                 return false
             end
-            if item.keep then Log.step("leg arriving heading changed", { stop = item.input.stop.name, before = prior and { prior.edge.id, prior.dir }, after = incoming and { incoming.edge.id, incoming.dir } }) end
+            if item.keep then Log.step("leg arriving heading changed", { stop = item.input.stop.name, before = incomingKey(prior), after = incomingKey(incoming) }) end
             arriving(item.input, incoming)
             local reuse = same[item.input.sig]
             if reuse and not scope then
@@ -489,10 +565,22 @@ function Route.calculate(reason, scope)
     Route.busy = #todo > 0
     local function failed()
         if run ~= Route.version then return end
+        local held = {}
         for k = i, #todo do
-            Route.legs[todo[k].n] = direct(todo[k].input, "failed")
-            Route.legs[todo[k].n].missing = todo[k].input.missing
+            local item = todo[k]
+            -- A leg kept for its stop, or asked the same but for the heading it starts with, stays as it was (turn
+            -- rules): it answers its own question, and a failed step says nothing against it. The rest are straight lines.
+            local c = item.candidate
+            if c then
+                c.stop, c.vias, c.missing, c.waiting = item.input.stop, rebind(c.vias), c.madeMissing or item.input.missing, nil
+                Route.legs[item.n] = c
+                held[#held + 1] = item.input.stop.name
+            else
+                Route.legs[item.n] = direct(item.input, "failed")
+                Route.legs[item.n].missing = item.input.missing
+            end
         end
+        if #held > 0 then Log.step("legs kept after a failed step", { stops = held, why = "each was worked out for its own start and rules; only the heading it starts with was not checked" }) end
         Route.legSerial = (Route.legSerial or 0) + 1
         Route.busy, Route.runningScope = false, nil
         measure()
@@ -686,7 +774,9 @@ function Route.preview(change, done, serial)
     local ok, result, why = pcall(function()
         local r, w = change()
         if r then
-            opts = options()
+            -- A copy whose turn rules cannot be read is not worked out (as Route.calculate refuses it).
+            opts, w = options()
+            if not opts then return false, w end
             local x, y = Route.env.position()
             for _, stop in ipairs(trial.stops) do
                 if not stop.done then
@@ -708,7 +798,12 @@ function Route.preview(change, done, serial)
     -- reused, the rest worked out with the copy's.
     local base, bopts = {}, nil
     do
-        bopts = options()
+        local bad
+        bopts, bad = options()
+        if not bopts then
+            Log.step("route preview not made", { why = bad })
+            return false, bad
+        end
         local x, y = Route.env.position()
         for _, stop in ipairs(saved.stops) do
             if not stop.done then
@@ -808,7 +903,9 @@ function Route.preview(change, done, serial)
     end
     local i, step, out = 1, nil, nil
     local b, bstep, bout = 1, nil, nil
-    local baseArrival
+    -- With turn rules the first leg of each starts with the vehicle's heading, as Route.calculate does it.
+    local start = startHeading()
+    local baseArrival = start
     local function advance()
         if far.lost then return true end
         if far.on then
@@ -842,7 +939,7 @@ function Route.preview(change, done, serial)
         end
         local input = list[i]
         if not input then return true end
-        if opts.turnActive then arriving(input, p.legs[i - 1] and p.legs[i - 1].arrival) end
+        if opts.turnActive then arriving(input, i == 1 and start or (p.legs[i - 1] and p.legs[i - 1].arrival) or nil) end
         local reuse = same[input.sig]
         if reuse then
             local l = {}
@@ -1085,7 +1182,9 @@ rawApproachJob = function(input, opts, old, j, joinLength)
             for i = 1, #found.driven, 2 do driven[#driven + 1], driven[#driven + 2] = found.driven[i], joinLength + found.driven[i + 1] end
             leg.driven = driven
         else leg.driven = nil end
-        leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
+        -- The chosen roads it keeps are those the old leg was made with (its spans are theirs), as the plan has them now.
+        leg.sig, leg.baseSig, leg.stop, leg.vias = input.sig, input.baseSig, input.stop, rebind(old.vias)
+        leg.madeMissing = old.madeMissing or input.missing
         -- Made from the old leg with a part kept as it was: not from these inputs alone, so none are said.
         leg.input, leg.incoming = nil, input.incoming
         out.leg = leg
@@ -1188,7 +1287,9 @@ rawEntryJob = function(input, opts, old, span)
         -- What the map worked out from the old points (its stretches, known or not, and the box around them) is not this
         -- leg's: kept, the map drew the old way, or left the new one out as off the panel.
         leg.runs, leg.runsAll, leg.runsAt, leg.runsDone, leg.kaBox = nil, nil, nil, nil, nil
-        leg.sig, leg.stop, leg.vias = input.sig, input.stop, input.choices
+        -- The chosen roads it keeps are those the old leg was made with (its spans are theirs), as the plan has them now.
+        leg.sig, leg.baseSig, leg.stop, leg.vias = input.sig, input.baseSig, input.stop, rebind(old.vias)
+        leg.madeMissing = old.madeMissing or input.missing
         -- Made from the old leg with a part kept as it was: not from these inputs alone, so none are said.
         leg.input, leg.incoming = nil, input.incoming
         out.leg = leg
@@ -1206,7 +1307,11 @@ function Route.recalculateApproach(stop)
     -- A road kept for this leg that is now never to be driven is not kept: the player's own
     -- rule comes before keeping what was worked out.
     if j then
-        local opts = options()
+        local opts, bad = options()
+        if not opts then
+            Log.step("approach not recalculated", { stop = stop.name, why = bad })
+            return false
+        end
         for id, first in pairs(leg.firstDriven or {}) do
             if first <= joinLength + 0.01 and not Roads.allowed(Roads.edges[id], opts) then j, info.whole, info.blocked = nil, true, true break end
         end
@@ -1289,9 +1394,15 @@ function Route.previewBestVia(edge, how, done)
     for k2, v in pairs(real) do rules[k2] = v end
     rules.avoid, rules.prefer = notThis(real.avoid), notThis(real.prefer)
     Route.plan = rules
-    local okOpts, opts = pcall(options)
+    local okOpts, opts, bad = pcall(options)
     Route.plan = real
     if not okOpts then error(opts, 0) end
+    if not opts then
+        Log.step("best via not worked out", { why = bad })
+        return false, bad
+    end
+    -- With turn rules each leg starts with the way the one before arrives (the first with the vehicle's heading).
+    local start = opts.turnActive and startHeading() or nil
     local stage, pending, i, step, out, found = "order", nil, 1, nil, nil, {}
     local candidates, chain = {}, nil
     local result = { tried = 0 }
@@ -1335,51 +1446,91 @@ function Route.previewBestVia(edge, how, done)
         result.order = order
     end
 
+    -- A leg's cost to compare: a straight line because the stop is close is priced by its length; another straight
+    -- line has none.
+    local function costOf(leg) return leg.cost or (leg.direct and leg.why == "close" and leg.length) or nil end
+    local function consider(item, extra)
+        if not result.best or extra < result.best.extra - 1e-9 then result.best = { stop = item.stop, extra = extra } end
+    end
+    -- Stages: "order"; "base", each leg as it is, in order, so that each knows the heading it starts with; "with", each
+    -- leg with the road, and, under turn rules, the legs after it again while the way they start differs.
     local function work()
         if stage == "order" then
             if ostep and not ostep() then return false end
             prepare()
-            stage = "legs"
+            stage, i = "base", 1
             return false
         end
         local item = chain[i]
-        if not item then return true end
-        if not item.phase then
-            -- A leg as it is already worked out for the same start and rules is not worked out twice.
-            local known = nil
-            if not how.reorder then
-                for _, l in ipairs(Route.legs) do
-                    if l.stop and l.stop.id == item.stop.id and not l.pending and not l.waiting and l.sig == item.base.sig and l.cost then known = l.cost end
+        if stage == "base" then
+            if not item then stage, i = "with", 1 return false end
+            if not step then
+                if opts.turnActive then arriving(item.base, i == 1 and start or (i > 1 and chain[i - 1].baseArrival) or nil) end
+                -- A leg as it is already worked out for the same start, heading and rules is not worked out twice.
+                if not how.reorder then
+                    for _, l in ipairs(Route.legs) do
+                        if l.stop and l.stop.id == item.stop.id and not l.pending and not l.waiting and l.sig == item.base.sig and l.cost then
+                            item.baseCost, item.baseArrival = l.cost, l.arrival
+                            i = i + 1
+                            return false
+                        end
+                    end
                 end
-            end
-            if known then
-                item.baseCost, item.phase = known, "with"
-                step, out = legJob(item.with, opts)
-            else
-                item.phase = "base"
                 step, out = legJob(item.base, opts)
             end
-            return false
-        end
-        if item.phase == "base" then
             if step() then
-                -- A leg that is a straight line because the stop is close is priced by its length.
-                item.baseCost = out.leg.cost or (out.leg.direct and out.leg.why == "close" and out.leg.length) or nil
-                item.phase = "with"
-                step, out = legJob(item.with, opts)
+                item.baseCost, item.baseArrival = costOf(out.leg), out.leg.arrival
+                i, step = i + 1, nil
             end
             return false
         end
-        if step() then
+        if not item then return true end
+        if not item.phase then
+            if opts.turnActive then arriving(item.with, i == 1 and start or (i > 1 and chain[i - 1].baseArrival) or nil) end
+            item.phase = "with"
+            step, out = legJob(item.with, opts)
+            return false
+        end
+        -- Under turn rules, the legs after it worked out again from the way the one before now arrives, one after another
+        -- while that way differs from the way it arrives without the road: what they cost then is part of putting the road
+        -- here (`item.at` is the leg being worked out again, `item.extra` the sum so far).
+        local function onward(arrival, baseArrival)
+            local nextItem = chain[item.at + 1]
+            if not (opts.turnActive and nextItem and incomingKey(arrival) ~= incomingKey(baseArrival)) then
+                consider(item, item.extra)
+                i, step = i + 1, nil
+                return false
+            end
+            item.at = item.at + 1
+            local again = {}
+            for k, v in pairs(nextItem.base) do again[k] = v end
+            arriving(again, arrival)
+            item.phase = "next"
+            step, out = legJob(again, opts)
+            return false
+        end
+        if item.phase == "with" then
+            if not step() then return false end
             result.tried = result.tried + 1
             -- A leg with no way along roads has no cost to compare: not a place for the road.
-            if item.baseCost and out.leg.cost and not out.leg.direct then
-                local extra = out.leg.cost - item.baseCost
-                if not result.best or extra < result.best.extra - 1e-9 then result.best = { stop = item.stop, extra = extra } end
+            local cost = (not out.leg.direct) and out.leg.cost or nil
+            if item.baseCost and cost then
+                item.extra, item.at = cost - item.baseCost, i
+                return onward(out.leg.arrival, item.baseArrival)
             end
             i, step = i + 1, nil
+            return false
         end
-        return false
+        if not step() then return false end
+        local later = chain[item.at]
+        local now, was = costOf(out.leg), later.baseCost
+        -- A later leg the road leaves without a way (or gives one it did not have) cannot be compared: not a place for it.
+        if (now == nil) ~= (was == nil) then
+            i, step = i + 1, nil
+            return false
+        end
+        item.extra = item.extra + (now or 0) - (was or 0)
+        return onward(out.leg.arrival, later.baseArrival)
     end
 
     local function finished()
@@ -1425,6 +1576,10 @@ function Route.newTrip() return Util.uid() end
 local function ensure()
     if not Route.plan then
         Route.plan = { stops = {}, vias = {}, avoid = {}, prefer = {}, areas = {}, objective = Route.objective or "fast", avoidHighways = Route.avoidHighways or false, nextId = 1, active = false, trip = Route.newTrip(), floorsKnown = true }
+        -- The turn rules the player last chose, when there are any (none is no field: a plan from before them is the same).
+        local turns, active = Roads.checkTurns(Route.turns)
+        if not turns then Log.step("turn rules not carried to a new plan", { why = active, turns = Route.turns })
+        elseif active then Route.plan.turns = turns end
     end
     return Route.plan
 end
@@ -1881,6 +2036,34 @@ function Route.setObjective(objective)
     end
 end
 
+-- The plan's turn rules (NAV-23): what each class of turn costs, in the objective's units, and whether turning round
+-- at a junction is never done. One change, which undo takes back. Refused, with why, when the rules cannot be read
+-- or are the plan's already. The rules a new plan starts with (Route.turns) are the player's to set apart, once the
+-- change is made (Actions), not here: a change tried on a copy for a preview must not reach them.
+function Route.setTurns(turns)
+    if not Route.plan then return false, "no route" end
+    local t, active, key = Roads.checkTurns(turns)
+    if not t then
+        Log.step("turn rules refused", { why = active, turns = turns })
+        return false, "invalid"
+    end
+    local was, _, wasKey = Roads.checkTurns(Route.plan.turns)
+    if was and wasKey == key then return false, "same" end
+    remember()
+    -- On a preview's copy it is only tried (`tried`): the preview says whether it was applied.
+    Log.step("turn rules set", { before = wasKey, after = key, driving = Route.env.driving(), tried = quiet or nil })
+    Route.plan.turns = active and t or nil
+    changed("turns")
+    return true
+end
+
+-- The rules of the plan as they are, every field there (none is all zero, U-turns allowed); nil and why when they
+-- cannot be read.
+function Route.planTurns()
+    if not Route.plan then return Roads.checkTurns(nil) end
+    return Roads.checkTurns(Route.plan.turns)
+end
+
 function Route.setHighways(avoid)
     Route.avoidHighways = avoid
     if Route.plan then
@@ -2091,13 +2274,17 @@ end
 function Route.recalculateRoadApproach(edge)
     local info, why = entryOf(edge)
     if not info then return false, why end
+    local opts, bad = options()
+    if not opts then
+        Log.step("way to road not recalculated", { why = bad })
+        return false, bad
+    end
     remember()
     local stop, leg = info.stop, info.leg
     local scope = { link = Route.undo[#Route.undo] }
     local result = { whole = false, street = info.street }
     -- The parts kept are checked against the rules as they stand now: the player's own rule
     -- comes before keeping what was worked out.
-    local opts = options()
     if not info.mismatch then
         for i = 1, #leg.driven, 2 do
             local at = leg.driven[i + 1]

@@ -367,7 +367,7 @@ end
 -- Why a leg is a straight line, where the player can do something about it.
 -- A straight leg for a reason that is not a fault (close by, shorter on foot) says it in its own short words,
 -- with the sentence in the stop's menu (WHY_SENTENCE).
-local WHY = { ["close"] = "whyClose", ["shorter on foot"] = "whyFoot", ["inside a no-go area"] = "whyArea", ["no road nearby"] = "whyNoRoad", ["no connected road"] = "whyNoWay", ["avoided roads"] = "whyAvoided", ["the chosen road cannot be reached"] = "whyChosen" }
+local WHY = { ["close"] = "whyClose", ["shorter on foot"] = "whyFoot", ["inside a no-go area"] = "whyArea", ["no road nearby"] = "whyNoRoad", ["no connected road"] = "whyNoWay", ["avoided roads"] = "whyAvoided", ["the chosen road cannot be reached"] = "whyChosen", ["no route under turn rules"] = "whyTurns" }
 
 local WHY_SENTENCE = {
     ["close"] = function() return t("whyCloseWhy", Game.distance(Route.DIRECT)) end,

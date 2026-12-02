@@ -143,6 +143,12 @@ function Places.aRoute(row)
     if row.objective == nil then row.objective = "fast" end
     if not OBJECTIVES[row.objective] then return nil end
     row.avoidHighways = row.avoidHighways == true
+    -- Turn rules (Route.setTurns) that cannot be read are not guessed at either; rules that ask nothing are none.
+    if row.turns ~= nil then
+        local turns, active = require("KnoxAtlas/Roads").checkTurns(row.turns)
+        if not turns then return nil end
+        row.turns = active and turns or nil
+    end
     local next = 1
     for _, stop in ipairs(row.stops) do if stop.id >= next then next = stop.id + 1 end end
     if type(row.nextId) ~= "number" or row.nextId < next then row.nextId = next end
@@ -282,6 +288,11 @@ function Places.cleanRoute(r)
     end
     for _, a in ipairs(r.areas or {}) do
         if type(a) == "table" then out.areas[#out.areas + 1] = { x = num(a.x), y = num(a.y), r = num(a.r), hard = a.hard == true or nil } end
+    end
+    -- The turn rules: the five costs and the U-turn ban, each a number or a flag, or left out.
+    if type(r.turns) == "table" then
+        local t = r.turns
+        out.turns = { straight = num(t.straight), slight = num(t.slight), turn = num(t.turn), sharp = num(t.sharp), uturn = num(t.uturn), noUturn = flag(t.noUturn) }
     end
     return out
 end
