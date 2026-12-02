@@ -29,8 +29,14 @@ function Select.resolve(e)
         local b = World.byId[string.match(e.id, "^(.*)/[^/]*$") or ""]
         return b and Targets.building(b)
     elseif kind == "saved" then
-        -- The same id and name: an id alone could be a place made since.
-        for _, place in ipairs(Places.list) do if place.id == e.id and place.name == e.title then return Targets.saved(place) end end
+        -- The same id, name and position (within a tile, where it was picked with one): an id alone could be a place made since,
+        -- or another world's (a collection imported by 2.6.1); a plain export holds those back, and the picked list says so.
+        for _, place in ipairs(Places.list) do
+            if place.id == e.id and place.name == e.title
+                and (e.x == nil or (math.abs(e.x - place.x) <= 1 and math.abs((e.y or place.y) - place.y) <= 1)) then
+                return Targets.saved(place)
+            end
+        end
     elseif kind == "vehicle" then
         local v = Memory.vehicles[e.id]
         return v and Targets.vehicle(v)

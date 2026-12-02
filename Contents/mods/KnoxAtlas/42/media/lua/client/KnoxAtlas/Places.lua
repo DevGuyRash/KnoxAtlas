@@ -225,7 +225,7 @@ end
 -- nothing else was done in it (encoding it is the dear part; the names in it are cut to SAID characters, so a long one does not
 -- make it dearer). Measured in standard Lua 5.1, every step under the 8,000 a step may cost (tests/spec/export_whitelist.lua:
 -- whole and partial steps of members, lines of their own, 200-character names).
-Places.RECONCILE, Places.RECONCILE_LINE, Places.SAID = 50, 50, 60
+Places.RECONCILE, Places.RECONCILE_LINE, Places.SAID, Places.KEPT_NAMED = 50, 50, 60, 3
 -- A name as a log line says it: the first SAID characters, and how long it was when cut.
 local function said(name)
     if type(name) ~= "string" or #name <= Places.SAID then return name end
@@ -239,8 +239,9 @@ function Places.loadJob()
     -- The places by id, then where the walk over the members is, how many it changed and kept, and the lines of the collection
     -- being read: one for each place whose members it brought up and each member it kept as it is, with how many.
     local byId, pi, ci, mi, changed, kept = nil, 1, 1, 1, 0, 0
-    -- The places whose record (`was`) brought a member up, and where the last walk, over the places again, is.
-    local needed, wi = {}, 1
+    -- The places whose record (`was`) brought a member up, and where the last walk, over the places again, is; how many kept
+    -- members were named in the log.
+    local needed, wi, named = {}, 1, 0
     -- `current`: the lines of the collection being read; `queue`: those of the one read last, being written.
     local groups, current, queue, qi = {}, {}, {}, 1
     local function reconcile()
@@ -249,11 +250,18 @@ function Places.loadJob()
         while units > 0 do
             local line = queue[qi]
             local p = Places.list[pi]
+            -- Kept members are named only up to KEPT_NAMED a load (they are kept, and would be named, every load); the line of
+            -- counts says how many there were.
+            if line and line.kept and named >= Places.KEPT_NAMED then
+                qi, units, line = qi + 1, units - 1, nil
+            end
             -- A line is written only at the start of a step, alone: one waiting ends the step it was queued in.
             if line and units < Places.RECONCILE then return false end
             if line then
                 if line.kept then
-                    Log.warn("places", { what = "collection member kept as it is", collection = line.collection, id = line.id, member = line.member, members = line.n,
+                    named = named + 1
+                    -- Kept every load: named in the detailed log only (the line of counts below says how many, every load).
+                    Log.debug("places", { what = "collection member kept as it is", collection = line.collection, id = line.id, member = line.member, members = line.n,
                         place = line.place, why = "the id of a place here with another name or position; held back from a plain export" })
                 else
                     Log.info("places", { what = "collection members brought up to their place", collection = line.collection, id = line.id, members = line.n,
@@ -274,6 +282,13 @@ function Places.loadJob()
                         wi, units = wi + 1, units - 1
                     else
                         if changed > 0 then Places.membersChanged = true end
+                        if changed > 0 or kept > 0 then
+                            -- One line of counts a load, in a step of its own.
+                            if units < Places.RECONCILE then return false end
+                            Log.info("places", { what = "collection members read", broughtUp = changed, keptAsTheyAre = kept,
+                                named = kept > 0 and named or nil,
+                                why = kept > 0 and "kept: the id of a place here with another name or position; held back from a plain export" or nil })
+                        end
                         return true
                     end
                 else

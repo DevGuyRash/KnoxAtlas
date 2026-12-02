@@ -413,5 +413,37 @@ test("a picked set over the pin limit says how many are not pinned", function()
     Select.clear()
 end)
 
+test("a picked saved place held back from a plain export says so, and why, not that it is gone", function()
+    worldOfStores()
+    local Picked = require "KnoxAtlas/Picked"
+    local Places = require "KnoxAtlas/Places"
+    local Dock = require "KnoxAtlas/ui/Dock"
+    local list = Places.list
+    Places.list = { { id = 1, name = "Garage", x = 50, y = 60 } }
+    Picked.clear()
+    -- By hand: the Garage as it is (there); its name far away and another name and position (held back: the id of the Garage
+    -- with another name or position); an id no place has (gone).
+    Picked.addAll({
+        { key = "a", kind = "saved", id = 1, title = "Garage", x = 50, y = 60 },
+        { key = "b", kind = "saved", id = 1, title = "Garage", x = 900, y = 800 },
+        { key = "c", kind = "saved", id = 1, title = "Foreign Stash", x = 900, y = 800 },
+        { key = "d", kind = "saved", id = 99, title = "Gone", x = 1, y = 1 } })
+    selectAndWait(function() Select.picked() end)
+    local view
+    selectAndWait(function() view = Dock.pickedView(Select.current) end)
+    local byTitle = {}
+    for _, row in ipairs(view.rows) do if row.title then byTitle[#byTitle + 1] = row end end
+    eq(byTitle[1].right ~= nil, true, "the Garage as it is is there")
+    for i = 2, 3 do
+        eq(string.find(byTitle[i].sub, "pickedHeldBack", 1, true) ~= nil, true, byTitle[i].title .. ": " .. byTitle[i].sub)
+        eq(byTitle[i].explain and byTitle[i].explain[1], "UI_KnoxAtlas_pickedHeldBackWhy:Garage")
+        eq(byTitle[i].right, nil)
+    end
+    eq(string.find(byTitle[4].sub, "pickedGone", 1, true) ~= nil, true, byTitle[4].sub)
+    Picked.clear()
+    Select.clear()
+    Places.list = list
+end)
+
 if note ~= "" then io.write("lab_b1_bugs: " .. note .. "\n") end
 T.finish()

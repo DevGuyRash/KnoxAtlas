@@ -754,6 +754,8 @@
   "UI_KnoxAtlas_pickedBack": "Bring back %1 picked",
   "UI_KnoxAtlas_searchOtherMods": "That search was saved with other mods, version or language: it may find other things now.",
   "UI_KnoxAtlas_pickedGone": "no longer there",
+  "UI_KnoxAtlas_pickedHeldBack": "held back",
+  "UI_KnoxAtlas_pickedHeldBackWhy": "%1 is saved here under this id with another name or position, so this may be another place (from another world, or one deleted before). It is kept as it is, and left out of a plain export.",
   "UI_KnoxAtlas_placeNote": "Note...",
   "UI_KnoxAtlas_placeTags": "Tags...",
   "UI_KnoxAtlas_placeTagsAsk": "Tags, separated by commas",

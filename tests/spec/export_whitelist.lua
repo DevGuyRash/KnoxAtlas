@@ -458,8 +458,8 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
         { key = "saved:1", kind = "saved", id = 1, title = "Their shed", x = 50, y = 60 } } } })
     assert(old.importApply(plan))
     local Log = require "KnoxAtlas/Log"
-    local sink, said = Log.sink, {}
-    Log.sink = function(text) said[#said + 1] = text end
+    local sink, said, detailed = Log.sink, {}, Log.detailed
+    Log.sink, Log.detailed = function(text) said[#said + 1] = text end, false
     Places.load()
     Log.sink = sink
     local function member() for _, c in ipairs(Places.collections) do if c.name == "Theirs" then return c.members[1] end end end
@@ -471,11 +471,23 @@ test("a collection imported by 2.6.1 (47b92c8, the base of this branch) with ano
     eq(mine().title, "Workshop") eq(mine().x, 50) eq(mine().formerly, "Local Garage")
     eq(member().id, 1, "2.6.1 kept the foreign id")
     eq(member().title, "Foreign Stash") eq(member().x, 900) eq(member().y, 800)
+    -- One line says what the load did, every load; the members kept are named only in the detailed log (they are kept every load).
+    local summary, detail = nil, 0
+    for _, text in ipairs(said) do
+        if text:find('"what":"collection members read"', 1, true) then summary = assert(Json.decode(text)) end
+        if text:find("kept as it is", 1, true) then detail = detail + 1 end
+    end
+    eq(summary and summary.broughtUp, 2) eq(summary.keptAsTheyAre, 2) eq(detail, 0, "not named at the usual level")
+    Log.detailed, said = true, {}
+    Log.sink = function(text) said[#said + 1] = text end
+    -- Read again from the files as they are (the brought-up members are not written yet: brought up again, from the same files).
+    Places.load()
+    Log.sink, Log.detailed = sink, detailed
     local found = false
     for _, text in ipairs(said) do
         if text:find("kept as it is", 1, true) and text:find('"collection":"Theirs"', 1, true) and text:find("Foreign Stash", 1, true) then found = true end
     end
-    eq(found, true, "the log names the collection and the member kept")
+    eq(found, true, "the detailed log names the collection and the member kept")
     local rows, left = Places.exportRowsCounted(false)
     local carried = {}
     for _, r in ipairs(rows) do if r.t == "collection" then carried[r.name] = #r.members end end
@@ -620,6 +632,26 @@ test("a collection saved while the places file could not be written does not wri
     end)
     Places.load()
     eq(Places.list[1].name, "Garage") eq(Places.collections[1].members[1].title, "Garage")
+    worldName = "Test"
+end)
+
+test("thirty members kept every load are counted in one line, and only the first three named, even in the detailed log", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local g = Places.add("Garage", 50, 60, 0)
+    local members = {}
+    for i = 1, 30 do members[i] = { key = "k" .. i, kind = "saved", id = g.id, title = "Stash " .. i, x = 900 + i, y = 800 } end
+    Places.saveCollection("Theirs", members, nil, 30)
+    local Log = require "KnoxAtlas/Log"
+    local sink, detailed, said = Log.sink, Log.detailed, {}
+    Log.sink, Log.detailed = function(text) said[#said + 1] = text end, true
+    Places.load()
+    Log.sink, Log.detailed = sink, detailed
+    local named, summaries, summary = 0, 0, nil
+    for _, text in ipairs(said) do
+        if text:find("kept as it is", 1, true) then named = named + 1 end
+        if text:find('"what":"collection members read"', 1, true) then summaries, summary = summaries + 1, assert(Json.decode(text)) end
+    end
+    eq(named, 3) eq(summaries, 1) eq(summary.keptAsTheyAre, 30) eq(summary.broughtUp, 0)
     worldName = "Test"
 end)
 
