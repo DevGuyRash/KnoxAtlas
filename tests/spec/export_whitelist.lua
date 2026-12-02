@@ -726,6 +726,30 @@ test("members kept as they are take keys of their own, so picking them keeps the
     worldName = "Test"
 end)
 
+test("a line of members brought up is written after more than three kept, whatever the next collection holds", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    local w = Places.add("Workshop", 50, 60, 0)
+    -- C1: five kept (five names far away), then one at the Workshop's tile under another name (brought up). C2: the Workshop.
+    local c1 = {}
+    for i = 1, 5 do c1[i] = { key = "k" .. i, kind = "saved", id = w.id, title = "Far " .. i, x = 900 + i, y = 800 } end
+    c1[6] = { key = "k6", kind = "saved", id = w.id, title = "Old name", x = 50, y = 60 }
+    Places.saveCollection("C1", c1, nil, 6)
+    Places.saveCollection("C2", { { key = "saved:" .. w.id, kind = "saved", id = w.id, title = "Workshop", x = 50, y = 60 } }, nil, 1)
+    local Log = require "KnoxAtlas/Log"
+    local sink, said = Log.sink, {}
+    Log.sink = function(text) said[#said + 1] = text end
+    Places.load()
+    Log.sink = sink
+    local brought, summary = 0, nil
+    for _, text in ipairs(said) do
+        if text:find('"what":"collection members brought up to their place"', 1, true) then brought = brought + 1 end
+        if text:find('"what":"collection members read"', 1, true) then summary = assert(Json.decode(text)) end
+    end
+    eq(summary.broughtUp, 1) eq(summary.keptAsTheyAre, 5)
+    eq(brought, 1, "the line of the member brought up")
+    worldName = "Test"
+end)
+
 test("a change says which files were not written", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local shed = Places.add("Shed", 10, 10, 0)

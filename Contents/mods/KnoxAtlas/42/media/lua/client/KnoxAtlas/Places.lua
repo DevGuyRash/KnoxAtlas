@@ -289,14 +289,15 @@ function Places.loadJob()
         while units > 0 do
             local line = queue[qi]
             local p = Places.list[pi]
-            -- Kept members are named only up to KEPT_NAMED a load (they are kept, and would be named, every load); the line of
-            -- counts says how many there were.
+            -- The lines of a collection are written before anything else is read, so the next collection never meets them.
+            -- Kept members are named only up to KEPT_NAMED a load (they are kept, and would be named, every load; the line of
+            -- counts says how many there were): one past that is let go for a unit, and nothing else is done for it.
             if line and line.kept and named >= Places.KEPT_NAMED then
-                qi, units, line = qi + 1, units - 1, nil
-            end
-            -- A line is written only at the start of a step, alone: one waiting ends the step it was queued in.
-            if line and units < Places.RECONCILE then return false end
-            if line then
+                qi, units = qi + 1, units - 1
+            elseif line and units < Places.RECONCILE then
+                -- A line is written only at the start of a step, alone: one waiting ends the step it was queued in.
+                return false
+            elseif line then
                 if line.kept then
                     named = named + 1
                     -- Kept every load: named in the detailed log only (the line of counts below says how many, every load).
