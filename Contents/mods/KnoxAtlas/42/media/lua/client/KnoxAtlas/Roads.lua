@@ -11,8 +11,10 @@ local CELL = 64
 local SLACK = 2.5
 local MERGE = 3
 -- The overlap scan's units a step (Roads.builder): a candidate compared, a grid cell entered, a stretch moved in the sort or
--- merged. In standard Lua 5.1 a step of one unit costs at most about 220 instructions; at 40 the busiest step measured 5,704, under the
--- 8,000 a step may cost (tests/spec/map_provenance.lua: 100 and 4,000 stretches of one pair, and 80 streets on top of each other).
+-- merged. Each is a fixed amount of work: in standard Lua 5.1 a step of one unit measured at most 180 instructions, the step's own
+-- cost included, so a step of 40 is held to about 7,200; the busiest measured 5,704 (tests/spec/map_provenance.lua asserts 8,000
+-- at most: 100 and 4,000 stretches of one pair, and 80 streets on top of each other). Not counted: the step that ends the scan
+-- also starts the search for connected parts, 40 nodes a step, measured at most 1,564 together.
 Roads.OVERLAP_UNITS = 40
 
 local function key(cx, cy) return cx * 100000 + cy end
