@@ -198,6 +198,28 @@ test("a row carries the proof older versions compare whole, every scope's count,
     eq(R.Mechanics.entries[1].id, row.id)
 end)
 
+test("a 2.6.x row is checked on the scopes 2.6.x weighs, those whose interval could not be read", function()
+    -- 2.6.x saved its every-scope proof: ?|mp 2, 168/5/0|mp 3 (rules read, never weighed).
+    local function scope(n) return { n = n, brier = 0, base = 0, buildings = {}, windows = {}, nb = 0, nw = 0 } end
+    local h = { n = 2, c = { 24, 48 }, phase = { 0, 0, 0, 0, 0, 0, 0, 0 }, never = 0.5, other = 0.5 }
+    local proof = '[["168/5/0|mp",3],["?|mp",2]]'
+    -- A revisit counted under rules that were read since: 168/5/0|mp is 4. Not one 2.6.x weighed: still paired.
+    R.reset() R.scores["?|mp"], R.scores["168/5/0|mp"] = scope(2), scope(4)
+    R.Mechanics.load({ { id = "?/s0/w0", h = h, proof = proof } })
+    eq(R.Mechanics.entries[1].id, "?/s0/w0")
+    -- A fallback revisit counted since (?|mp 3): set aside.
+    R.reset() R.scores["?|mp"], R.scores["168/5/0|mp"] = scope(3), scope(3)
+    R.Mechanics.load({ { id = "?/s0/w0", h = h, proof = proof } })
+    eq(R.Mechanics.entries[1].id, "unpaired/?/s0/w0")
+    -- A fallback scope the proof does not list, with a revisit (nil/5/0|mp 1): set aside; with none, paired.
+    R.reset() R.scores["?|mp"], R.scores["168/5/0|mp"], R.scores["nil/5/0|mp"] = scope(2), scope(3), scope(1)
+    R.Mechanics.load({ { id = "?/s0/w0", h = h, proof = proof } })
+    eq(R.Mechanics.entries[1].id, "unpaired/?/s0/w0")
+    R.reset() R.scores["?|mp"], R.scores["168/5/0|mp"], R.scores["nil/5/0|mp"] = scope(2), scope(3), scope(0)
+    R.Mechanics.load({ { id = "?/s0/w0", h = h, proof = proof } })
+    eq(R.Mechanics.entries[1].id, "?/s0/w0")
+end)
+
 test("a null the decoder would drop, in a list or in a proof, sets the row aside as damaged", function()
     local Store = require "KnoxAtlas/Store"
     local files = {}

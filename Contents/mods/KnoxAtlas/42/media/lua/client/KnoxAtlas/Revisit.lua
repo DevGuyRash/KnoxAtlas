@@ -132,7 +132,9 @@ end
 -- sidecar. It is written as `weighed`, a field older versions do not read; `proof` stays what
 -- they compare as a whole, every scope's count (allProof), so that the sidecar is written again
 -- whenever any count changes and an older version reading it finds it paired. A row with no
--- `weighed` (an older version's) is checked by its `proof`, which reads the same way.
+-- `weighed` (an older version's) is checked on the fallback scopes of its `proof` only, the ones an
+-- older version weighs (Watch weighs a revisit only when the interval could not be read): a revisit
+-- counted under readable rules after going back to it does not set its support aside.
 local function fallbackScope(id)
     return string.sub(id, 1, 2) == "?|" or string.sub(id, 1, 4) == "nil/"
 end
@@ -159,16 +161,19 @@ end
 
 -- Whether every count a saved proof lists is the count loaded (a scope with no scores counts 0),
 -- and every fallback scope loaded that it does not list has none; and the scopes it lists. A proof
--- that cannot be read pairs nothing.
-local function provenBy(text)
+-- that cannot be read pairs nothing. `fallbackOnly`: only the fallback scopes it lists are compared
+-- (an older version's every-scope proof).
+local function provenBy(text, fallbackOnly)
     local list = proofList(text)
     if not list then return false end
     local listed = {}
     for i = 1, #list do
         local p = list[i]
-        local sc = Revisit.scores[p[1]]
-        if (sc and sc.n or 0) ~= p[2] then return false end
-        listed[p[1]] = true
+        if not fallbackOnly or fallbackScope(p[1]) then
+            local sc = Revisit.scores[p[1]]
+            if (sc and sc.n or 0) ~= p[2] then return false end
+            listed[p[1]] = true
+        end
     end
     for id, sc in pairs(Revisit.scores) do
         if fallbackScope(id) and not listed[id] and sc.n ~= 0 then return false end
@@ -216,7 +221,7 @@ function Mechanics.load(rows)
             end
             local id = row.id
             if row.h.c and string.sub(id, 1, 9) ~= "unpaired/" then
-                local paired, listed = provenBy(row.weighed or row.proof)
+                local paired, listed = provenBy(row.weighed or row.proof, row.weighed == nil)
                 if paired then
                     -- The scopes it learned from stay in the proof the next save writes. (An older version's proof lists
                     -- every scope; of those, the ones it weighed are the fallback scopes, which every proof holds.)
