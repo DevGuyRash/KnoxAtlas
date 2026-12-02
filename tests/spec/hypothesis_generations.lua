@@ -146,4 +146,41 @@ test("expanded support loads without trusting the derived legacy shares", functi
     R.Mechanics.load(rows)
 end)
 
+test("a saved row with a hole in a list is set aside as damaged, and loading goes on", function()
+    local Store = require "KnoxAtlas/Store"
+    local files = {}
+    T.installGame({ files = function() return files end })
+    Store.open(100)
+    R.reset()
+    -- By hand: two periods (24, 48) need 2 and 2 x 4 = 8 entries; a null where the second phase weight is leaves a hole that
+    -- the sum of the others (0 + 0.5 + 0.5 = 1) does not show. The same for a hole among three periods, and in a legacy
+    -- row's eight shares (0.5 + 0.5 without the hole).
+    local cases = {
+        { id = "?/s0/w0", h = { n = 2, c = { 24, 48 }, phase = { 0, 0, 0, 0, 0, 0, 0, 0 }, never = 0.5, other = 0.5 },
+          from = '"phase":[0,0,', to = '"phase":[0,null,' },
+        { id = "?/s0/w0", h = { n = 2, c = { 24, 48, 72 }, phase = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, never = 0.5, other = 0.5 },
+          from = '"c":[24,48,', to = '"c":[24,null,' },
+        { id = "unknown legacy", h = { n = 2, w = { 0.5, 0, 0, 0, 0, 0, 0, 0.5 } }, from = '"w":[0.5,0,', to = '"w":[0.5,null,' },
+    }
+    local path, aside = Store.root .. Store.world .. "/mechanics.txt", Store.root .. Store.world .. "/mechanics.damaged.txt"
+    for _, case in ipairs(cases) do
+        local row = { id = case.id, h = case.h }
+        eq(R.Mechanics.accept(row), row, "whole, it is accepted")
+        Store.save("mechanics", { row })
+        local at = string.find(files[path], case.from, 1, true)
+        assert(at, "the place for the hole: " .. case.from)
+        files[path] = string.sub(files[path], 1, at - 1) .. case.to .. string.sub(files[path], at + #case.from)
+        local rows, damaged = Store.load("mechanics", R.Mechanics.accept)
+        eq(damaged, true, case.to) eq(#rows, 0, case.to)
+        R.Mechanics.load(rows)
+        eq(#R.Mechanics.entries, 0, case.to)
+        assert(files[aside] and string.find(files[aside], case.to, 1, true), "the damaged row is kept aside: " .. case.to)
+        files[aside] = nil
+    end
+    -- revisit.txt's single legacy accumulator, the same: whole it is read, with a hole it is not.
+    local hypo = '{"t":"hypo","n":1,"w":[0.5,0,0,0,0,0,0,0.5]}'
+    assert(R.accept(assert(Json.decode(hypo))), "the whole accumulator")
+    eq(R.accept(assert(Json.decode((string.gsub(hypo, "%[0%.5,0,", "[0.5,null,"))))), nil, "the accumulator with a hole")
+end)
+
 T.finish()

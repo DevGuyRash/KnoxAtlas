@@ -70,22 +70,35 @@ function Revisit.hypothesis()
     return h
 end
 
+-- The sum of entries 1 to n of a list, each a number from 0 to 1, or nil if one is not. Every index is read: a list read from a
+-- file with a hole in it (a null) can say it is n long while ipairs stops at the hole.
+local function shares(list, n)
+    local sum = 0
+    for i = 1, n do
+        local w = list[i]
+        if not Util.num(w, 0, 1) then return nil end
+        sum = sum + w
+    end
+    return sum
+end
+
 function Mechanics.accept(row)
     if (row.proof ~= nil and type(row.proof) ~= "string") or type(row.id) ~= "string" or type(row.h) ~= "table" or not Util.whole(row.h.n, 0, 1e12) then return nil end
     local h = row.h
     if not h.c then
         if row.id ~= "unknown legacy" and string.sub(row.id, 1, 7) ~= "legacy/" then return nil end
         if type(h.w) ~= "table" or #h.w ~= Hypotheses.SIZE then return nil end
-        local sum = 0
-        for _, w in ipairs(h.w) do if not Util.num(w, 0, 1) then return nil end sum = sum + w end
-        return sum > 0 and row or nil
+        local sum = shares(h.w, Hypotheses.SIZE)
+        return sum and sum > 0 and row or nil
     end
     if type(h.c) ~= "table" or #h.c < 2 or #h.c > Hypotheses.MAX_PERIODS or type(h.phase) ~= "table" or #h.phase ~= #h.c * Hypotheses.PHASES
         or not Util.num(h.never, 0, 1) or not Util.num(h.other, 0, 1) then return nil end
-    local sum = h.never + h.other
-    for i, c in ipairs(h.c) do if not Util.num(c, 1e-12, 1e12) or (i > 1 and c <= h.c[i - 1]) then return nil end end
-    for _, w in ipairs(h.phase) do if not Util.num(w, 0, 1) then return nil end sum = sum + w end
-    if math.abs(sum - 1) > 0.0001 then return nil end
+    for i = 1, #h.c do
+        local c = h.c[i]
+        if not Util.num(c, 1e-12, 1e12) or (i > 1 and c <= h.c[i - 1]) then return nil end
+    end
+    local sum = shares(h.phase, #h.c * Hypotheses.PHASES)
+    if not sum or math.abs(sum + h.never + h.other - 1) > 0.0001 then return nil end
     return row
 end
 
@@ -672,8 +685,10 @@ function Revisit.accept(row)
     if row.t == "rules" and require("KnoxAtlas/Util").whole(row.epoch, 0, 1e6) and (row.serial == nil or require("KnoxAtlas/Util").whole(row.serial, 0, 1e6)) and (row.interval == nil or num(row.interval)) and (row.maxItems == nil or num(row.maxItems))
         and (row.seenHours == nil or num(row.seenHours)) and (row.construction == nil or type(row.construction) == "boolean") and (row.safehouse == nil or type(row.safehouse) == "boolean") then return row end
     if row.t == "hypo" and type(row.w) == "table" and #row.w == Hypotheses.SIZE and num(row.n) then
+        -- Every share read, so a hole in the list (a null in the file) is not taken for a whole one.
         local sum = 0
-        for _, w in ipairs(row.w) do
+        for i = 1, Hypotheses.SIZE do
+            local w = row.w[i]
             if not num(w) then return nil end
             sum = sum + w
         end
