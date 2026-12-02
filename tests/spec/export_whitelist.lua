@@ -327,6 +327,25 @@ test("a plain export keeps only kinds of member it knows to be names and positio
     worldName = "Test"
 end)
 
+test("remembered members are counted by kind and id, not by the key a file gave them; each without an id counts", function()
+    files = {} worldName = "One" Store.open(1) Places.load()
+    -- By hand: crate k1 and car k1 share the key "same" but are two things; crate k1 again under another key is the same crate;
+    -- two crates with no id cannot be told apart from anything, so they are two more. 1 + 1 + 0 + 2 = 4.
+    Places.saveCollection("Imported", {
+        { key = "same", kind = "container", id = "k1", title = "Crate", x = 1, y = 1 },
+        { key = "same", kind = "vehicle", id = "k1", title = "Car", x = 2, y = 2 },
+        { key = "nameless-a", kind = "container", title = "Box", x = 3, y = 3 },
+        { key = "nameless-a", kind = "container", title = "Box", x = 3, y = 3 } }, nil, 4)
+    Places.saveCollection("Again", { { key = "other", kind = "container", id = "k1", title = "Crate", x = 1, y = 1 } }, nil, 1)
+    eq(Places.observedMembers(), 4)
+    local _, left = Places.exportRowsCounted(false)
+    eq(left.rememberedMembers, 4)
+    local carried = 0
+    for _, r in ipairs(Places.exportRows(true)) do if r.t == "collection" then carried = carried + #r.members end end
+    eq(carried, 5, "the full export carries every member of both")
+    worldName = "Test"
+end)
+
 test("plain collections omit remembered container and vehicle members while full exports keep them", function()
     files = {} worldName = "One" Store.open(1) Places.load()
     local Picked = require "KnoxAtlas/Picked"

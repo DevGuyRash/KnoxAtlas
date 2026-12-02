@@ -344,13 +344,21 @@ local PLAIN_KINDS = { item = true, place = true, street = true, saved = true, ro
 -- How many remembered containers and vehicles only a full export carries, for the export's question, each counted once
 -- however many collections hold it (the Opus review: the phrase names containers and vehicles, so only they are counted;
 -- members of kinds a plain export does not know are left out of a plain export too, and counted in its log).
+-- One remembered container or vehicle is its kind and id, never the `key` a member carries (an imported file can give a crate
+-- and a car the same one); a member with no id cannot be told from another, so each is one.
+local function observedKey(m)
+    if m.id == nil then return nil end
+    return m.kind .. "|" .. type(m.id) .. "|" .. tostring(m.id)
+end
+
 function Places.observedMembers()
     local seen, n = {}, 0
     for _, c in ipairs(Places.collections) do
         for _, m in ipairs(c.members or {}) do
             if type(m) == "table" and (m.kind == "container" or m.kind == "vehicle") then
-                local key = tostring(m.key or (m.kind .. ":" .. tostring(m.id)))
-                if not seen[key] then seen[key], n = true, n + 1 end
+                local key = observedKey(m)
+                if not key then n = n + 1
+                elseif not seen[key] then seen[key], n = true, n + 1 end
             end
         end
     end
@@ -410,8 +418,11 @@ function Places.exportRowsCounted(full)
                 elseif m.kind == "saved" then
                     left.savedMembers = left.savedMembers + 1
                 elseif m.kind == "container" or m.kind == "vehicle" then
-                    local key = tostring(m.key or (m.kind .. ":" .. tostring(m.id)))
-                    if not remembered[key] then remembered[key], left.rememberedMembers = true, left.rememberedMembers + 1 end
+                    local key = observedKey(m)
+                    if not key or not remembered[key] then
+                        if key then remembered[key] = true end
+                        left.rememberedMembers = left.rememberedMembers + 1
+                    end
                 else
                     left.unknownKinds = left.unknownKinds + 1
                 end
