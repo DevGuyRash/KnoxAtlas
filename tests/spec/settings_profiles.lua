@@ -733,18 +733,51 @@ test("the export holds the profiles and nothing else", function()
     for _, r in ipairs(rows) do for k in pairs(r) do assert(({ kind = 1, format = 1, t = 1, name = 1, values = 1, at = 1 })[k], "only profile fields: " .. k) end end
 end)
 
-test("exporting asks first, and the dates go only when chosen", function()
-    fresh()
-    local p = assert(Options.saveProfile("Dated"))
+-- The profile rows of an export file as written (Store's lines of JSON, ended by #end).
+local function profileRows(text)
+    local rows = {}
+    for line in string.gmatch(assert(text, "the file was written") .. "\n", "(.-)\n") do
+        if line ~= "" and line ~= "#end" then
+            local row = assert(Json.decode(line), line)
+            if row.t == "profile" then rows[#rows + 1] = row end
+        end
+    end
+    return rows
+end
+
+-- Asks for an export of the profiles with the question answered later: returns the question's text and its two choices.
+local function askExport()
     local Ask = require "KnoxAtlas/ui/Ask"
     local asked, choices, was = nil, nil, Ask.choose
     Ask.choose = function(_, text, l1, f1, l2, f2) asked, choices = text, { { l1, f1 }, { l2, f2 } } end
-    eq(Game.exportProfiles(), true)
+    local ok = Game.exportProfiles()
     Ask.choose = was
+    eq(ok, true, "asked")
+    return asked, choices
+end
+
+test("exporting asks first, writes nothing until answered, and the dates go only when chosen", function()
+    fresh()
+    local stamp = getTimestamp
+    getTimestamp = function() return 1690000000 end
+    assert(Options.saveProfile("Dated"))
+    getTimestamp = function() return 1700000100 end
+    HaloTextHelper = { addGoodText = none, addBadText = none }
+    getSpecificPlayer = function() return nil end
+    local before = {}
+    for path, text in pairs(files) do before[path] = text end
+    local asked, choices = askExport()
+    for path, text in pairs(files) do eq(before[path], text, "written by asking alone: " .. path) end
     eq(asked, "Export 1 settings profile to a new file? It holds the profile's name and settings, nothing seen or saved in any world. The date it was saved can go too.")
     eq(choices[1][1], "Names and settings") eq(choices[2][1], "With the dates")
-    eq(Options.exportRows(false)[2].at, nil, "no date unless chosen")
-    eq(Options.exportRows(true)[2].at, p.at)
+    -- The first answer takes the time's name, the second (the same second) the next free one.
+    eq(choices[1][2](), true)
+    local plain = profileRows(files["KnoxAtlas/profiles-1700000100.txt"])
+    eq(#plain, 1) eq(plain[1].name, "Dated") eq(plain[1].at, nil, "no date unless chosen")
+    eq(choices[2][2](), true)
+    local dated = profileRows(files["KnoxAtlas/profiles-1700000100-2.txt"])
+    eq(#dated, 1) eq(dated[1].name, "Dated") eq(dated[1].at, 1690000000, "the date it was saved")
+    getTimestamp = stamp
 end)
 
 test("an imported profile exports only scalar settings and approved row fields, while local saves keep unknown fields", function()
