@@ -421,8 +421,8 @@ function Route.calculate(reason, scope)
                 Route.legSerial = (Route.legSerial or 0) + 1
                 if Route.onCleared then Route.onCleared() end
             end
-            -- Another plan or reason refused is another route on screen (its stops, its row): what shows it is made again
-            -- (GPT's review: a second unreadable route kept the first one's stops on the panel).
+            -- Another plan or reason refused is another route on screen (its stops, its row): what shows it is made again,
+            -- or a second unreadable route would keep the first one's stops on the panel.
             if had > 0 or busy or not again then Route.version = Route.version + 1 end
             if not again or had > 0 then
                 Log.step("route not calculated", { reason = reason, why = bad, legsLetGo = had })
