@@ -12,8 +12,10 @@ local namesFile = os.getenv("KA_TEST_NAMES")
 -- test of a long spec by hand. tools/check.py never sets it, and a test that relies on one before it may fail alone.
 local only = os.getenv("KA_TEST_ONLY")
 
+local matched = 0
 function T.test(name, fn)
     if only and not name:find(only, 1, true) then return end
+    matched = matched + 1
     if namesFile then
         local out = io.open(namesFile, "a")
         if out then out:write(name, "\n") out:close() end
@@ -48,7 +50,7 @@ function T.skip(why) error({ skip = why }, 0) end
 function T.finish()
     io.write(string.format("%d passed, %d failed\n", T.passed, T.failed))
     -- KA_TEST_ONLY naming no test is a mistake, not a pass.
-    if only and T.passed == 0 and T.failed == 0 then
+    if only and matched == 0 then
         io.write("FAIL no test's name holds KA_TEST_ONLY (" .. only .. ")\n")
         os.exit(1)
     end
