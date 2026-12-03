@@ -119,7 +119,7 @@ end
 -- one end to the other, drawn so it is not taken for the dashes of country not discovered. Such a frame is not kept to be
 -- drawn again (`map.kaRouteKey`).
 local BOX_STEP = 320      -- points of a leg looked at a step for its box
-local RUNS_STEP = 40      -- places along a leg asked whether they are discovered (Game.known: a call to the game each)
+local RUNS_STEP = 32      -- places along a leg asked whether they are discovered (Game.known: the setting looked up and a call to the game each; 40 was 8,848 instructions with the real setting's lookup: the GPT review)
 local SIMPLIFY_STEP = 64  -- points begun and distances from a point to a piece measured a step, simplifying a stretch for a zoom
 local STRETCH_STEP = 5    -- pieces of up to STRETCH + 1 points made a step
 local MATCH_STEP = 100    -- stretches of a leg compared a step with those it had (200 took 12,600 instructions)
@@ -174,7 +174,7 @@ MapLayer.boxJob = boxJob
 -- undiscovered, never as the road (a pocket of undiscovered country narrower than the places looked at, between two
 -- discovered ones, is not seen: docs/developing.md). `out.runs` is the list, `out.hidden` whether any of it is
 -- undiscovered. Each stretch has the box around its points, and the list those of its groups (boxIn). A stretch begun
--- counts as RUN_UNITS places against the step's RUNS_STEP (a table and its box: by turns at every place, 40 places a step
+-- counts as RUN_UNITS places against the step's RUNS_STEP (a table and its box: by turns at every place, 32 places a step
 -- took 11,000 instructions counted as one each).
 local RUN_UNITS = 4
 local function runsJob(pts)
@@ -819,7 +819,7 @@ end
 -- together, traced along its road (polyline).
 local STYLES = { pending = { 0.2, 2, 0.6 }, rough = { 0.6, 2, 0.6 } }
 local PLAIN = { 0.55, 3, 0.9 }
-local function dashed(map, ax, ay, bx, by, c, period, style)
+local function dashed(map, ax, ay, bx, by, c, period, style, exact)
     local st = STYLES[style] or PLAIN
     local part, width, alpha = st[1], st[2], st[3]
     local w, h = map.width, map.height
@@ -839,21 +839,37 @@ local function dashed(map, ax, ay, bx, by, c, period, style)
     -- One step along the line per dash, and a dash `part` of a step long, never past the
     -- end; a dash wholly on screen goes straight to the game, only those across an edge
     -- are cut first. Something still worked out ("pending") is spaced so its last dot ends where it ends (what it stands
-    -- for ends there: a leg, the last gap of an old stretch), and where no dot would fall on the part of it on the panel
-    -- (a line across a corner, dots far apart in a crowded view: the GPT review) a square is drawn at that part's middle.
+    -- for ends there: a leg, the last gap of an old stretch); one too short for two dots has one at each end (both on what
+    -- it stands for, where a dot across it could be far from it), or under 16 pixels one dash its length. Where the line is what it stands for (`exact`, straight)
+    -- and no dot would fall on its part on the panel (a corner, dots far apart in a crowded view: the GPT review) a square
+    -- is drawn at that part's middle; a line between the ends of something bent is not, for there it may not be.
     local steps = n
+    if style == "pending" and n == 1 then
+        -- Under 16 pixels one dash the length of it (a dash across so short a line is near what it stands for); longer,
+        -- a dot at each end.
+        if d < 16 then line(map, ax, ay, bx, by, width, c, alpha) return end
+        local qx, qy = (bx - ax) * part, (by - ay) * part
+        line(map, ax, ay, ax + qx, ay + qy, width, c, alpha)
+        line(map, bx - qx, by - qy, bx, by, width, c, alpha)
+        return
+    end
     if style == "pending" then
         steps = n - 1 + part
         -- Its first dot begins where it begins and its last ends where it ends: with either end on the panel a dot is.
         local t0, t1
-        if not ((ax >= 0 and ax <= w and ay >= 0 and ay <= h) or (bx >= 0 and bx <= w and by >= 0 and by <= h)) then
+        if exact and not ((ax >= 0 and ax <= w and ay >= 0 and ay <= h) or (bx >= 0 and bx <= w and by >= 0 and by <= h)) then
             t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
         end
         if t0 then
-            -- Dot i covers [i, i + part] steps along; one meets the part on the panel if an i in 0..n-1 lies in this range.
+            -- Dot i covers [i, i + part] steps along; one shows on the panel if it overlaps the part there by 2 pixels or
+            -- more (a sliver of a dot is not seen: the Sonnet review).
             local u0, u1 = t0 * steps, t1 * steps
-            local lo, hi = math.max(0, math.ceil(u0 - part)), math.min(n - 1, math.floor(u1))
-            if lo > hi then
+            local need = 2 * steps / d
+            local seen = false
+            for i = math.max(0, math.ceil(u0 - part)), math.min(n - 1, math.floor(u1)) do
+                if math.min(i + part, u1) - math.max(i, u0) >= need then seen = true break end
+            end
+            if not seen then
                 local tm = (t0 + t1) / 2
                 local mx, my = ax + (bx - ax) * tm, ay + (by - ay) * tm
                 drawRectKept(map, math.max(0, math.min(w - 2, mx - 1)), math.max(0, math.min(h - 2, my - 1)), 2, 2, alpha, c[1], c[2], c[3])
@@ -1172,7 +1188,7 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- but a dotted one (something still worked out) is a dot of 2 pixels at its middle, so it is not lost zoomed out.
     -- Whether anything was added.
     local ops, total = {}, 0
-    local function dash(x1, y1, x2, y2, c, stand)
+    local function dash(x1, y1, x2, y2, c, stand, exact)
         local ax, ay = to(x1, y1)
         local bx, by = to(x2, y2)
         local d = Util.dist(ax, ay, bx, by)
@@ -1187,8 +1203,8 @@ local function drawRouteNow(map, to, scale, mini, view)
         local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
         if not t0 then return false end
         total = total + d * (t1 - t0)
-        ops[#ops + 1] = { ax, ay, bx, by, c, stand }
-        return true, false, d
+        ops[#ops + 1] = { ax, ay, bx, by, c, stand, exact }
+        return true, false, d * (t1 - t0)
     end
     -- Something still worked out, dotted from one place to another (every stand-in past a budget and every mark goes
     -- through here); where that line is off the panel though what it stands for can be on it (its box: a leg or stretch
@@ -1197,15 +1213,19 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- colour (`edged`), so
     -- whatever of the route may be on the panel and is still worked out is shown so.
     local edged = {}
-    local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2)
+    -- `exact`: the line is what it stands for (a straight leg, stretch or piece of two points), so a dot must fall on its
+    -- part on the panel; otherwise it is a line between where something begins and ends, and only its ends are on it.
+    local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2, exact)
         -- A line under 2 pixels is a square; where what it stands for is larger on the panel (a leg or group whose ends
         -- meet, a loop), its box's sides are dotted too (the Sonnet review: a loop was one square for frames).
         -- Where what it stands for is much larger on the panel than the line (a loop, a hairpin, a U whose ends are near),
         -- its box's sides are dotted too (the Sonnet reviews).
-        local drawn, square, d = dash(ax, ay, bx, by, c, "pending")
+        local drawn, square, d = dash(ax, ay, bx, by, c, "pending", exact)
         if drawn then
             if not x1 then return end
-            local limit = square and 4 or 4 * d + 4
+            -- Against the line's length on the panel (a long line clipping a corner stands for more than it shows: the
+            -- Sonnet review), and continuous in it (no jump between a square and a line of 2 pixels).
+            local limit = math.max(4, 4 * (square and 0 or d) - 4)
             -- The box's diagonal in tiles times the scale is at most 1.2 times its size on the panel (exact top-down,
             -- 0.79 to 1.12 in the isometric view): only a box that could be larger than the limit is projected.
             if Util.dist(x1, y1, x2, y2) * scale * 1.2 <= limit or boxAcross(to, x1, y1, x2, y2) <= limit then return end
@@ -1247,7 +1267,7 @@ local function drawRouteNow(map, to, scale, mini, view)
             local pp = pc.pts
             if boxAcross(to, pc.x1, pc.y1, pc.x2, pc.y2) >= DENSE then
                 if from then flush(k - 1) end
-                waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2)
+                waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2, #pp == 4)
             else
                 if from then
                     local q = pieces[k - 1].pts
@@ -1384,7 +1404,7 @@ local function drawRouteNow(map, to, scale, mini, view)
                 if run.was then run.was = nil end
                 piecesOf(list, near, c, false)
             elseif run.was then standIn(run, c)
-            else waiting(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, run.x1, run.y1, run.x2, run.y2) end
+            else waiting(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, run.x1, run.y1, run.x2, run.y2, #rp == 4) end
         else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
     end
     for i = #legs, 1, -1 do
@@ -1470,8 +1490,8 @@ local function drawRouteNow(map, to, scale, mini, view)
                 -- sides where that line is off the panel and the box is not).
                 pending = true
                 local b = leg.kaBoxPts == pts and leg.kaBox
-                if b then waiting(pts[1], pts[2], pts[n - 1], pts[n], c, b[1], b[2], b[3], b[4])
-                else waiting(pts[1], pts[2], pts[n - 1], pts[n], c) end
+                if b then waiting(pts[1], pts[2], pts[n - 1], pts[n], c, b[1], b[2], b[3], b[4], n == 4)
+                else waiting(pts[1], pts[2], pts[n - 1], pts[n], c, nil, nil, nil, nil, n == 4) end
             end
             if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, pts[1], pts[2], c) end
             if leg.endGap > 3 then dash(pts[n - 1], pts[n], leg.stop.x, leg.stop.y, c) end
@@ -1483,7 +1503,7 @@ local function drawRouteNow(map, to, scale, mini, view)
         elseif op.square then
             local c = op[3]
             drawRectKept(map, op[1], op[2], 2, 2, STYLES.pending[3], c[1], c[2], c[3])
-        else dashed(map, op[1], op[2], op[3], op[4], op[5], period, op[6]) end
+        else dashed(map, op[1], op[2], op[3], op[4], op[5], period, op[6], op[7]) end
     end
     if REC and not pending then map.kaRouteKey, map.kaRouteCalls, map.kaRouteN = key, REC, RECN
     else map.kaRouteKey = nil end

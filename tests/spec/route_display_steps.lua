@@ -924,7 +924,7 @@ test("each job's busiest step is bounded whatever the length of the leg: 10,000 
     Game.known = knownIn(90)
     setAll(false)
     local most, steps = {}, {}
-    for _, n in ipairs({ 10000, 20000 }) do
+    for _, n in ipairs({ 1000, 10000, 20000 }) do
         seed = 99
         local pts = road(n, 0, 0)
         local m, s = {}, {}
@@ -937,6 +937,7 @@ test("each job's busiest step is bounded whatever the length of the leg: 10,000 
         most[n], steps[n] = m, s
     end
     for _, kind in ipairs({ "box", "runs", "lod0", "lod1", "lod3", "lod6" }) do
+        eq(most[1000][kind] <= LIMIT, true, kind .. " at 1,000 points: " .. most[1000][kind] .. " instructions")
         local a, b = most[10000][kind], most[20000][kind]
         note(string.format("%s: busiest step %d instructions at 10,000 points (%d steps), %d at 20,000 (%d steps)", kind, a, steps[10000][kind], b, steps[20000][kind]))
         eq(b <= a * 1.35, true, kind .. ": the busiest step grew " .. b .. " / " .. a)
@@ -2392,10 +2393,17 @@ test("a step is bounded when every place begins a stretch, and when an unchanged
     getTimestampMs = saved
     -- A sharp zigzag, 1,000 points at (10 i, 10 (i mod 2)), simplified for level 1 (tolerance 1): every point is kept at
     -- its first check (the GPT review: 9,261 instructions in a step, the points not counted).
+    -- Discovery as the game asks it: the setting looked up (Options.get, the real one) and then the map's record, here
+    -- nothing discovered (the GPT review: 8,848 instructions in a step of 40 such places).
+    Game.known = function(x, y) if realGet("unexplored") then return true end return false end
+    local diag = {}
+    for i = 1, 1000 do diag[i * 2 - 1], diag[i * 2] = 8000 + i, 8000 + i end
+    local realMost = busiest((MapLayer.runsJob(diag)))
     local zig = {}
     for i = 1, 1000 do zig[i * 2 - 1], zig[i * 2] = 10 * i, 10 * (i % 2) end
     local zigMost = busiest((MapLayer.lodJob(zig, 1)))
-    note(string.format("the busiest step: %d instructions working out 1,000 stretches of 1,000 points; %d in an unchanged refresh of 3,651; %d simplifying a sharp zigzag", most, refresh, zigMost))
+    note(string.format("the busiest step: %d instructions working out 1,000 stretches of 1,000 points; %d in an unchanged refresh of 3,651; %d simplifying a sharp zigzag; %d asking discovery with the setting's lookup", most, refresh, zigMost, realMost))
+    eq(realMost <= LIMIT, true, "discovery asked with the setting's lookup: " .. realMost)
     eq(most <= LIMIT, true, "a stretch at every place: " .. most)
     eq(refresh <= LIMIT, true, "an unchanged refresh: " .. refresh)
     eq(zigMost <= LIMIT, true, "a sharp zigzag: " .. zigMost)
@@ -3318,6 +3326,99 @@ test("a waiting leg's dotted line ends with a dot where the leg ends, alone and 
         eq(r.waited > 0, true, name .. ": frames drawing the leg dotted")
         eq(r.ended, r.waited, name .. ": of those, frames with a dot ending where the leg ends")
     end
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("in a crowded view, a bent leg off the panel leaves no mark where only its end-to-end line clips the panel, and a short U's marks stay by it", function()
+    -- The GPT review of e36516d: (a) a leg (-120, 133), (-120, -67), (80, -67), wholly off the panel, its line from end to
+    -- end clipping the corner, got a square at (6.5, 6.5), 73.5 pixels from it; (b) a U (100, 520), (100, 370), (180, 370),
+    -- (180, 520) got one dash across its 80-pixel opening, 40 pixels from it. 75 straight legs crowd the view (dots about
+    -- 100 pixels apart). Marks of (a) in the panel's corner (x, y under 40): none. Marks of (b) (alpha 0.6, around it):
+    -- each within 16 pixels of the U, as before this branch (a dot at each end of a line too short for two).
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    local function to(px, py) return px, py end
+    local function crowd(legs) for k = 1, 75 do legs[#legs + 1] = { pts = { 0, 8 * k, 800, 8 * k }, stop = { x = 800, y = 8 * k }, startGap = 0, endGap = 0, direct = true } end return legs end
+    local function distToU(x, y)
+        local u = { 100, 520, 100, 370, 180, 370, 180, 520 }
+        local best = math.huge
+        for i = 1, 5, 2 do best = math.min(best, Util.project(x, y, u[i], u[i + 1], u[i + 2], u[i + 3])) end
+        return best
+    end
+    local cornerMarks, uFar, uMarks, waitedA, waitedB = 0, 0, 0, 0, 0
+    for _, case in ipairs({ "a", "b" }) do
+        MapLayer.dropWork("a new test")
+        local first = case == "a" and leg({ -120, 133, -120, -67, 80, -67 }) or leg({ 100, 520, 100, 370, 180, 370, 180, 520 })
+        Route.legs = crowd({ first })
+        getTimestampMs = function() return 5000 end
+        onePerServe(function()
+            local frames = 0
+            repeat
+                local map = panel(800, 600)
+                frame(map, to, 1)
+                frames = frames + 1
+                if MapLayer.preparing then
+                    if case == "a" then waitedA = waitedA + 1 else waitedB = waitedB + 1 end
+                    for _, c in ipairs(map.calls) do
+                        local pend = c[1] == 2 or (c[6] == 2 and c[10] == 0.6)
+                        if pend then
+                            local mx, my
+                            if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                            if case == "a" and mx < 40 and my < 40 then cornerMarks = cornerMarks + 1 end
+                            if case == "b" and mx > 60 and mx < 220 and my > 330 and my < 560 then
+                                uMarks = uMarks + 1
+                                if distToU(mx, my) > 16 then uFar = uFar + 1 end
+                            end
+                        end
+                    end
+                end
+            until not MapLayer.preparing or frames > 200
+        end)
+    end
+    getTimestampMs = saved
+    note(string.format("crowded view: a bent leg off the panel, %d marks in the corner (%d frames); a short U, %d marks, %d more than 16 pixels from it (%d frames)", cornerMarks, waitedA, uMarks, uFar, waitedB))
+    eq(waitedA > 0, true, "(a) frames waiting") eq(waitedB > 0, true, "(b) frames waiting")
+    eq(cornerMarks, 0, "(a) marks in the corner")
+    eq(uMarks > 0, true, "(b) marks of the U")
+    eq(uFar, 0, "(b) marks more than 16 pixels from the U")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a waiting bent leg whose end-to-end line only clips the panel's corner has its box's sides dotted", function()
+    -- The Sonnet review of e36516d: a leg (-500, 508), (400, 300), (508, -500), its line from end to end crossing the
+    -- panel's corner for about 11 pixels of 1,430, while the leg itself passes (400, 300): one corner mark and nothing more,
+    -- the box judged against the whole line. Judged against what shows, its box's sides are dotted too (more than 4 calls).
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local function to(px, py) return px, py end
+    Route.legs = { leg({ -500, 508, 400, 300, 508, -500 }) }
+    getTimestampMs = function() return 5000 end
+    local waited, few = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, to, 1)
+            frames = frames + 1
+            if MapLayer.preparing then
+                local dotted = 0
+                for _, c in ipairs(map.calls) do if c[1] == 2 or (c[6] == 2 and c[10] == 0.6) then dotted = dotted + 1 end end
+                if dotted > 0 then
+                    waited = waited + 1
+                    if dotted <= 4 then few = few + 1 end
+                end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
+    getTimestampMs = saved
+    note(string.format("a bent leg clipping the corner: %d frames drawing it dotted, %d with 4 marks or fewer", waited, few))
+    eq(waited > 0, true, "frames drawing it dotted")
+    eq(few, 0, "frames with its box's sides left out")
     Game.known, Game.position = savedKnown, savedPos
 end)
 
