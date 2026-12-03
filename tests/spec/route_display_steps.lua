@@ -667,15 +667,29 @@ test("while a long leg is worked out a frame draws it as a straight dotted line 
     eq(MapLayer.preparing, true, "not ready after a frame")
     eq(map.kaRouteKey, nil, "a frame not ready is not kept")
     -- What was drawn: dots (width 2, fainter than the dashes of country not discovered: 0.6 against 0.9) along the straight
-    -- line from the first point to the last.
+    -- line from the first point to the last, and at most one square of 2 pixels, as faint, on the leg itself (one of up to
+    -- 64 of its points looked at, the first on the panel).
     local ax, ay = to(pts[1], pts[2])
     local bx, by = to(pts[#pts - 1], pts[#pts])
     eq(#map.calls > 0, true, "something drawn")
+    local squares = 0
     for _, c in ipairs(map.calls) do
-        eq(c[1], 1) eq(c[6], 2, "a dot") eq(c[10], 0.6, "faint")
-        local d = Util.project(c[2], c[3], ax, ay, bx, by)
-        eq(d < 1e-6, true, "on the line from end to end: " .. d)
+        if c[1] == 2 then
+            squares = squares + 1
+            eq(c[4], 2, "a square of 2") eq(c[9], 0.6, "faint")
+            local near = math.huge
+            for k = 1, #pts - 1, 2 do
+                local px, py = to(pts[k], pts[k + 1])
+                near = math.min(near, Util.dist(px, py, c[2] + 1, c[3] + 1))
+            end
+            eq(near < 1.5, true, "the square on a point of the leg: " .. near)
+        else
+            eq(c[1], 1) eq(c[6], 2, "a dot") eq(c[10], 0.6, "faint")
+            local d = Util.project(c[2], c[3], ax, ay, bx, by)
+            eq(d < 1e-6, true, "on the line from end to end: " .. d)
+        end
     end
+    eq(squares <= 1, true, "at most one square")
     getTimestampMs = saved
     Game.known, Game.position = savedKnown, savedPos
 end)
@@ -2033,7 +2047,7 @@ test("a coarser zoom standing in is drawn as the road only while it strays from 
     Game.known, Game.position = savedKnown, savedPos
 end)
 
-test("a leg bending away and back across the panel, its line end to end off it, shows it is being worked out where its box crosses the panel", function()
+test("a leg bending away and back across the panel, its line end to end off it, shows it is being worked out where it crosses the panel", function()
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
     Game.known = knownIn(100)
@@ -2056,16 +2070,28 @@ test("a leg bending away and back across the panel, its line end to end off it, 
             frame(map, to, 1)
             frames = frames + 1
             if boxed and not l.runs then
+                -- A dot or square (faint) on the panel, within 2 pixels of the leg (it crosses the panel's middle).
                 shown = 0
                 for _, c in ipairs(map.calls) do
-                    if c[1] == 1 and c[6] == 2 and c[10] == 0.6 and c[2] >= 0 and c[2] <= 800 and c[3] >= 0 and c[3] <= 600 then shown = shown + 1 end
+                    local mx, my
+                    if c[1] == 2 and c[9] == 0.6 then mx, my = c[2] + 1, c[3] + 1
+                    elseif c[1] == 1 and c[6] == 2 and c[10] == 0.6 then mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                    if mx and mx >= 0 and mx <= 800 and my >= 0 and my <= 600 then
+                        local near = math.huge
+                        for k = 1, #pts - 3, 2 do
+                            local px, py = to(pts[k], pts[k + 1])
+                            local qx, qy = to(pts[k + 2], pts[k + 3])
+                            near = math.min(near, Util.project(mx, my, px, py, qx, qy))
+                        end
+                        if near <= 2 then shown = shown + 1 end
+                    end
                 end
             end
         until shown or frames > 1000
     end)
     getTimestampMs = saved
-    note("a leg bending away and back, its box known and its stretches not: " .. tostring(shown) .. " dots on the panel")
-    eq(shown ~= nil and shown > 0, true, "dotted where its box crosses the panel")
+    note("a leg bending away and back, its box known and its stretches not: " .. tostring(shown) .. " marks on the panel on it")
+    eq(shown ~= nil and shown > 0, true, "marked on the panel where it is")
     Game.known, Game.position = savedKnown, savedPos
 end)
 
@@ -2486,7 +2512,10 @@ test("whatever of a leg may be on the panel while worked out leaves a mark there
     local function routeColour(map)
         local n, c = 0, Theme.route
         for _, k in ipairs(map.calls) do
-            if k[1] == 1 and k[7] == c[1] and k[8] == c[2] and k[9] == c[3] and k[2] >= 0 and k[2] <= map.width and k[3] >= 0 and k[3] <= map.height then n = n + 1 end
+            -- A line (colour at 7 to 9) or a square (colour at 6 to 8) in the route's colour on the panel.
+            local r, g, b = k[7], k[8], k[9]
+            if k[1] == 2 then r, g, b = k[6], k[7], k[8] end
+            if (k[1] == 1 or k[1] == 2) and r == c[1] and g == c[2] and b == c[3] and k[2] >= 0 and k[2] <= map.width and k[3] >= 0 and k[3] <= map.height then n = n + 1 end
         end
         return n
     end
@@ -3512,6 +3541,59 @@ test("a waiting straight leg is marked along itself only: never its box's sides 
     eq(r.a.waited > 0, true, "(a) frames waiting") eq(r.a.marks > 0, true, "(a) marks") eq(r.a.far, 0, "(a) marks off the leg")
     eq(r.b.waited > 0, true, "(b) frames waiting") eq(r.b.corner > 0, true, "(b) a mark in the corner")
     eq(r.c.marks, 0, "(c) marks for a leg wholly off the panel")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("waiting legs: many short bent legs stay few calls, a leg bent by half a tile zoomed in is marked, a long straight leg off the panel is not", function()
+    -- The GPT review of f8d2f52: (a) 20 legs of 64 points (i, 50 j + 4 (i mod 2)) at scale 0.125 made 1,260 squares in a
+    -- waiting frame (a mark a segment): with ALONG_POINTS (512) the first 8 are dotted along themselves, each about 8
+    -- pixels long (a dot or two), the rest the line between their ends with their box (at most 5 calls): under 300 calls.
+    -- (b) (0, 0), (800, 0.5), (1,600, 0) at 6 pixels a tile, its line from end to end a pixel above the panel while it
+    -- crosses near the top: half a tile is 3 pixels, so it is not straight; marks on the panel within 4 pixels of it.
+    -- The Sonnet review: (c) a straight leg of 200 points from (-1,000, 700) to (700, -1,000), off the panel, its box around
+    -- the panel, had the panel's edges dotted: no mark.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    local function firstWaiting(legs, to, scale)
+        MapLayer.dropWork("a new test")
+        Route.legs = legs
+        getTimestampMs = function() return 5000 end
+        local calls
+        onePerServe(function()
+            local frames = 0
+            repeat
+                local map = panel(800, 600)
+                frame(map, to, scale)
+                frames = frames + 1
+                if MapLayer.preparing and not calls then calls = map.calls end
+            until calls or frames > 200
+        end)
+        getTimestampMs = saved
+        return calls or {}
+    end
+    local legsA = {}
+    for j = 1, 20 do
+        local p = {}
+        for i = 1, 64 do p[#p + 1], p[#p + 2] = i, 50 * j + 4 * (i % 2) end
+        legsA[j] = leg(p)
+    end
+    local callsA = firstWaiting(legsA, function(px, py) return 100 + px * 0.125, 100 + py * 0.125 end, 0.125)
+    local callsB = firstWaiting({ leg({ 0, 0, 800, 0.5, 1600, 0 }) }, function(px, py) return 400 + 6 * (px - 800), 6 * py - 1 end, 6)
+    local onB = 0
+    for _, c in ipairs(callsB) do
+        local mx, my
+        if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+        if mx >= 0 and mx <= 800 and my >= 0 and my <= 4 then onB = onB + 1 end
+    end
+    local straight = {}
+    for i = 0, 199 do straight[#straight + 1], straight[#straight + 2] = -1000 + i * 1700 / 199, 700 - i * 1700 / 199 end
+    local callsC = firstWaiting({ leg(straight) }, function(px, py) return px, py end, 1)
+    note(string.format("waiting legs: 20 short bent legs %d calls; a leg bent by half a tile zoomed in %d marks on the panel; a long straight leg off the panel %d calls", #callsA, onB, #callsC))
+    eq(#callsA > 0 and #callsA < 300, true, "(a) calls " .. #callsA)
+    eq(onB > 0, true, "(b) marks on the panel near the leg")
+    eq(#callsC, 0, "(c) calls for a straight leg off the panel")
     Game.known, Game.position = savedKnown, savedPos
 end)
 

@@ -893,6 +893,48 @@ local function dashed(map, ax, ay, bx, by, c, period, style, exact)
     end
 end
 
+-- Something still worked out drawn along its own points (`sp`: projected x, y pairs, `lens` the length of each segment and
+-- `len` the whole), dotted as one line: dots `period` apart along it, spaced so the last ends where it ends, so the dots
+-- are as many as its length on the panel asks, however many segments it has (a dot can span a bend). One too short for two
+-- dots is one dash its length. Where no dot falls on the panel though the line crosses it (`seen`: its first point on
+-- the panel, as found when it was added), a square is drawn there.
+local function dottedPoly(map, sp, lens, len, c, period, seen)
+    local st = STYLES.pending
+    local part, width, alpha = st[1], st[2], st[3]
+    local w, h = map.width, map.height
+    local n = math.floor(len / period) + 1
+    local steps = n - 1 + part
+    local step = len / steps
+    local dl = part * step
+    local onPanel = false
+    local seg, segStart = 1, 0
+    for i = 0, n - 1 do
+        local s0 = i * step
+        local s1 = math.min(len, s0 + dl)
+        -- The pieces of segments between s0 and s1 along the line.
+        while seg < #lens and segStart + lens[seg] < s0 do segStart, seg = segStart + lens[seg], seg + 1 end
+        local k, kStart = seg, segStart
+        while k <= #lens and kStart < s1 do
+            local L = lens[k]
+            if L > 0 then
+                local a = math.max(0, (s0 - kStart) / L)
+                local b = math.min(1, (s1 - kStart) / L)
+                if b > a then
+                    local x1, y1, x2, y2 = sp[k * 2 - 1], sp[k * 2], sp[k * 2 + 1], sp[k * 2 + 2]
+                    local ax, ay = x1 + (x2 - x1) * a, y1 + (y2 - y1) * a
+                    local bx, by = x1 + (x2 - x1) * b, y1 + (y2 - y1) * b
+                    if not onPanel and ((ax >= 0 and ax <= w and ay >= 0 and ay <= h) or (bx >= 0 and bx <= w and by >= 0 and by <= h)) then onPanel = true end
+                    line(map, ax, ay, bx, by, width, c, alpha)
+                end
+            end
+            kStart, k = kStart + L, k + 1
+        end
+    end
+    if not onPanel and seen then
+        drawRectKept(map, math.max(0, math.min(w - 2, seen[1] - 1)), math.max(0, math.min(h - 2, seen[2] - 1)), 2, 2, alpha, c[1], c[2], c[3])
+    end
+end
+
 -- A stretch's pieces as the road: a dark edge, then the colour. A rough stand-in (a zoom much coarser than the one drawn,
 -- strays from the road by more than the line is wide) is a thin faint broken line along it instead, short dashes ROUGH
 -- pixels apart (dashed, "rough"), so it is not taken for the road itself, nor for the dots of a leg still worked out.
@@ -1035,17 +1077,10 @@ local EXPAND = 32
 -- A leg of at most this many points, while it is worked out, is dotted along its own segments; a longer one end to end
 -- (and its box), its box being the first thing worked out.
 local LEG_ALONG = 64
-
--- Whether every point of a short line lies within half a tile of the line from its first to its last (so that line is it).
-local function straightLine(pts)
-    local n = #pts
-    if n <= 4 then return true end
-    local ax, ay, bx, by = pts[1], pts[2], pts[n - 1], pts[n]
-    for k = 3, n - 2, 2 do
-        if Util.project(pts[k], pts[k + 1], ax, ay, bx, by) > 0.5 then return false end
-    end
-    return true
-end
+-- Runs of tiny pieces past a budget are joined within this many pixels (restMarked).
+local RUN_PX = 8
+-- Up to ALONG_FEW points a segment each; more, one dotted line along them, ALONG_POINTS points of them a frame.
+local ALONG_FEW, ALONG_POINTS = 8, 512
 
 -- Work a waiting frame may spend on the old stretches standing in for stretches worked out again (wasIn), in units: a box
 -- looked at, a line added, a point of a piece drawn, and STANDIN_EACH more for each old stretch drawn (standIn). Checked
@@ -1078,7 +1113,7 @@ local function drawRouteNow(map, to, scale, mini, view)
     local drew = map.kaRound == Prep.round - 1
     local wide = math.max(1, (map.width + map.height) / ROUGH_PANEL)
     local finerLeft, roughLeft, expandLeft = shareOf(FINER, map, drew), shareOf(ROUGH_DASHES, map, drew) * wide, EXPAND
-    local standLeft = STANDIN
+    local standLeft, alongLeft = STANDIN, ALONG_POINTS
     map.kaRound, Prep.maps = Prep.round, Prep.maps + 1
     if drew then Prep.mapsSeen = Prep.mapsSeen + 1 end
     local legs = Route.legs
@@ -1215,18 +1250,13 @@ local function drawRouteNow(map, to, scale, mini, view)
     end
     -- Something still worked out, dotted from one place to another (every stand-in past a budget and every mark goes
     -- through here); where that line is off the panel though what it stands for can be on it (its box: a leg or stretch
-    -- that bends away and back), the box's sides are dotted instead, and where those are off it too (the box holds the
-    -- whole panel), or there is no box yet (a leg's box worked out), the panel's own edges, once a frame in each leg's
-    -- colour (`edged`), so
-    -- whatever of the route may be on the panel and is still worked out is shown so.
-    local edged = {}
+    -- that bends away and back), or much shorter than its box (a loop, a hairpin), the box's sides are dotted too. Never
+    -- the panel's own edges: they marked legs nowhere near the panel (a long leg is looked for by its points instead).
     -- `exact`: the line is what it stands for (a straight leg, stretch or piece of two points), so a dot must fall on its
     -- part on the panel; otherwise it is a line between where something begins and ends, and only its ends are on it.
     local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2, exact)
-        -- A line under 2 pixels is a square; where what it stands for is larger on the panel (a leg or group whose ends
-        -- meet, a loop), its box's sides are dotted too (the Sonnet review: a loop was one square for frames).
-        -- Where what it stands for is much larger on the panel than the line (a loop, a hairpin, a U whose ends are near),
-        -- its box's sides are dotted too (the Sonnet reviews).
+        -- A line under 2 pixels is a square; where what it stands for is much larger on the panel than the line (a loop,
+        -- a hairpin, a U whose ends are near), its box's sides are dotted too (the Sonnet reviews).
         local drawn, square, d = dash(ax, ay, bx, by, c, "pending", exact)
         -- A line that is what it stands for marks it where it is on the panel (dashed sees a dot falls there), and is not
         -- on the panel where the line is not: never its box's sides nor the panel's edges, which would be off it (the
@@ -1242,20 +1272,75 @@ local function drawRouteNow(map, to, scale, mini, view)
             -- 0.79 to 1.12 in the isometric view): only a box that could be larger than the limit is projected.
             if Util.dist(x1, y1, x2, y2) * scale * 1.2 <= limit or boxAcross(to, x1, y1, x2, y2) <= limit then return end
         end
-        local a, b, d, e = drawn, false, false, false
         if x1 then
-            a = dash(x1, y1, x2, y1, c, "pending") or a
-            b = dash(x2, y1, x2, y2, c, "pending")
-            d = dash(x2, y2, x1, y2, c, "pending")
-            e = dash(x1, y2, x1, y1, c, "pending")
+            dash(x1, y1, x2, y1, c, "pending")
+            dash(x2, y1, x2, y2, c, "pending")
+            dash(x2, y2, x1, y2, c, "pending")
+            dash(x1, y2, x1, y1, c, "pending")
         end
-        if not (a or b or d or e) and not edged[c] then
-            edged[c] = true
-            for _, side in ipairs({ { 2, 2, w - 2, 2 }, { w - 2, 2, w - 2, h - 2 }, { w - 2, h - 2, 2, h - 2 }, { 2, h - 2, 2, 2 } }) do
-                total = total + Util.dist(side[1], side[2], side[3], side[4])
-                ops[#ops + 1] = { side[1], side[2], side[3], side[4], c, "pending" }
+    end
+    -- A leg or stretch of few points (at most LEG_ALONG) still worked out: dotted along its own points as one line
+    -- (dottedPoly), so its marks are where it is, as many as its length on the panel asks (the reviews: a line between a
+    -- bent leg's ends clipped corners it never reaches; a mark a segment made squares by the thousand).
+    local function along(pts, c)
+        -- Straight on the panel (every point within 0.8 pixels of the line from its first to its last, in tiles times the
+        -- scale: the GPT review found half a tile was pixels zoomed in): that line is it (waiting, exact), at the cost of one.
+        local np = #pts
+        local ax, ay, bx, by = pts[1], pts[2], pts[np - 1], pts[np]
+        local straight, tol2 = true, 0.8 / scale
+        for k = 3, np - 2, 2 do
+            if Util.project(pts[k], pts[k + 1], ax, ay, bx, by) > tol2 then straight = false break end
+        end
+        if straight then return waiting(ax, ay, bx, by, c, nil, nil, nil, nil, true) end
+        -- A few points: each segment a line of its own (a mark or two each, no tables).
+        if np <= ALONG_FEW * 2 then
+            for k = 1, np - 3, 2 do waiting(pts[k], pts[k + 1], pts[k + 2], pts[k + 3], c, nil, nil, nil, nil, true) end
+            return
+        end
+        -- More: one dotted line along them, while this frame's ALONG_POINTS last; past them, the line between its ends (and
+        -- its box), so a frame of many short bent legs does not walk them all (the Sonnet and GPT reviews).
+        if alongLeft < np / 2 then
+            local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
+            for k = 1, np - 1, 2 do
+                if pts[k] < x1 then x1 = pts[k] end
+                if pts[k] > x2 then x2 = pts[k] end
+                if pts[k + 1] < y1 then y1 = pts[k + 1] end
+                if pts[k + 1] > y2 then y2 = pts[k + 1] end
+            end
+            return waiting(ax, ay, bx, by, c, x1, y1, x2, y2, false)
+        end
+        alongLeft = alongLeft - np / 2
+        local sp, lens, len, seen, vis = {}, {}, 0, nil, 0
+        local px, py, pin
+        for k = 1, #pts - 1, 2 do
+            local x, y = to(pts[k], pts[k + 1])
+            sp[#sp + 1], sp[#sp + 2] = x, y
+            local inside = x >= 0 and x <= w and y >= 0 and y <= h
+            if px then
+                local d = Util.dist(px, py, x, y)
+                lens[#lens + 1] = d
+                len = len + d
+                -- On the panel, roughly, for the dots' spacing: a segment with an end on it.
+                if inside or pin then vis = vis + d end
+            end
+            if inside and not seen then seen = { x, y } end
+            px, py, pin = x, y, inside
+        end
+        if not seen then
+            -- No point on the panel: a segment may still cross it (cut against it only then).
+            for k = 1, #sp - 3, 2 do
+                local t0, t1 = onScreenPart(w, h, sp[k], sp[k + 1], sp[k + 2], sp[k + 3])
+                if t0 then
+                    local tm = (t0 + t1) / 2
+                    seen = { sp[k] + (sp[k + 2] - sp[k]) * tm, sp[k + 1] + (sp[k + 3] - sp[k + 1]) * tm }
+                    vis = vis + lens[(k + 1) / 2] * (t1 - t0)
+                    break
+                end
             end
         end
+        if not seen or len <= 0 then return end
+        total = total + vis
+        ops[#ops + 1] = { poly = sp, lens = lens, len = len, seen = seen, c = c }
     end
     -- A zoom level's pieces on the panel, `near` the level drawn (nearest): as the road; rough, while this map's share of
     -- the round's ROUGH_DASHES lasts; for a finer level or an old stretch's (`borrowed`), as the road while its share of
@@ -1266,7 +1351,6 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- A run is pieces that follow on (each begins where the one before ended: not across a part of the route off the
     -- panel) within RUN_PX pixels across, so its line strays from the route by less than that (the Sonnet re-review: a U's
     -- two arms were joined by one line; GPT's: a run of 16 cut a small U's open side); a mark a RUN_PX of route, not a point.
-    local RUN_PX = 8
     local function restMarked(m, np, c)
         local from, x1, y1, x2, y2
         local function flush(final)
@@ -1417,10 +1501,8 @@ local function drawRouteNow(map, to, scale, mini, view)
                 piecesOf(list, near, c, false)
             elseif run.was then standIn(run, c)
             elseif #rp <= LEG_ALONG * 2 then
-                -- A stretch of few points: one line when it is straight (that line is it), else dotted along itself, as a
-                -- leg of few points is.
-                if straightLine(rp) then waiting(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, nil, nil, nil, nil, true)
-                else for k = 1, #rp - 3, 2 do waiting(rp[k], rp[k + 1], rp[k + 2], rp[k + 3], c, nil, nil, nil, nil, true) end end
+                -- A stretch of few points dotted along itself, as a leg of few points is.
+                along(rp, c)
             else waiting(rp[1], rp[2], rp[#rp - 1], rp[#rp], c, run.x1, run.y1, run.x2, run.y2, false) end
         else dash(rp[1], rp[2], rp[#rp - 1], rp[#rp], c) end
     end
@@ -1489,7 +1571,9 @@ local function drawRouteNow(map, to, scale, mini, view)
                                 local ready = not off and (not run.known or #rp < 4 or (list ~= nil and near == nil))
                                 if from and (off or ready) then
                                     local a, e = runs[from].pts, runs[r - 1].pts
-                                    waiting(a[1], a[2], e[#e - 1], e[#e], c, bx1, by1, bx2, by2)
+                                    -- One stretch of two points: the line is it (the GPT review: a corner line in a dense group).
+                                    if from == r - 1 and #a == 4 then waiting(a[1], a[2], a[3], a[4], c, nil, nil, nil, nil, true)
+                                    else waiting(a[1], a[2], e[#e - 1], e[#e], c, bx1, by1, bx2, by2) end
                                     from = nil
                                 end
                                 if off then
@@ -1511,7 +1595,8 @@ local function drawRouteNow(map, to, scale, mini, view)
                             end
                             if from then
                                 local a, e = runs[from].pts, runs[final].pts
-                                waiting(a[1], a[2], e[#e - 1], e[#e], c, bx1, by1, bx2, by2)
+                                if from == final and #a == 4 then waiting(a[1], a[2], a[3], a[4], c, nil, nil, nil, nil, true)
+                                else waiting(a[1], a[2], e[#e - 1], e[#e], c, bx1, by1, bx2, by2) end
                             end
                         end
                     end
@@ -1521,15 +1606,22 @@ local function drawRouteNow(map, to, scale, mini, view)
                 -- sides where that line is off the panel and the box is not).
                 pending = true
                 if n <= LEG_ALONG * 2 then
-                    -- A leg of few points: one line when straight, else dotted along itself, each segment the leg where it
-                    -- is (the Sonnet and GPT reviews: a line between a bent leg's ends clipped corners the leg never
-                    -- reaches, or missed where it is).
-                    if straightLine(pts) then waiting(pts[1], pts[2], pts[n - 1], pts[n], c, nil, nil, nil, nil, true)
-                    else for k = 1, n - 3, 2 do waiting(pts[k], pts[k + 1], pts[k + 2], pts[k + 3], c, nil, nil, nil, nil, true) end end
+                    -- A leg of few points dotted along itself (along).
+                    along(pts, c)
                 else
-                    local b = leg.kaBoxPts == pts and leg.kaBox
-                    if b then waiting(pts[1], pts[2], pts[n - 1], pts[n], c, b[1], b[2], b[3], b[4], false)
-                    else waiting(pts[1], pts[2], pts[n - 1], pts[n], c, nil, nil, nil, nil, false) end
+                    -- The line between its ends, and up to 64 of its points looked at: a square at the first on the panel
+                    -- (where it is). Not its box's sides nor the panel's edges, which marked legs nowhere near the panel (the
+                    -- Sonnet review: a straight leg off it, its box across it). A crossing between the points looked at is
+                    -- not seen until its stretches are worked out.
+                    waiting(pts[1], pts[2], pts[n - 1], pts[n], c, nil, nil, nil, nil, false)
+                    local every = math.max(1, math.floor(n / 2 / 64))
+                    for k = 1, n - 1, every * 2 do
+                        local sx, sy = to(pts[k], pts[k + 1])
+                        if sx >= 0 and sx <= w and sy >= 0 and sy <= h then
+                            ops[#ops + 1] = { square = true, math.max(0, math.min(w - 2, sx - 1)), math.max(0, math.min(h - 2, sy - 1)), c }
+                            break
+                        end
+                    end
                 end
             end
             if i == 1 and leg.startGap > 3 then dash(Route.originX or x, Route.originY or y, pts[1], pts[2], c) end
@@ -1539,6 +1631,7 @@ local function drawRouteNow(map, to, scale, mini, view)
     local period = math.max(14, total / DASHES)
     for _, op in ipairs(ops) do
         if op.stretch then polyline(map, to, op.stretch, scale, mini and 5 or 7, mini and 3 or 4, DARK, op.c, op.rough)
+        elseif op.poly then dottedPoly(map, op.poly, op.lens, op.len, op.c, period, op.seen)
         elseif op.square then
             local c = op[3]
             drawRectKept(map, op[1], op[2], 2, 2, STYLES.pending[3], c[1], c[2], c[3])
