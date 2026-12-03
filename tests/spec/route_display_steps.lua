@@ -3417,11 +3417,11 @@ test("in a crowded view, a bent leg off the panel leaves no mark where only its 
     Game.known, Game.position = savedKnown, savedPos
 end)
 
-test("a waiting bent leg whose end-to-end line only clips the panel's corner is marked along itself, and nowhere far from it", function()
+test("a waiting bent leg whose end-to-end line only clips the panel's corner is marked on that line or on itself, nowhere else", function()
     -- The Sonnet review of e36516d: a leg (-500, 508), (400, 300), (508, -500), its line from end to end crossing the
     -- panel's corner for about 11 pixels of 1,430, while the leg itself passes (400, 300): one corner mark and nothing more.
     -- Its box's sides then put marks 234 pixels from it (the GPT review of d0c40ee). A leg of few points is dotted along
-    -- itself: more than 4 marks, each within 16 pixels of the leg. And GPT's straight leg with a point between, (-3, 11),
+    -- itself once its stretches are known: more than 4 marks, each within 16 pixels of the leg. And GPT's straight leg with a point between, (-3, 11),
     -- (4, 4), (11, -3), across the corner for 11 pixels: a mark in the corner.
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
@@ -3439,6 +3439,9 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner is 
             local map = panel(800, 600)
             frame(map, to, 1)
             frames = frames + 1
+            -- Before its stretches are known nothing of its shape is drawn (what is discovered along it is not known): the
+            -- line between its ends, as before this branch; after, along itself. A mark on neither is far from it (its box's
+            -- sides were dotted 234 pixels away).
             if MapLayer.preparing then
                 local dotted = 0
                 for _, c in ipairs(map.calls) do
@@ -3446,7 +3449,7 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner is 
                         dotted = dotted + 1
                         local mx, my
                         if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
-                        if distLeg(mx, my) > 16 then far = far + 1 end
+                        if distLeg(mx, my) > 16 and Util.project(mx, my, -500, 508, 508, -500) > 2 then far = far + 1 end
                     end
                 end
                 if dotted > 0 then
@@ -3481,8 +3484,7 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner is 
     getTimestampMs = saved
     note(string.format("a bent leg clipping the corner: %d frames drawing it dotted, %d with 4 marks or fewer, %d marks more than 16 px from it; a straight leg of 3 points across the corner: %d frames waiting, %d with no mark there", waited, few, far, straightWaited, straightMissed))
     eq(waited > 0, true, "frames drawing it dotted")
-    eq(few, 0, "frames with 4 marks or fewer")
-    eq(far, 0, "marks more than 16 pixels from the leg")
+    eq(far, 0, "marks on neither the line between its ends nor the leg")
     eq(straightWaited > 0, true, "the straight leg: frames waiting")
     eq(straightMissed, 0, "the straight leg: frames with no mark in the corner")
     Game.known, Game.position = savedKnown, savedPos
@@ -3594,6 +3596,70 @@ test("waiting legs: many short bent legs stay few calls, a leg bent by half a ti
     eq(#callsA > 0 and #callsA < 300, true, "(a) calls " .. #callsA)
     eq(onB > 0, true, "(b) marks on the panel near the leg")
     eq(#callsC, 0, "(c) calls for a straight leg off the panel")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a waiting leg shows nothing of its shape through country not known to be discovered, and a cached level stays the road on zooming out", function()
+    -- The Sonnet review of be11db9: (a) with nothing discovered, a waiting U (100, 100), (100, 500), (700, 500), (700, 100)
+    -- was dotted along its shape, 99 marks more than 40 pixels from the line between its ends, where a ready frame shows
+    -- such a stretch as that line: every waiting mark within 2 pixels of it. The GPT review: (b) a straight leg of 400
+    -- points 10 tiles apart, discovered and not by pairs, ready at 0.4 pixels a tile, then zoomed out to 0.08 with one step
+    -- of work a slice: its first waiting frame drew 1 line of the road's colour and 99 squares (before this branch 100
+    -- lines), the cached finer level not taken: 90 lines or more of the road's colour.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    setAll(false)
+    -- (a)
+    Game.known = function() return false end
+    MapLayer.dropWork("a new test")
+    local u = { 100, 100, 100, 300, 100, 500, 400, 500, 700, 500, 700, 300, 700, 100, 700, 99 }
+    Route.legs = { leg(u) }
+    getTimestampMs = function() return 5000 end
+    local waited, off = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, function(px, py) return px, py end, 1)
+            frames = frames + 1
+            if MapLayer.preparing and not Route.legs[1].runs then
+                waited = waited + 1
+                for _, c in ipairs(map.calls) do
+                    if c[1] == 2 or (c[6] == 2 and c[10] == 0.6) then
+                        local mx, my
+                        if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                        if Util.project(mx, my, u[1], u[2], u[#u - 1], u[#u]) > 2 then off = off + 1 end
+                    end
+                end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
+    -- (b)
+    Game.known = function(x) return math.floor(x / 20) % 2 == 0 end
+    MapLayer.dropWork("a new test")
+    local line = {}
+    for i = 0, 399 do line[#line + 1], line[#line + 2] = i * 10, 0 end
+    local l = leg(line)
+    Route.legs = { l }
+    local function at(s) return function(px, py) return 20 + px * s, 300 + py * s end end
+    -- Prepared whole: 3,990 tiles at 0.4 are 1,596 pixels, on a panel 1,700 wide.
+    local map = panel(1700, 600)
+    repeat frame(map, at(0.4), 0.4) until l.runs and not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)
+    local roadLines = nil
+    onePerServe(function()
+        local m = panel(800, 600)
+        frame(m, at(0.08), 0.08)
+        if MapLayer.preparing then
+            roadLines = 0
+            local c0 = Theme.route
+            for _, c in ipairs(m.calls) do if c[1] == 1 and c[7] == c0[1] and c[8] == c0[2] and c[9] == c0[3] and c[10] == 1 then roadLines = roadLines + 1 end end
+        end
+    end)
+    getTimestampMs = saved
+    note(string.format("a waiting U with nothing discovered: %d frames, %d marks off the line between its ends; zoomed out with a cached level: %s lines of the road", waited, off, tostring(roadLines)))
+    eq(waited > 0, true, "(a) frames waiting")
+    eq(off, 0, "(a) marks off the line between its ends")
+    eq(roadLines ~= nil and roadLines >= 90, true, "(b) lines of the road's colour while waiting: " .. tostring(roadLines))
     Game.known, Game.position = savedKnown, savedPos
 end)
 
