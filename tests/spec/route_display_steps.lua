@@ -2423,7 +2423,7 @@ test("panning at the same zoom keeps drawing as the road what was ready and is s
         return n
     end
     getTimestampMs = function() return 5000 end
-    local before, after, waiting, prepared = {}, {}, nil, nil
+    local before, after, waiting, prepared, edges = {}, {}, nil, nil, nil
     -- Every 40 tiles on the panel both times (x 680 to 8,320), so a group whose stretches are ready and not ready alike
     -- (the GPT review: x 7,940 to 8,060 lost its road for a frame) is looked at as well as the two parts above.
     local windows = {}
@@ -2436,6 +2436,10 @@ test("panning at the same zoom keeps drawing as the road what was ready and is s
         for k, x1 in ipairs(windows) do before[k + 2] = section(3000, x1, x1 + 40) end
         frame(map, at(6000), 0.015)
         waiting, after[1], after[2] = MapLayer.preparing, section(6000, 1000, 1500), section(6000, 6000, 6500)
+        -- The leg lies along y 300 (within a pixel): nothing of it is near the panel's top or bottom edge, so no mark is
+        -- (the GPT review: stretches off the panel fell back to dotting its edges).
+        edges = 0
+        for _, c in ipairs(map.calls) do if c[1] == 1 and (c[3] < 10 and c[5] < 10 or c[3] > 590 and c[5] > 590) then edges = edges + 1 end end
         for k, x1 in ipairs(windows) do after[k + 2] = section(6000, x1, x1 + 40) end
     end)
     getTimestampMs = saved
@@ -2443,6 +2447,7 @@ test("panning at the same zoom keeps drawing as the road what was ready and is s
         before[1], after[1], before[2], after[2]))
     eq(prepared, true, "the first view was ready before the pan")
     eq(waiting, true, "what came into view waits")
+    eq(edges, 0, "lines along the panel's top or bottom edge")
     for k = 1, 2 do
         eq(before[k] > 0, true, "part " .. k .. " drawn as the road before")
         eq(after[k], before[k], "part " .. k .. " drawn as before")
@@ -2853,8 +2858,9 @@ test("a discovered place alone between undiscovered ones is no road, and a leg e
     eq(out.runs[2].known, true) samePts(out.runs[2].pts, { 20, 0 }, "its last place alone")
 end)
 
--- What this bounds: where no finer zoom stands in, a waiting frame draws what the view draws ready of what is ready and
--- marks the rest, within a frame's own work of 8,000 instructions. Where a finer zoom stands in (zoomed out after zooming in),
+-- What this bounds, in these views: a waiting frame draws what the view draws ready of what is ready and marks the rest,
+-- within 8,000 instructions more (a measured allowance, not a general bound: a view of many legs pays for each one's marks,
+-- 8,355 more in the GPT review's 59 legs at 0.25, against 10,834 before this branch). Where a finer zoom stands in (zoomed out after zooming in),
 -- its pieces are drawn within FINER besides (up to 1,000 points, two lines each): the test "zoomed far out while a far zoom is
 -- made" bounds that by lines, and such a frame is dearer than ready by about what those pieces cost (the GPT review: 347,500
 -- against 113,700 drawn ready, at 0.01 on 800 x 600; 327,400 against 113,300 before this branch).
@@ -2944,6 +2950,7 @@ test("the old stretches standing in after a refresh spend no more than STANDIN a
     -- The GPT review: 1,000 points across 2,000 pixels, then all discovered at once: 609 units spent of 400 (the budget was
     -- looked at before a group, not within it). By turns (byTurns) an old discovered stretch is a piece of at most 3 points,
     -- so one costs STANDIN_EACH (8), its box (1), its points (3) and its lines (at most 2 a point after the first, 4): 16.
+    -- Once spent, a look at each block left: here at most 2 (a block is 1,024 stretches). So 400 + 16 + 2.
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
     setAll(false)
@@ -2971,21 +2978,49 @@ test("the old stretches standing in after a refresh spend no more than STANDIN a
         if #l.runs == 1 then joined = true end
         if (MapLayer.standInSpent or 0) > most then most = MapLayer.standInSpent end
     until (joined and not MapLayer.preparing) or frames > 3000
+    -- And along the top edge of a panel 4,100 pixels wide, 2,000 points (the GPT review of 62909e2: 427, the box looks after
+    -- the budget was spent charged to it).
+    local edgeMost, edgeJoined = 0, false
+    MapLayer.dropWork("a new test")
+    Game.known = byTurns
+    local en = 2000
+    local escale = 4000 / (en * 7.3)
+    local epts = {}
+    for i = 1, en do epts[i * 2 - 1], epts[i * 2] = i * 7.3, (i % 2 == 0 and 24 or -24) / escale end
+    local el = leg(epts)
+    Route.legs = { el }
+    repeat frame(panel(800, 600), view(1, epts[1], epts[2], 0), 1) until el.runs and not MapLayer.preparing and not (el.kaRunsTask and el.kaRunsTask.live)
+    local function edge(px, py) return 50 + (px - epts[1]) * escale, py * escale / 2 end
+    local emap = panel(4100, 600)
+    local ef = 0
+    repeat frame(emap, edge, escale) ef = ef + 1 until not MapLayer.preparing or ef > 3000
+    Game.known = function() return true end
+    extra = extra + 20000
+    ef = 0
+    repeat
+        frame(emap, edge, escale)
+        ef = ef + 1
+        if #el.runs == 1 then edgeJoined = true end
+        if (MapLayer.standInSpent or 0) > edgeMost then edgeMost = MapLayer.standInSpent end
+    until (edgeJoined and not MapLayer.preparing) or ef > 3000
     counting(false)
     getTimestampMs = saved
-    note(string.format("old stretches standing in after a refresh: at most %d units a frame of 400 (%d frames)", most, frames))
+    note(string.format("old stretches standing in after a refresh: at most %d units a frame of 400 (%d frames); along a 4,100-pixel panel's edge %d", most, frames, edgeMost))
     eq(joined, true, "the refresh joined the stretches")
     eq(most > 0, true, "old stretches stood in")
-    eq(most <= 400 + 16, true, "units a frame: " .. most)
+    eq(most <= 400 + 16 + 2, true, "units a frame: " .. most)
+    eq(edgeJoined, true, "along the edge: the refresh joined the stretches")
+    eq(edgeMost <= 400 + 16 + 2, true, "along the edge: units a frame " .. edgeMost)
     Game.known, Game.position = savedKnown, savedPos
 end)
 
 test("a long leg's tiny finer pieces past the budget are one mark, so a waiting frame's calls do not grow with the leg", function()
     -- The Sonnet review: past FINER each piece of the finer zoom was a mark of its own. A piece DENSE (4) pixels across or
     -- more keeps its mark (each that shows is marked, so with a leg whole on the panel a frame grows with what is on it);
-    -- smaller ones in a row are one mark. Here the leg is about 70 pixels across, so its pieces of level 0 are under 4: the
-    -- first waiting frame draws at most FINER's 1,000 points (two lines a point after a piece's first: 2,000), ROUGH_DASHES'
-    -- 600 (the panel is 800 x 600: `wide` 1), and a few marks and squares: 2,700 calls, whatever the leg's length.
+    -- smaller ones that follow on are one mark for each 16 pixels of route on the panel. Here the leg is about 70 pixels
+    -- across, so its pieces of level 0 are under 4: the first waiting frame draws at most FINER's 1,000 points (two lines a
+    -- point after a piece's first: 2,000), ROUGH_DASHES' 600 (the panel is 800 x 600: `wide` 1), and a mark for each 16
+    -- pixels of what is left (a few dozen here): 2,700 calls, the leg's length growing only those marks.
     local savedKnown, savedPos = Game.known, Game.position
     Game.position = function() return 0, 0, 0 end
     Game.known = function() return true end
@@ -3012,6 +3047,48 @@ test("a long leg's tiny finer pieces past the budget are one mark, so a waiting 
     end
     note(string.format("a leg whole on the panel, first waiting frame: %d, %d and %d calls for 4,500, 9,000 and 18,000 points", calls[4500], calls[9000], calls[18000]))
     for _, n in ipairs({ 4500, 9000, 18000 }) do eq(calls[n] <= 2700, true, n .. " points: calls " .. calls[n]) end
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("past the budget, a U-shaped leg's tiny pieces are marked along both arms and never across the country between them", function()
+    -- The Sonnet re-review of 62909e2: past FINER, every tiny piece left was one mark, a straight line from where the first
+    -- began to where the last ended, across the empty middle of a U. A U of 3,000 by 2,000 tiles (11,667 points 0.6 tiles
+    -- apart), drawn at 0.2 pixels a tile (its pieces of level 0 under 4 pixels) while level 3 is made: marks lie along the
+    -- arms, none in the middle (x 500 to 2,500, y 400 to 1,600, 160 tiles and more from the route).
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local pts = {}
+    local function add(x, y) pts[#pts + 1], pts[#pts + 2] = x, y end
+    for i = 0, 4999 do add(i * 0.6, 0) end
+    for i = 0, 3332 do add(3000, i * 0.6) end
+    for i = 0, 3332 do add(3000 - i * 0.6, 2000) end
+    local l = leg(pts)
+    Route.legs = { l }
+    local map = panel(800, 600)
+    getTimestampMs = function() return 5000 end
+    repeat frame(map, view(1, pts[1], pts[2], 0), 1) until l.runs and l.runs[1].lod[0] and not MapLayer.preparing
+    onePerServe(function() frame(map, view(0.2, 1500, 1000, 0), 0.2) end)
+    getTimestampMs = saved
+    local waiting = MapLayer.preparing
+    -- A mark (dotted: width 2, alpha 0.6; or a square), at its middle, in tiles.
+    local middle, bottom = 0, 0
+    for _, c in ipairs(map.calls) do
+        local mx, my
+        if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1
+        elseif c[6] == 2 and c[10] == 0.6 then mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+        if mx then
+            local wx, wy = 1500 + (mx - 400) / 0.2, 1000 + (my - 300) / 0.1
+            if wx > 500 and wx < 2500 and wy > 400 and wy < 1600 then middle = middle + 1 end
+            if wy > 1900 then bottom = bottom + 1 end
+        end
+    end
+    note(string.format("a U past the budget: %d marks along its far arm, %d in the country between its arms", bottom, middle))
+    eq(waiting, true, "it waits")
+    eq(bottom > 0, true, "marks along the far arm")
+    eq(middle, 0, "marks between the arms")
     Game.known, Game.position = savedKnown, savedPos
 end)
 
@@ -3045,9 +3122,110 @@ test("a leg whose ends meet (a loop) is marked by more than a square while it is
         until not MapLayer.preparing or frames > 200
     end)
     getTimestampMs = saved
-    note(string.format("a loop worked out: %d frames waiting, %d of them a lone mark", waited, lone))
+    -- Not quite closed (62 of 64 segments: its ends about 17 tiles, 8 pixels, apart; the Sonnet re-review: one line of 8
+    -- pixels): the line and its box's four sides, every waiting frame.
+    MapLayer.dropWork("a new test")
+    local open = {}
+    for i = 0, 62 do
+        local a = i / 64 * 2 * math.pi
+        open[#open + 1], open[#open + 2] = 90 * math.cos(a), 90 * math.sin(a)
+    end
+    local ol = leg(open)
+    Route.legs = { ol }
+    getTimestampMs = function() return 5000 end
+    local owaited, ofew = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, view(1, 0, 0, 0), 1)
+            frames = frames + 1
+            if MapLayer.preparing then
+                owaited = owaited + 1
+                if #map.calls < 5 then ofew = ofew + 1 end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
+    getTimestampMs = saved
+    note(string.format("a loop worked out: %d frames waiting, %d of them a lone mark; not quite closed: %d waiting, %d with under 5 calls", waited, lone, owaited, ofew))
     eq(waited > 0, true, "frames waiting")
     eq(lone, 0, "no waiting frame is a single square")
+    eq(owaited > 0, true, "not quite closed: frames waiting")
+    eq(ofew, 0, "not quite closed: the line and its box's sides each frame")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a waiting leg with a pixel on the panel leaves a mark there every frame", function()
+    -- The GPT review: a straight leg from x -1,000 to x 1 on the panel (y 300) drew nothing in its first six waiting frames
+    -- (its one pixel on the panel fell between the dots). Something still worked out with less than a dash's period on the
+    -- panel is a square there.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local l = leg({ -1000, 0, -500, 0, 1, 0 })
+    Route.legs = { l }
+    local function to(px, py) return px, 300 + py * 0.5 end
+    getTimestampMs = function() return 5000 end
+    local waited, empty = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, to, 1)
+            frames = frames + 1
+            if MapLayer.preparing then
+                waited = waited + 1
+                local on = 0
+                for _, c in ipairs(map.calls) do if c[2] >= 0 and c[2] <= 800 and c[3] >= 0 and c[3] <= 600 then on = on + 1 end end
+                if on == 0 then empty = empty + 1 end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
+    getTimestampMs = saved
+    note(string.format("a leg a pixel onto the panel: %d frames waiting, %d with nothing on the panel", waited, empty))
+    eq(waited > 0, true, "frames waiting")
+    eq(empty, 0, "frames with nothing of it on the panel")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("panned to a view apart from the last, the zoom work for stretches no longer on the panel is let go", function()
+    -- The GPT review: after a pan from x 3,000 to x 20,000 at scale 0.1 (the views 8,000 tiles wide do not meet), 19 of the
+    -- old view's zoom tasks were still asked for four frames later, renewed by level alone while enough waited. A task not
+    -- asked for in STALE_LOD (3) rounds is let go, so after 6 frames none for a stretch off the panel is left.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function(x) return math.floor(x / 14.6 + 0.25) % 2 == 0 end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local l = leg(eastward(3000))
+    Route.legs = { l }
+    local map = panel(800, 600)
+    local function at(cx) return function(px, py) return 400 + (px - cx) * 0.1, 300 + py * 0.1 end end
+    getTimestampMs = function() return 5000 end
+    local left, oldCount = 0, 0
+    onePerServe(function()
+        -- Its stretches made (zoomed in on the start), then the first view a few frames, its zoom work still waiting.
+        repeat frame(map, view(1, l.pts[1], l.pts[2], 0), 1) until l.runs and not (l.kaRunsTask and l.kaRunsTask.live)
+        for _ = 1, 3 do frame(map, at(3000), 0.1) end
+        -- The old view's tasks (stretches wholly west of x 15,000) and when each was last asked for, a frame after the pan;
+        -- then five more frames: none is asked for again (a task waiting behind the queue's head stays live until it reaches
+        -- the head and is let go there, which is not being asked for).
+        frame(map, at(20000), 0.1)
+        local level, old = 4, {}
+        for _, r in ipairs(l.runs) do
+            local t = r.lodWant and r.lodWant[level]
+            if t and t.live and r.x2 < 15000 then old[#old + 1] = { t = t, wanted = t.wanted } end
+        end
+        for _ = 1, 5 do frame(map, at(20000), 0.1) end
+        for _, o in ipairs(old) do if o.t.live and o.t.wanted > o.wanted then left = left + 1 end end
+        oldCount = #old
+    end)
+    getTimestampMs = saved
+    note(string.format("zoom tasks of the old view after the pan: %d, asked for again in the five frames after: %d", oldCount, left))
+    eq(oldCount > 0, true, "tasks of the old view waiting at the pan")
+    eq(left, 0, "tasks for stretches off the panel asked for again")
     Game.known, Game.position = savedKnown, savedPos
 end)
 

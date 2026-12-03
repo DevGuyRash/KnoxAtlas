@@ -850,6 +850,16 @@ local function dashed(map, ax, ay, bx, by, c, period, style)
         end
         x1, y1 = x1 + sx, y1 + sy
     end
+    -- Something still worked out ends with a dot where it ends (its last dot can fall most of a step short of it, and what
+    -- it stands for ends there: the end of a leg, the last gap of an old stretch).
+    if style == "pending" and math.min(last, n - 1) == n - 1 and n > 1 then
+        local x0, y0 = bx - ex, by - ey
+        if x0 >= 0 and x0 <= w and y0 >= 0 and y0 <= h and bx >= 0 and bx <= w and by >= 0 and by <= h then
+            drawLineKept(map, x0, y0, bx, by, width, alpha, r, g, b)
+        else
+            line(map, x0, y0, bx, by, width, c, alpha)
+        end
+    end
 end
 
 -- A stretch's pieces as the road: a dark edge, then the colour. A rough stand-in (a zoom much coarser than the one drawn,
@@ -948,12 +958,14 @@ local function request(leg, runs, shown, part, ok, n, level, to, w, h)
 end
 
 -- The walk stopped (request): the zoom tasks waiting for this level are kept asked for, as the walk would have, without it.
-local function keepAsked(level)
+local function keepAsked(level, to, w, h)
     local b = Prep.now.first
     while b do
         for i = b.at, b.n do
             local t = b[i]
-            if t and t.live and t.kind == "lod" and t.level == level then wantedNow(t) end
+            -- Only for stretches that can be on the panel: a pan's old view is let go as the walk would (the GPT review).
+            local r = t and t.run
+            if t and t.live and t.kind == "lod" and t.level == level and r and boxPlace(to, r.x1, r.y1, r.x2, r.y2, w, h) > 0 then wantedNow(t) end
         end
         b = b.next
     end
@@ -991,7 +1003,8 @@ local EXPAND = 32
 
 -- Work a waiting frame may spend on the old stretches standing in for stretches worked out again (wasIn), in units: a box
 -- looked at, a line added, a point of a piece drawn, and STANDIN_EACH more for each old stretch drawn (standIn). Checked
--- before each block, group and old stretch, so it is passed by one old stretch's drawing at most (its points within FINER).
+-- before each block, group and old stretch, so it is passed by one old stretch's drawing (its points within FINER) and,
+-- once spent, a look at each block left (a block on the panel is then one mark, its groups not looked at).
 local STANDIN, STANDIN_EACH = 400, 8
 
 -- A map's share of a budget this round (drawn now; `drew` whether it drew last round), and the map noted as needing it
@@ -1127,7 +1140,7 @@ local function drawRouteNow(map, to, scale, mini, view)
             if stopped then summary[i] = true end
         end
     end
-    if stopped then keepAsked(level) end
+    if stopped then keepAsked(level, to, w, h) end
     -- Said when this map begins holding zoom work back (enough waits) and when it stops, not every frame between.
     if (Prep.held > 0) ~= (map.kaHeld == true) then
         map.kaHeld = Prep.held > 0
@@ -1158,9 +1171,17 @@ local function drawRouteNow(map, to, scale, mini, view)
         end
         local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
         if not t0 then return false end
+        -- Something still worked out with less than a dash's period on the panel could fall between its dots: a square at
+        -- the middle of what is on the panel instead (the GPT review: a leg 1 pixel onto the panel drew nothing).
+        if stand == "pending" and d * (t1 - t0) < 14 then
+            local tm = (t0 + t1) / 2
+            local mx, my = ax + (bx - ax) * tm, ay + (by - ay) * tm
+            ops[#ops + 1] = { square = true, math.max(0, math.min(w - 2, mx - 1)), math.max(0, math.min(h - 2, my - 1)), c }
+            return true, true
+        end
         total = total + d * (t1 - t0)
         ops[#ops + 1] = { ax, ay, bx, by, c, stand }
-        return true
+        return true, false, d
     end
     -- Something still worked out, dotted from one place to another (every stand-in past a budget and every mark goes
     -- through here); where that line is off the panel though what it stands for can be on it (its box: a leg or stretch
@@ -1172,8 +1193,10 @@ local function drawRouteNow(map, to, scale, mini, view)
     local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2)
         -- A line under 2 pixels is a square; where what it stands for is larger on the panel (a leg or group whose ends
         -- meet, a loop), its box's sides are dotted too (the Sonnet review: a loop was one square for frames).
-        local drawn, square = dash(ax, ay, bx, by, c, "pending")
-        if drawn and not (square and x1 and Util.dist(x1, y1, x2, y2) * scale > 4) then return end
+        -- Where what it stands for is much larger on the panel than the line (a loop, a hairpin, a U whose ends are near),
+        -- its box's sides are dotted too (the Sonnet reviews).
+        local drawn, square, d = dash(ax, ay, bx, by, c, "pending")
+        if drawn and not (x1 and boxAcross(to, x1, y1, x2, y2) > 4 * (square and 2 or d) + 4) then return end
         local a, b, d, e = drawn, false, false, false
         if x1 then
             a = dash(x1, y1, x2, y1, c, "pending") or a
@@ -1194,8 +1217,11 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- FINER lasts; the pieces past a budget one dotted mark.
     -- The pieces on the panel from the m-th to the np-th, past a budget, dotted: each piece DENSE pixels across or more its
     -- own mark (so every one that shows leaves a mark in its box), and each run of smaller ones one mark from where the first
-    -- begins to where the last ends (the box around them where that line is off the panel), so a long stretch's many tiny
-    -- pieces zoomed out are not a mark each (the Sonnet review).
+    -- begins to where the last ends, so a long stretch's many tiny pieces zoomed out are not a mark each (the Sonnet review).
+    -- A run is pieces that follow on (each begins where the one before ended: not across a part of the route off the
+    -- panel) within RUN_PX pixels across, so its line never cuts across country the route does not go through (the Sonnet
+    -- re-review: a U's two arms were joined by one line); a mark a RUN_PX of route on the panel, not a point.
+    local RUN_PX = 16
     local function restMarked(m, np, c)
         local from, x1, y1, x2, y2
         local function flush(final)
@@ -1205,18 +1231,19 @@ local function drawRouteNow(map, to, scale, mini, view)
         end
         for k = m, np do
             local pc = pieces[k]
-            -- How far across, from the box's diagonal in tiles and the scale (pixels a tile): no projecting a piece.
-            if Util.dist(pc.x1, pc.y1, pc.x2, pc.y2) * scale >= DENSE then
+            local pp = pc.pts
+            if boxAcross(to, pc.x1, pc.y1, pc.x2, pc.y2) >= DENSE then
                 if from then flush(k - 1) end
-                local pp = pc.pts
                 waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2)
-            elseif not from then
-                from, x1, y1, x2, y2 = k, pc.x1, pc.y1, pc.x2, pc.y2
             else
-                if pc.x1 < x1 then x1 = pc.x1 end
-                if pc.y1 < y1 then y1 = pc.y1 end
-                if pc.x2 > x2 then x2 = pc.x2 end
-                if pc.y2 > y2 then y2 = pc.y2 end
+                if from then
+                    local q = pieces[k - 1].pts
+                    local nx1, ny1 = math.min(x1, pc.x1), math.min(y1, pc.y1)
+                    local nx2, ny2 = math.max(x2, pc.x2), math.max(y2, pc.y2)
+                    if q[#q - 1] ~= pp[1] or q[#q] ~= pp[2] or boxAcross(to, nx1, ny1, nx2, ny2) > RUN_PX then flush(k - 1)
+                    else x1, y1, x2, y2 = nx1, ny1, nx2, ny2 end
+                end
+                if not from then from, x1, y1, x2, y2 = k, pc.x1, pc.y1, pc.x2, pc.y2 end
             end
         end
         if from then flush(np) end
@@ -1279,11 +1306,17 @@ local function drawRouteNow(map, to, scale, mini, view)
             standLeft = standLeft - 1
             if inBlock > 0 then
                 local first, final = b * GROUP * GROUP + 1, math.min((b + 1) * GROUP * GROUP, count)
-                if inBlock == 2 and (standLeft <= 0 or finerLeft <= 0
-                    or boxAcross(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4]) < DENSE * (final - first + 1)) then
+                if standLeft <= 0 or (inBlock == 2 and (finerLeft <= 0
+                    or boxAcross(to, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4]) < DENSE * (final - first + 1))) then
                     mark(first, final, blocks[k + 1], blocks[k + 2], blocks[k + 3], blocks[k + 4])
                 else
                     for g = b * GROUP, math.min(b * GROUP + GROUP, ng) - 1 do
+                        -- Spent within the block: the rest of it one mark, its groups not looked at.
+                        if standLeft <= 0 then
+                            local bk = b * 4
+                            mark(g * GROUP + 1, final, blocks[bk + 1], blocks[bk + 2], blocks[bk + 3], blocks[bk + 4])
+                            break
+                        end
                         k = g * 4
                         local inGroup = inBlock == 2 and 2 or boxPlace(to, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4], w, h)
                         if inBlock ~= 2 then standLeft = standLeft - 1 end
@@ -1400,9 +1433,13 @@ local function drawRouteNow(map, to, scale, mini, view)
                             end
                             for r = first, final do
                                 local run = runs[r]
-                                if readyAt(run, level, tol) then
+                                -- Of a group partly on the panel, only its stretches that can be on it (a mark for one off
+                                -- it would fall back to the panel's edges: the GPT review).
+                                if part[k] and boxPlace(to, run.x1, run.y1, run.x2, run.y2, w, h) == 0 then
                                     if from then markFrom(r - 1) end
-                                    if not part[k] or boxPlace(to, run.x1, run.y1, run.x2, run.y2, w, h) > 0 then drawRun(leg, run, c) end
+                                elseif readyAt(run, level, tol) then
+                                    if from then markFrom(r - 1) end
+                                    drawRun(leg, run, c)
                                 elseif not from then from, bx1, by1, bx2, by2 = r, run.x1, run.y1, run.x2, run.y2
                                 else
                                     if run.x1 < bx1 then bx1 = run.x1 end
