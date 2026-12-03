@@ -2423,22 +2423,37 @@ test("panning at the same zoom keeps drawing as the road what was ready and is s
         return n
     end
     getTimestampMs = function() return 5000 end
-    local before, after, waiting = {}, {}, nil
+    local before, after, waiting, prepared = {}, {}, nil, nil
+    -- Every 40 tiles on the panel both times (x 680 to 8,320), so a group whose stretches are ready and not ready alike
+    -- (the GPT review: x 7,940 to 8,060 lost its road for a frame) is looked at as well as the two parts above.
+    local windows = {}
+    for x1 = 680, 8280, 40 do windows[#windows + 1] = x1 end
     onePerServe(function()
         local frames = 0
         repeat frame(map, at(3000), 0.015) frames = frames + 1 until (not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)) or frames > 5000
+        prepared = not MapLayer.preparing
         before[1], before[2] = section(3000, 1000, 1500), section(3000, 6000, 6500)
+        for k, x1 in ipairs(windows) do before[k + 2] = section(3000, x1, x1 + 40) end
         frame(map, at(6000), 0.015)
         waiting, after[1], after[2] = MapLayer.preparing, section(6000, 1000, 1500), section(6000, 6000, 6500)
+        for k, x1 in ipairs(windows) do after[k + 2] = section(6000, x1, x1 + 40) end
     end)
     getTimestampMs = saved
     note(string.format("panned on a 160 px panel: lines of the road in two parts on it before and after, x 1,000-1,500 %d then %d, x 6,000-6,500 %d then %d",
         before[1], after[1], before[2], after[2]))
+    eq(prepared, true, "the first view was ready before the pan")
     eq(waiting, true, "what came into view waits")
     for k = 1, 2 do
         eq(before[k] > 0, true, "part " .. k .. " drawn as the road before")
         eq(after[k], before[k], "part " .. k .. " drawn as before")
     end
+    local roads, lost = 0, {}
+    for k, x1 in ipairs(windows) do
+        if before[k + 2] > 0 then roads = roads + 1 end
+        if after[k + 2] ~= before[k + 2] then lost[#lost + 1] = string.format("x %d: %d then %d", x1, before[k + 2], after[k + 2]) end
+    end
+    eq(roads > 50, true, "windows with road before: " .. roads)
+    eq(#lost, 0, "40-tile windows drawn otherwise after the pan: " .. table.concat(lost, ", "))
     Game.known, Game.position = savedKnown, savedPos
 end)
 
@@ -2779,24 +2794,37 @@ test("a route along the panel's edge, its groups partly on it: a waiting frame c
                     if outside > worst then worst, calls = outside, #map.calls end
                 end
             until not MapLayer.preparing or frames > 5000
+            -- Not ready by then (each waiting frame here takes much of the clock's slice): the rest of the work on a clock
+            -- that stands still, so the frame measured as ready is ready (the GPT review: one after 5,001 frames was not).
+            if MapLayer.preparing then
+                local clock = getTimestampMs
+                local stillAt = clock()
+                getTimestampMs = function() return stillAt end
+                local more = 0
+                repeat frame(map, to, scale) more = more + 1 until not MapLayer.preparing or more > 2000
+                getTimestampMs = clock
+            end
             local before, inSteps = count, box.total
             frame(map, to, scale)
             local ready = (count - before) - (box.total - inSteps)
+            local finished = not MapLayer.preparing
             counting(false)
-            res[n] = { worst = worst, ready = ready, frames = frames, runs = #l.runs, calls = calls }
+            res[n] = { worst = worst, ready = ready, frames = frames, runs = #l.runs, calls = calls, finished = finished }
         end
     end)
     getTimestampMs = saved
     for _, n in ipairs({ 1000, 10000 }) do
         local r = res[n]
         -- What a stretch costs drawn ready (the ready frame over its stretches, every one on the panel or partly); a waiting
-        -- frame may draw EXPAND more and a mark for each group (a dotted line, no dearer than a stretch: counted twice), and
-        -- the frame's own work, under 40,000 in every frame measured here zoomed in.
+        -- frame may draw EXPAND (32) more and a mark for each group (a dotted line, no dearer than a stretch: counted twice),
+        -- and the frame's own work, which is a measured figure (under 40,000 in every frame measured here zoomed in), not
+        -- one worked out by hand.
         local each = r.ready / r.runs
-        local bound = r.ready + 2 * each * (256 + math.ceil(r.runs / 32)) + 40000
+        local bound = r.ready + 2 * each * (32 + math.ceil(r.runs / 32)) + 40000
         note(string.format("a route along the panel's edge, %d points (%d stretches): %d frames waiting, at most %d instructions outside the job's steps (%d calls); %d drawn ready; bound %d",
             n, r.runs, r.frames, r.worst, r.calls, r.ready, bound))
         eq(r.frames > 1, true, n .. " points: frames waiting")
+        eq(r.finished, true, n .. " points: the frame measured as ready is ready")
         eq(r.worst <= bound, true, n .. " points: a waiting frame " .. r.worst .. " of at most " .. bound)
     end
     Game.known, Game.position = savedKnown, savedPos
@@ -2825,6 +2853,11 @@ test("a discovered place alone between undiscovered ones is no road, and a leg e
     eq(out.runs[2].known, true) samePts(out.runs[2].pts, { 20, 0 }, "its last place alone")
 end)
 
+-- What this bounds: where no finer zoom stands in, a waiting frame draws what the view draws ready of what is ready and
+-- marks the rest, within a frame's own work of 8,000 instructions. Where a finer zoom stands in (zoomed out after zooming in),
+-- its pieces are drawn within FINER besides (up to 1,000 points, two lines each): the test "zoomed far out while a far zoom is
+-- made" bounds that by lines, and such a frame is dearer than ready by about what those pieces cost (the GPT review: 347,500
+-- against 113,700 drawn ready, at 0.01 on 800 x 600; 327,400 against 113,300 before this branch).
 test("a waiting frame costs no more than the same view drawn ready and 8,000 instructions, in views zoomed out, after a refresh joins every stretch, and along the panel's edge", function()
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
@@ -2857,10 +2890,12 @@ test("a waiting frame costs no more than the same view drawn ready and 8,000 ins
                 repeat frame(map, to, scale) more = more + 1 until done() or more > 2000
                 getTimestampMs = clock
             end
-            return worst, measure(map, to, scale), frames
+            local ready = measure(map, to, scale)
+            return worst, ready, frames, done()
         end
-        local function row(name, worst, ready, frames)
+        local function row(name, worst, ready, frames, finished)
             rows[#rows + 1] = string.format("%s: %d frames, a waiting frame at most %d, ready %d", name, frames, worst, ready)
+            if not finished then over[#over + 1] = name .. " never ready" end
             if worst > ready + 8000 then over[#over + 1] = name .. " " .. worst .. " / " .. ready end
         end
         for _, n in ipairs({ 1000, 10000 }) do
@@ -2876,13 +2911,13 @@ test("a waiting frame costs no more than the same view drawn ready and 8,000 ins
                 local scale = span / (n * 7.3)
                 local function far(px, py) return 50 + (px - pts[1]) * scale, 300 + py * scale end
                 local map = panel(span + 100, 600)
-                local worst, ready, frames = waitThenReady(map, far, scale)
-                row(string.format("by turns, %d points, zoomed out across %d px", n, span), worst, ready, frames)
+                local worst, ready, frames, finished = waitThenReady(map, far, scale)
+                row(string.format("by turns, %d points, zoomed out across %d px", n, span), worst, ready, frames, finished)
                 -- Then all of it discovered: a refresh joins every stretch into one, its old ones standing in.
                 Game.known = function() return true end
                 extra = extra + 20000
-                worst, ready, frames = waitThenReady(map, far, scale, function() return #l.runs == 1 end)
-                row(string.format("all discovered at once, %d points, %d px", n, span), worst, ready, frames)
+                worst, ready, frames, finished = waitThenReady(map, far, scale, function() return #l.runs == 1 end)
+                row(string.format("all discovered at once, %d points, %d px", n, span), worst, ready, frames, finished)
             end
             -- Along the panel's top edge (the GPT review): every group partly on the panel.
             MapLayer.dropWork("a new test")
@@ -2894,14 +2929,125 @@ test("a waiting frame costs no more than the same view drawn ready and 8,000 ins
             Route.legs = { l }
             repeat frame(panel(800, 600), view(1, pts[1], pts[2], 0), 1) until l.runs and not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)
             local function edge(px, py) return 50 + (px - pts[1]) * scale, py * scale / 2 end
-            local worst, ready, frames = waitThenReady(panel(1200, 600), edge, scale)
-            row(string.format("along the panel's edge, %d points", n), worst, ready, frames)
+            local worst, ready, frames, finished = waitThenReady(panel(1200, 600), edge, scale)
+            row(string.format("along the panel's edge, %d points", n), worst, ready, frames, finished)
         end
         counting(false)
     end)
     getTimestampMs = saved
     note("waiting frames against the same view ready (instructions outside the job's steps): " .. table.concat(rows, "; "))
     eq(#over, 0, "waiting frames over the bound: " .. table.concat(over, ", "))
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("the old stretches standing in after a refresh spend no more than STANDIN and one old stretch's drawing a frame", function()
+    -- The GPT review: 1,000 points across 2,000 pixels, then all discovered at once: 609 units spent of 400 (the budget was
+    -- looked at before a group, not within it). By turns (byTurns) an old discovered stretch is a piece of at most 3 points,
+    -- so one costs STANDIN_EACH (8), its box (1), its points (3) and its lines (at most 2 a point after the first, 4): 16.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    Game.known = byTurns
+    local pts = eastward(1000)
+    local l = leg(pts)
+    Route.legs = { l }
+    local most, frames, joined = 0, 0, false
+    local extra = 0
+    getTimestampMs = function() return extra + instructionClock() end
+    counting(true, 10)
+    repeat frame(panel(800, 600), view(1, pts[1], pts[2], 0), 1) until l.runs and not MapLayer.preparing and not (l.kaRunsTask and l.kaRunsTask.live)
+    local scale = 2000 / (1000 * 7.3)
+    local function far(px, py) return 50 + (px - pts[1]) * scale, 300 + py * scale end
+    local map = panel(2100, 600)
+    repeat frame(map, far, scale) frames = frames + 1 until not MapLayer.preparing or frames > 3000
+    -- All of it discovered, and the refresh due (as the test of waiting frames after a refresh does).
+    Game.known = function() return true end
+    extra = extra + 20000
+    frames = 0
+    repeat
+        frame(map, far, scale)
+        frames = frames + 1
+        if #l.runs == 1 then joined = true end
+        if (MapLayer.standInSpent or 0) > most then most = MapLayer.standInSpent end
+    until (joined and not MapLayer.preparing) or frames > 3000
+    counting(false)
+    getTimestampMs = saved
+    note(string.format("old stretches standing in after a refresh: at most %d units a frame of 400 (%d frames)", most, frames))
+    eq(joined, true, "the refresh joined the stretches")
+    eq(most > 0, true, "old stretches stood in")
+    eq(most <= 400 + 16, true, "units a frame: " .. most)
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a long leg's tiny finer pieces past the budget are one mark, so a waiting frame's calls do not grow with the leg", function()
+    -- The Sonnet review: past FINER each piece of the finer zoom was a mark of its own. A piece DENSE (4) pixels across or
+    -- more keeps its mark (each that shows is marked, so with a leg whole on the panel a frame grows with what is on it);
+    -- smaller ones in a row are one mark. Here the leg is about 70 pixels across, so its pieces of level 0 are under 4: the
+    -- first waiting frame draws at most FINER's 1,000 points (two lines a point after a piece's first: 2,000), ROUGH_DASHES'
+    -- 600 (the panel is 800 x 600: `wide` 1), and a few marks and squares: 2,700 calls, whatever the leg's length.
+    local savedKnown, savedPos = Game.known, Game.position
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    local calls = {}
+    for _, n in ipairs({ 4500, 9000, 18000 }) do
+        MapLayer.dropWork("a new test")
+        seed = 99
+        local pts = road(n, 0, 0)
+        local l = leg(pts)
+        Route.legs = { l }
+        local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
+        for i = 1, #pts, 2 do
+            x1, x2 = math.min(x1, pts[i]), math.max(x2, pts[i])
+            y1, y2 = math.min(y1, pts[i + 1]), math.max(y2, pts[i + 1])
+        end
+        local scale = math.min(70 / (x2 - x1), 100 / (y2 - y1))
+        local map = panel(800, 600)
+        repeat frame(map, view(1, pts[1], pts[2], 0), 1) until l.runs and l.runs[1].lod[0] and not MapLayer.preparing
+        -- One step of the job in that frame, so the level it wants is not made in it and the finer one stands in.
+        onePerServe(function() frame(map, view(scale, (x1 + x2) / 2, (y1 + y2) / 2, 0), scale) end)
+        eq(MapLayer.preparing, true, n .. " points: the first frame zoomed out waits")
+        calls[n] = #map.calls
+    end
+    note(string.format("a leg whole on the panel, first waiting frame: %d, %d and %d calls for 4,500, 9,000 and 18,000 points", calls[4500], calls[9000], calls[18000]))
+    for _, n in ipairs({ 4500, 9000, 18000 }) do eq(calls[n] <= 2700, true, n .. " points: calls " .. calls[n]) end
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a leg whose ends meet (a loop) is marked by more than a square while it is worked out", function()
+    -- The Sonnet review: a closed loop of 90 tiles' radius (90 by 45 pixels at scale 1), its first and last points the same,
+    -- was one 2-pixel square for eight frames. Its box is 180 pixels across, so its sides are dotted too.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    MapLayer.dropWork("a new test")
+    local pts = {}
+    for i = 0, 64 do
+        local a = i / 64 * 2 * math.pi
+        pts[#pts + 1], pts[#pts + 2] = 90 * math.cos(a), 90 * math.sin(a)
+    end
+    local l = leg(pts)
+    Route.legs = { l }
+    getTimestampMs = function() return 5000 end
+    local waited, lone = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, view(1, 0, 0, 0), 1)
+            frames = frames + 1
+            if MapLayer.preparing then
+                waited = waited + 1
+                if #map.calls <= 1 then lone = lone + 1 end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
+    getTimestampMs = saved
+    note(string.format("a loop worked out: %d frames waiting, %d of them a lone mark", waited, lone))
+    eq(waited > 0, true, "frames waiting")
+    eq(lone, 0, "no waiting frame is a single square")
     Game.known, Game.position = savedKnown, savedPos
 end)
 

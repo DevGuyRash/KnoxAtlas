@@ -8,8 +8,12 @@ local T = { failed = 0, passed = 0 }
 
 -- With KA_TEST_NAMES set to a file, each test's name is appended to it as it starts.
 local namesFile = os.getenv("KA_TEST_NAMES")
+-- With KA_TEST_ONLY set, only the tests whose name holds that text run (the others are not counted): for working on one
+-- test of a long spec by hand. tools/check.py never sets it, and a test that relies on one before it may fail alone.
+local only = os.getenv("KA_TEST_ONLY")
 
 function T.test(name, fn)
+    if only and not name:find(only, 1, true) then return end
     if namesFile then
         local out = io.open(namesFile, "a")
         if out then out:write(name, "\n") out:close() end

@@ -984,12 +984,14 @@ local ROUGH_PANEL = 1400
 -- Stretches not ready (or old stretches standing in, wasIn) a map drawn while it waits for some draws one by one; past it
 -- a group of them, wholly or partly on the panel, is one dotted mark. A group found ready is drawn as it is when ready,
 -- whatever is left of EXPAND (what was ready stays the road while the panel moves). So a waiting frame draws what the same
--- view draws ready of what is ready, no more than EXPAND stretches of the rest, a mark a group and its budgets above,
--- however long the leg.
+-- view draws ready of what is ready, no more than EXPAND stretches of the rest, a mark a group and its budgets above (a
+-- stand-in's pieces past a budget one mark): the rest of a long leg is marks, not drawing, though finding which of a zoom
+-- level's pieces are on the panel (visible) still walks those that are.
 local EXPAND = 32
 
 -- Work a waiting frame may spend on the old stretches standing in for stretches worked out again (wasIn), in units: a box
--- looked at, a line added, a point of a piece drawn, and STANDIN_EACH more for each old stretch drawn (standIn).
+-- looked at, a line added, a point of a piece drawn, and STANDIN_EACH more for each old stretch drawn (standIn). Checked
+-- before each block, group and old stretch, so it is passed by one old stretch's drawing at most (its points within FINER).
 local STANDIN, STANDIN_EACH = 400, 8
 
 -- A map's share of a budget this round (drawn now; `drew` whether it drew last round), and the map noted as needing it
@@ -1005,6 +1007,14 @@ local function shareOf(b, map, drew)
 end
 local function needs(b, map)
     if map[b.key] ~= Prep.round then map[b.key], b.need = Prep.round, b.need + 1 end
+end
+
+-- Whether a stretch is drawn now as it is when ready: undiscovered (dashed), too short to draw, or with the zoom level
+-- this scale wants.
+local function readyAt(run, level, tol)
+    if not run.known or #run.pts < 4 then return true end
+    local list, near = nearest(run.lod, level, tol)
+    return list ~= nil and near == nil
 end
 
 local function drawRouteNow(map, to, scale, mini, view)
@@ -1144,7 +1154,7 @@ local function drawRouteNow(map, to, scale, mini, view)
             local mx, my = (ax + bx) / 2, (ay + by) / 2
             if mx < 0 or my < 0 or mx > w or my > h then return false end
             ops[#ops + 1] = { square = true, mx - 1, my - 1, c }
-            return true
+            return true, true
         end
         local t0, t1 = onScreenPart(w, h, ax, ay, bx, by)
         if not t0 then return false end
@@ -1160,10 +1170,13 @@ local function drawRouteNow(map, to, scale, mini, view)
     -- whatever of the route may be on the panel and is still worked out is shown so.
     local edged = {}
     local function waiting(ax, ay, bx, by, c, x1, y1, x2, y2)
-        if dash(ax, ay, bx, by, c, "pending") then return end
-        local a, b, d, e = false, false, false, false
+        -- A line under 2 pixels is a square; where what it stands for is larger on the panel (a leg or group whose ends
+        -- meet, a loop), its box's sides are dotted too (the Sonnet review: a loop was one square for frames).
+        local drawn, square = dash(ax, ay, bx, by, c, "pending")
+        if drawn and not (square and x1 and Util.dist(x1, y1, x2, y2) * scale > 4) then return end
+        local a, b, d, e = drawn, false, false, false
         if x1 then
-            a = dash(x1, y1, x2, y1, c, "pending")
+            a = dash(x1, y1, x2, y1, c, "pending") or a
             b = dash(x2, y1, x2, y2, c, "pending")
             d = dash(x2, y2, x1, y2, c, "pending")
             e = dash(x1, y2, x1, y1, c, "pending")
@@ -1178,7 +1191,36 @@ local function drawRouteNow(map, to, scale, mini, view)
     end
     -- A zoom level's pieces on the panel, `near` the level drawn (nearest): as the road; rough, while this map's share of
     -- the round's ROUGH_DASHES lasts; for a finer level or an old stretch's (`borrowed`), as the road while its share of
-    -- FINER lasts; each piece past a budget dotted.
+    -- FINER lasts; the pieces past a budget one dotted mark.
+    -- The pieces on the panel from the m-th to the np-th, past a budget, dotted: each piece DENSE pixels across or more its
+    -- own mark (so every one that shows leaves a mark in its box), and each run of smaller ones one mark from where the first
+    -- begins to where the last ends (the box around them where that line is off the panel), so a long stretch's many tiny
+    -- pieces zoomed out are not a mark each (the Sonnet review).
+    local function restMarked(m, np, c)
+        local from, x1, y1, x2, y2
+        local function flush(final)
+            local a, z = pieces[from].pts, pieces[final].pts
+            waiting(a[1], a[2], z[#z - 1], z[#z], c, x1, y1, x2, y2)
+            from = nil
+        end
+        for k = m, np do
+            local pc = pieces[k]
+            -- How far across, from the box's diagonal in tiles and the scale (pixels a tile): no projecting a piece.
+            if Util.dist(pc.x1, pc.y1, pc.x2, pc.y2) * scale >= DENSE then
+                if from then flush(k - 1) end
+                local pp = pc.pts
+                waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2)
+            elseif not from then
+                from, x1, y1, x2, y2 = k, pc.x1, pc.y1, pc.x2, pc.y2
+            else
+                if pc.x1 < x1 then x1 = pc.x1 end
+                if pc.y1 < y1 then y1 = pc.y1 end
+                if pc.x2 > x2 then x2 = pc.x2 end
+                if pc.y2 > y2 then y2 = pc.y2 end
+            end
+        end
+        if from then flush(np) end
+    end
     local function piecesOf(list, near, c, borrowed)
         local np = visible(list, to, w, h, pieces, 1)
         if near == "rough" then
@@ -1190,22 +1232,23 @@ local function drawRouteNow(map, to, scale, mini, view)
                     roughLeft, ROUGH_DASHES.spent = roughLeft - more, ROUGH_DASHES.spent + more / wide
                     ops[#ops + 1] = { stretch = pc, c = c, rough = true }
                 else
-                    local pp = pc.pts
                     roughLeft = 0
-                    waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2)
+                    restMarked(m, np, c)
+                    break
                 end
             end
         elseif near == "finer" or borrowed then
             if np > 0 then needs(FINER, map) end
             for m = 1, np do
                 local pc = pieces[m]
-                local pp, more = pc.pts, #pc.pts / 2
+                local more = #pc.pts / 2
                 if more <= finerLeft then
                     finerLeft, FINER.spent = finerLeft - more, FINER.spent + more
                     ops[#ops + 1] = { stretch = pc, c = c }
                 else
                     finerLeft = 0
-                    waiting(pp[1], pp[2], pp[#pp - 1], pp[#pp], c, pc.x1, pc.y1, pc.x2, pc.y2)
+                    restMarked(m, np, c)
+                    break
                 end
             end
         else
@@ -1251,6 +1294,12 @@ local function drawRouteNow(map, to, scale, mini, view)
                                 mark(first, final, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4])
                             else
                                 for i = first, final do
+                                    -- Spent within the group: the rest of it one mark, so STANDIN is passed by one old
+                                    -- stretch's drawing at most.
+                                    if standLeft <= 0 then
+                                        mark(i, final, groups[k + 1], groups[k + 2], groups[k + 3], groups[k + 4])
+                                        break
+                                    end
                                     local q = (i - 1) * 4
                                     local on = inGroup == 2
                                     if not on then
@@ -1323,8 +1372,11 @@ local function drawRouteNow(map, to, scale, mini, view)
                     for k = 1, sh.n do group(k) end
                 else
                     -- Waiting: groups found ready as when ready; the others one by one while EXPAND lasts (a group counted
-                    -- whole) and they are DENSE pixels apart or more; each group left one dotted mark from where its first
-                    -- stretch begins to where its last ends (its box's sides where that line is off the panel).
+                    -- whole) and they are DENSE pixels apart or more; in each group left, its stretches that are ready are
+                    -- drawn as when ready (what was ready stays the road while the panel moves) and each run of those that
+                    -- are not is one dotted mark from where its first begins to where its last ends (the group's box's
+                    -- sides where that line is off the panel). Telling them apart is what the ready frame does for each of
+                    -- them anyway.
                     pending = true
                     local done = runs.ready and runs.ready[level] or {}
                     local groups = runs.groups
@@ -1338,8 +1390,28 @@ local function drawRouteNow(map, to, scale, mini, view)
                             expandLeft = expandLeft - (final - first + 1)
                             group(k)
                         else
-                            local a, z = runs[first].pts, runs[final].pts
-                            waiting(a[1], a[2], z[#z - 1], z[#z], c, groups[q + 1], groups[q + 2], groups[q + 3], groups[q + 4])
+                            -- Each run of stretches not ready is marked with the box around those stretches, not the
+                            -- group's (a short run inside a larger group is no larger than it is).
+                            local from, bx1, by1, bx2, by2
+                            local function markFrom(z)
+                                local a, e = runs[from].pts, runs[z].pts
+                                waiting(a[1], a[2], e[#e - 1], e[#e], c, bx1, by1, bx2, by2)
+                                from = nil
+                            end
+                            for r = first, final do
+                                local run = runs[r]
+                                if readyAt(run, level, tol) then
+                                    if from then markFrom(r - 1) end
+                                    if not part[k] or boxPlace(to, run.x1, run.y1, run.x2, run.y2, w, h) > 0 then drawRun(leg, run, c) end
+                                elseif not from then from, bx1, by1, bx2, by2 = r, run.x1, run.y1, run.x2, run.y2
+                                else
+                                    if run.x1 < bx1 then bx1 = run.x1 end
+                                    if run.y1 < by1 then by1 = run.y1 end
+                                    if run.x2 > bx2 then bx2 = run.x2 end
+                                    if run.y2 > by2 then by2 = run.y2 end
+                                end
+                            end
+                            if from then markFrom(final) end
                         end
                     end
                 end
@@ -1367,6 +1439,8 @@ local function drawRouteNow(map, to, scale, mini, view)
     else map.kaRouteKey = nil end
     REC, RECN = nil, 0
     MapLayer.preparing = pending
+    -- What this frame spent of STANDIN (read by the tests).
+    MapLayer.standInSpent = STANDIN - standLeft
 end
 
 -- The map's job is ended however the drawing ends, an error included (it would otherwise stay in Work's front lane), and
