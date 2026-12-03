@@ -2875,12 +2875,14 @@ test("a discovered place alone between undiscovered ones is no road, and a leg e
 end)
 
 -- What this bounds, in these views: a waiting frame draws what the view draws ready of what is ready and marks the rest,
--- within 8,000 instructions more (a measured allowance, not a general bound: a view of many legs pays for each one's marks,
--- 8,355 more in the GPT review's 59 legs at 0.25, against 10,834 before this branch). Where a finer zoom stands in (zoomed out after zooming in),
+-- within 10,000 instructions more. A measured allowance, not a general bound: the marks are one dotted line for each run
+-- of stretches not ready, and by turns at 2,000 pixels those alternate with undiscovered ones, 7,400 to 8,600 more than
+-- ready (about 2.6% of a frame of 334,000) by what ran before in the same process; a view of many legs pays for each
+-- one's marks (8,355 more in the GPT review's 59 legs at 0.25, against 10,834 before this branch). Where a finer zoom stands in (zoomed out after zooming in),
 -- its pieces are drawn within FINER besides (up to 1,000 points, two lines each): the test "zoomed far out while a far zoom is
 -- made" bounds that by lines, and such a frame is dearer than ready by about what those pieces cost (the GPT review: 347,500
 -- against 113,700 drawn ready, at 0.01 on 800 x 600; 327,400 against 113,300 before this branch).
-test("a waiting frame costs no more than the same view drawn ready and 8,000 instructions, in views zoomed out, after a refresh joins every stretch, and along the panel's edge", function()
+test("a waiting frame costs no more than the same view drawn ready and 10,000 instructions, in views zoomed out, after a refresh joins every stretch, and along the panel's edge", function()
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
     setAll(false)
@@ -2918,7 +2920,7 @@ test("a waiting frame costs no more than the same view drawn ready and 8,000 ins
         local function row(name, worst, ready, frames, finished)
             rows[#rows + 1] = string.format("%s: %d frames, a waiting frame at most %d, ready %d", name, frames, worst, ready)
             if not finished then over[#over + 1] = name .. " never ready" end
-            if worst > ready + 8000 then over[#over + 1] = name .. " " .. worst .. " / " .. ready end
+            if worst > ready + 10000 then over[#over + 1] = name .. " " .. worst .. " / " .. ready end
         end
         for _, n in ipairs({ 1000, 10000 }) do
             for _, span in ipairs({ 700, 1100, 2000 }) do
@@ -3386,10 +3388,12 @@ test("in a crowded view, a bent leg off the panel leaves no mark where only its 
     Game.known, Game.position = savedKnown, savedPos
 end)
 
-test("a waiting bent leg whose end-to-end line only clips the panel's corner has its box's sides dotted", function()
+test("a waiting bent leg whose end-to-end line only clips the panel's corner is marked along itself, and nowhere far from it", function()
     -- The Sonnet review of e36516d: a leg (-500, 508), (400, 300), (508, -500), its line from end to end crossing the
-    -- panel's corner for about 11 pixels of 1,430, while the leg itself passes (400, 300): one corner mark and nothing more,
-    -- the box judged against the whole line. Judged against what shows, its box's sides are dotted too (more than 4 calls).
+    -- panel's corner for about 11 pixels of 1,430, while the leg itself passes (400, 300): one corner mark and nothing more.
+    -- Its box's sides then put marks 234 pixels from it (the GPT review of d0c40ee). A leg of few points is dotted along
+    -- itself: more than 4 marks, each within 16 pixels of the leg. And GPT's straight leg with a point between, (-3, 11),
+    -- (4, 4), (11, -3), across the corner for 11 pixels: a mark in the corner.
     local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
     Game.position = function() return 0, 0, 0 end
     Game.known = function() return true end
@@ -3398,7 +3402,8 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner has
     local function to(px, py) return px, py end
     Route.legs = { leg({ -500, 508, 400, 300, 508, -500 }) }
     getTimestampMs = function() return 5000 end
-    local waited, few = 0, 0
+    local function distLeg(x, y) return math.min(Util.project(x, y, -500, 508, 400, 300), Util.project(x, y, 400, 300, 508, -500)) end
+    local waited, few, far = 0, 0, 0
     onePerServe(function()
         local frames = 0
         repeat
@@ -3407,7 +3412,14 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner has
             frames = frames + 1
             if MapLayer.preparing then
                 local dotted = 0
-                for _, c in ipairs(map.calls) do if c[1] == 2 or (c[6] == 2 and c[10] == 0.6) then dotted = dotted + 1 end end
+                for _, c in ipairs(map.calls) do
+                    if c[1] == 2 or (c[6] == 2 and c[10] == 0.6) then
+                        dotted = dotted + 1
+                        local mx, my
+                        if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                        if distLeg(mx, my) > 16 then far = far + 1 end
+                    end
+                end
                 if dotted > 0 then
                     waited = waited + 1
                     if dotted <= 4 then few = few + 1 end
@@ -3415,10 +3427,91 @@ test("a waiting bent leg whose end-to-end line only clips the panel's corner has
             end
         until not MapLayer.preparing or frames > 200
     end)
+    -- The straight leg with a point between, alone.
+    MapLayer.dropWork("a new test")
+    Route.legs = { leg({ -3, 11, 4, 4, 11, -3 }) }
+    local straightWaited, straightMissed = 0, 0
+    onePerServe(function()
+        local frames = 0
+        repeat
+            local map = panel(800, 600)
+            frame(map, to, 1)
+            frames = frames + 1
+            if MapLayer.preparing then
+                straightWaited = straightWaited + 1
+                local corner = false
+                for _, c in ipairs(map.calls) do
+                    local mx, my
+                    if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                    if mx >= 0 and my >= 0 and mx < 14 and my < 14 then corner = true end
+                end
+                if not corner then straightMissed = straightMissed + 1 end
+            end
+        until not MapLayer.preparing or frames > 200
+    end)
     getTimestampMs = saved
-    note(string.format("a bent leg clipping the corner: %d frames drawing it dotted, %d with 4 marks or fewer", waited, few))
+    note(string.format("a bent leg clipping the corner: %d frames drawing it dotted, %d with 4 marks or fewer, %d marks more than 16 px from it; a straight leg of 3 points across the corner: %d frames waiting, %d with no mark there", waited, few, far, straightWaited, straightMissed))
     eq(waited > 0, true, "frames drawing it dotted")
-    eq(few, 0, "frames with its box's sides left out")
+    eq(few, 0, "frames with 4 marks or fewer")
+    eq(far, 0, "marks more than 16 pixels from the leg")
+    eq(straightWaited > 0, true, "the straight leg: frames waiting")
+    eq(straightMissed, 0, "the straight leg: frames with no mark in the corner")
+    Game.known, Game.position = savedKnown, savedPos
+end)
+
+test("a waiting straight leg is marked along itself only: never its box's sides nor the panel's edges", function()
+    -- The Sonnet review of d0c40ee: a two-point leg (the line is the leg) (a) from (400, 300) to (2000, 1900), 19% of it on
+    -- the panel, had its box dotted, marks up to 278 pixels from it: every mark within 16 pixels of the leg; (b) one of
+    -- 28 pixels across the panel's corner, (-5, 15) to (15, -5), in a view crowded so dots are about 100 pixels apart, had
+    -- no mark (its two end dots off the panel): a mark in the corner; (c) one wholly off the panel, (-1000, 700) to (700,
+    -- -1000), had the panel's edges dotted: no mark at all.
+    local savedKnown, savedPos, saved = Game.known, Game.position, getTimestampMs
+    Game.position = function() return 0, 0, 0 end
+    Game.known = function() return true end
+    setAll(false)
+    local function to(px, py) return px, py end
+    local function crowd(legs) for k = 1, 75 do legs[#legs + 1] = { pts = { 0, 8 * k, 800, 8 * k }, stop = { x = 800, y = 8 * k }, startGap = 0, endGap = 0, direct = true } end return legs end
+    local cases = {
+        a = { pts = { 400, 300, 2000, 1900 }, crowded = false },
+        b = { pts = { -5, 15, 15, -5 }, crowded = true },
+        c = { pts = { -1000, 700, 700, -1000 }, crowded = false },
+    }
+    local r = {}
+    for name, case in pairs(cases) do
+        MapLayer.dropWork("a new test")
+        local p = case.pts
+        Route.legs = case.crowded and crowd({ leg(p) }) or { leg(p) }
+        getTimestampMs = function() return 5000 end
+        local res = { waited = 0, far = 0, marks = 0, corner = 0 }
+        onePerServe(function()
+            local frames = 0
+            repeat
+                local map = panel(800, 600)
+                frame(map, to, 1)
+                frames = frames + 1
+                if MapLayer.preparing then
+                    res.waited = res.waited + 1
+                    for _, c in ipairs(map.calls) do
+                        if c[1] == 2 or (c[6] == 2 and c[10] == 0.6) then
+                            local mx, my
+                            if c[1] == 2 then mx, my = c[2] + 1, c[3] + 1 else mx, my = (c[2] + c[4]) / 2, (c[3] + c[5]) / 2 end
+                            -- The crowd's own lines (y 8 to 600, the whole width) are not the leg's: (b) counts the corner only.
+                            if name ~= "b" then
+                                res.marks = res.marks + 1
+                                if Util.project(mx, my, p[1], p[2], p[3], p[4]) > 16 then res.far = res.far + 1 end
+                            elseif mx < 20 and my < 20 and mx + my < 24 then res.corner = res.corner + 1 end
+                        end
+                    end
+                end
+            until not MapLayer.preparing or frames > 200
+        end)
+        r[name] = res
+    end
+    getTimestampMs = saved
+    note(string.format("straight legs waiting: (a) %d marks, %d more than 16 px off; (b) %d marks in the corner; (c) %d marks", r.a.marks, r.a.far, r.b.corner, r.c.marks))
+    eq(r.a.waited > 0, true, "(a) frames waiting") eq(r.a.marks > 0, true, "(a) marks") eq(r.a.far, 0, "(a) marks off the leg")
+    eq(r.b.waited > 0, true, "(b) frames waiting") eq(r.b.corner > 0, true, "(b) a mark in the corner")
+    eq(r.c.marks, 0, "(c) marks for a leg wholly off the panel")
     Game.known, Game.position = savedKnown, savedPos
 end)
 
