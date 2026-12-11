@@ -625,7 +625,7 @@ function Places.importPlan(rows, unreadable)
     local plan = { places = {}, routes = {}, collections = {}, folders = {}, already = 0, bad = unreadable or 0 }
     if type(rows[1]) ~= "table" or rows[1].t ~= "knoxatlas" then plan.notOurs = true return plan end
     if rows[1].format ~= 1 then plan.newer = true return plan end
-    local byName = {}
+    local byName, byOld = {}, {}
     for _, q in ipairs(Places.list) do byName[q.name] = byName[q.name] or {} table.insert(byName[q.name], q) end
     local routes, collections = {}, {}
     for _, r in ipairs(Places.routes) do routes[r.name] = true end
@@ -649,7 +649,8 @@ function Places.importPlan(rows, unreadable)
                     byName[p.name] = byName[p.name] or {}
                     table.insert(byName[p.name], p)
                 end
-                p.from = old
+                -- Import ids are local to this plan, never attached to a place by its preview.
+                if old then byOld[old] = p end
             end
         elseif t == "route" then
             local r = type(row.name) == "string" and row.name ~= "" and type(row.stops) == "table" and #row.stops <= 101 and Places.aRoute(row)
@@ -679,8 +680,7 @@ function Places.importPlan(rows, unreadable)
             plan.folders[#plan.folders + 1] = string.sub(row.folder, 1, LONGEST)
         else plan.bad = plan.bad + 1 end
     end
-    plan.byOld = {}
-    for _, list in pairs(byName) do for _, p in ipairs(list) do if p.from then plan.byOld[p.from] = p end end end
+    plan.byOld = byOld
     return plan
 end
 
@@ -715,7 +715,6 @@ function Places.importApply(plan)
         r.rid, r.trip, r.from = Util.uid(), nil, nil
         routes[#routes + 1] = r
     end
-    for _, p in ipairs(list) do p.from = nil end
     Util.sortBy(routes, function(r) return string.lower(r.name) end)
     Util.sortBy(collections, function(r) return string.lower(r.name) end)
     local ok = write("ids", { { next = nextId } }) and write("places", list) and write("routes", routes) and write("collections", collections)
